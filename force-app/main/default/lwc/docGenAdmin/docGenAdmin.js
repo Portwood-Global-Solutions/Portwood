@@ -5721,6 +5721,12 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             // The hub's own "Save as New Version" — same validation, same new version.
             await this.handleSaveAndClose();
             if (this._lastSaveOk) {
+                // The save reloads versions, and the active version's snapshot is
+                // re-applied to the fields (an empty page size comes back as Letter).
+                // Wait for that, then re-baseline, or the form reads as unsaved
+                // straight after a successful save.
+                await this.loadVersions(this.editTemplateId);
+                this._editSnapshot = this._editFieldSignature();
                 this._captureRecordHeader(true);
                 this._notifyRecordChanged();
             }
