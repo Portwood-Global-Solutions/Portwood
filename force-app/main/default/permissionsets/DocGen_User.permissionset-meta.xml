@@ -170,6 +170,10 @@
         <enabled>true</enabled>
     </classAccesses>
     <classAccesses>
+        <apexClass>DocGenTemplateRecordController</apexClass>
+        <enabled>true</enabled>
+    </classAccesses>
+    <classAccesses>
         <apexClass>DocGenSignaturePreparationController</apexClass>
         <enabled>true</enabled>
     </classAccesses>

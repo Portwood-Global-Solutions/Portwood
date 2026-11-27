@@ -1,5 +1,8 @@
 import { LightningElement, api, track, wire } from 'lwc';
-import { createRecord, updateRecord } from 'lightning/uiRecordApi';
+import { createRecord, updateRecord, notifyRecordUpdateAvailable } from 'lightning/uiRecordApi';
+// #596 — record-page mode refreshes the page's own related lists after a save.
+import { RefreshEvent } from 'lightning/refresh';
+import FORM_FACTOR from '@salesforce/client/formFactor';
 // #236 — Type__c is a RESTRICTED picklist and the wizard defaults to 'HTML', a value
 // added in v1.61.0. Orgs installed before that and later upgraded may not have it, in
 // which case every create fails. Read the org's real values instead of hardcoding them.
@@ -103,6 +106,7 @@ import getAssets from '@salesforce/apex/DocGenController.getAssets';
 import createAsset from '@salesforce/apex/DocGenController.createAsset';
 import addAssetVersion from '@salesforce/apex/DocGenController.addAssetVersion';
 import validateDataProvider from '@salesforce/apex/DocGenController.validateDataProvider';
+import getTemplateAccess from '@salesforce/apex/DocGenTemplateRecordController.getTemplateAccess';
 
 // Schema
 import DOCGEN_TEMPLATE_OBJECT from '@salesforce/schema/DocGen_Template__c';
@@ -426,6 +430,14 @@ const VERSION_COLUMNS = [
     }
 ];
 
+// #596 — record-page mode. RECORD_SURFACE_TAB is the activeMainTab value while the
+// inline editor (not the designer) is showing; the hub never uses it.
+const RECORD_SURFACE_TAB = 'record';
+// Below this width the eight-tab editor cannot lay out usefully (the query builder
+// alone needs ~600px), so a narrow region gets the read-only card instead.
+const RECORD_MIN_EDITOR_WIDTH = 640;
+const NATIVE_EXTENSION = { Word: 'DOCX', Excel: 'XLSX', PowerPoint: 'PPTX' };
+
 export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     @track templates = [];
     columns = COLUMNS;
@@ -436,6 +448,26 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
 
     // Form/Wizard State
     @api initialTab = 'new_template';
+    // #596 — 'hub' (the Command Hub, and the default) or 'record' (inline on a
+    // Portwood Template record page, hosted by docGenTemplateRecordEditor). Every
+    // record-mode branch checks isRecordVariant, so the hub gets this component
+    // exactly as before. Public and permanent once released — keep the surface small.
+    @api variant = 'hub';
+    // #596 — the template to open. On a record page it is the record. In the hub it
+    // is the Command Hub's c__templateId deep link, opened in the edit modal.
+    @api
+    get templateId() {
+        return this._templateId;
+    }
+    set templateId(value) {
+        const changed = value !== this._templateId;
+        this._templateId = value;
+        if (changed && this._isConnected) {
+            this._openRequestedTemplate();
+        }
+    }
+    _templateId;
+    _isConnected = false;
     @track activeMainTab = 'new_template';
     @track currentWizardStep = '1';
 
@@ -1402,10 +1434,17 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 };
             });
             this._samplesChecked = true;
+            if (this.isRecordVariant) {
+                this._onRecordListRefreshed(result.data);
+            }
         } else if (result.error) {
             this.templateListLoading = false;
             this.templateListFailed = true;
-            this.showToast('Error', 'Error loading templates', 'error');
+            // #596 — the record page never shows the list, so a list failure is not
+            // the user's problem there; the template itself loads separately.
+            if (!this.isRecordVariant) {
+                this.showToast('Error', 'Error loading templates', 'error');
+            }
         }
     }
 
@@ -1530,6 +1569,16 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     // standard browser flow when the dialog DOM unmounts; full focus trap
     // (Tab/Shift+Tab cycling) is deferred to v1.85.
     handleEditModalKeydown(event) {
+        // #596 — inline on a record page there is nothing to close. Ctrl/Cmd+S saves.
+        if (this.isRecordVariant) {
+            if ((event.ctrlKey || event.metaKey) && (event.key === 's' || event.key === 'S')) {
+                event.preventDefault();
+                if (this.isRecordDirty) {
+                    this.handleRecordSave();
+                }
+            }
+            return;
+        }
         if (event.key === 'Escape') {
             event.preventDefault();
             this.handleCloseEditModal();
@@ -1545,7 +1594,12 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     // --- Wizard Logic ---
 
     connectedCallback() {
-        this.activeMainTab = this.initialTab;
+        this.activeMainTab = this.isRecordVariant ? RECORD_SURFACE_TAB : this.initialTab;
+        this._isConnected = true;
+        if (this.isRecordVariant) {
+            this._startRecordMode();
+        }
+        this._openRequestedTemplate();
     }
 
     handleTemplateSettingsActive() {
@@ -1564,6 +1618,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     }
 
     disconnectedCallback() {
+        this._isConnected = false;
+        this._stopRecordMode();
         this._cancelOverlayClear();
         if (this._selListenerAdded) {
             document.removeEventListener('selectionchange', this._onSelectionChange);
@@ -1759,6 +1815,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     }
 
     renderedCallback() {
+        if (this.isRecordVariant) {
+            this._afterRecordRender();
+        }
         // Floating chrome is position: fixed in viewport coordinates, so it can only
         // be placed once the element exists and has been laid out.
         if (this.selectionBubble) {
@@ -3920,6 +3979,12 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     handleEditBrandChange(event) {
         const val = event.detail.value;
         if (val === '__manage__') {
+            // #596 — no hub around the record page to catch the event; go to the hub's
+            // Brands section instead.
+            if (this.isRecordVariant) {
+                this._navigateToHub({ section: 'brands' });
+                return;
+            }
             this.dispatchEvent(new CustomEvent('managebrands'));
             return;
         }
@@ -5227,6 +5292,540 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         }
     }
 
+    // =========================================================================
+    // #596 — record-page mode
+    //
+    // On a Portwood Template record page (variant="record", hosted by the
+    // docGenTemplateRecordEditor Aura shell) this component shows ONE template's
+    // editor inline instead of the hub's list + modal. It is the same editor: the
+    // edit "modal" markup renders in place with its modal chrome swapped for the
+    // record header and save bar (see editSurfaceClass), so every tab, save path and
+    // version action is the code the Command Hub runs. Nothing below runs in the hub.
+    // =========================================================================
+
+    recordLoading = false;
+    recordError = null;
+    recordCanEdit = false;
+    recordHeader = null;
+    recordIsNarrow = false;
+    recordSaving = false;
+    _lastDirtySent = false;
+    _lastSeenModified = null;
+    _recordReturnTab = 'details';
+    _skipSaveBeforeGenerate = false;
+    _lastSaveOk = false;
+    _recordRo = null;
+
+    get isRecordVariant() {
+        return this.variant === 'record';
+    }
+    get isHubVariant() {
+        return !this.isRecordVariant;
+    }
+    /** The hub's Create / Your Templates / Designer tabset. On a record page: designer only. */
+    get showMainTabset() {
+        return this.isHubVariant || this.activeMainTab === 'design';
+    }
+    get isRecordDesigning() {
+        return this.isRecordVariant && this.activeMainTab === 'design';
+    }
+    get recordIsPhone() {
+        return FORM_FACTOR === 'Small';
+    }
+    /** Phone, or a region too narrow for the editor: the read-only card. */
+    get recordCompact() {
+        return this.recordIsPhone || this.recordIsNarrow;
+    }
+
+    /**
+     * Unsaved work on the record page: any edited field (the same signature the hub's
+     * close warning uses), a staged upload, or unapplied designer edits.
+     */
+    get isRecordDirty() {
+        if (!this.isRecordVariant || !this.recordCanEdit || this._editSnapshot == null) {
+            return false;
+        }
+        if (this.isRecordDesigning && this._canvasDirty) {
+            return true;
+        }
+        return (
+            this._editFieldSignature() !== this._editSnapshot ||
+            !!this.uploadedContentVersionId ||
+            !!this.htmlEditorDirty ||
+            !!this.stagedBodySource
+        );
+    }
+
+    get showRecordReady() {
+        return this.isRecordVariant && !this.recordLoading && !this.recordError && !!this.recordHeader;
+    }
+    get showRecordReadOnlyBanner() {
+        return this.showRecordReady && !this.recordCanEdit && !this.recordCompact;
+    }
+    /** Read-only summary in a wide region (users who cannot edit). */
+    get showRecordFullSummary() {
+        return this.showRecordReady && !this.recordCanEdit && !this.recordCompact;
+    }
+    /** The card for phones and narrow regions, for everyone. */
+    get showRecordCompactCard() {
+        return this.showRecordReady && this.recordCompact && !this.isRecordDesigning;
+    }
+    get showRecordHeaderActions() {
+        return this.showRecordReady && !this.recordCompact;
+    }
+    get showRecordDesignerButton() {
+        return (
+            this.showRecordHeaderActions &&
+            this.recordCanEdit &&
+            !this.isRecordDesigning &&
+            !!this.recordHeader &&
+            this.recordHeader.canDesign
+        );
+    }
+    get showRecordBackButton() {
+        // The HTML designer's toolbar already carries "Back to template settings";
+        // the Canvas toolbar's own back button is labelled "Templates", so give
+        // Canvas an unambiguous way home in the header.
+        return this.showRecordHeaderActions && this.isRecordDesigning && this.isCanvasTemplate;
+    }
+    get showRecordHubButton() {
+        return this.recordCanEdit && !this.recordIsPhone;
+    }
+    get showRecordGenerateButton() {
+        return this.showRecordReady && !this.isRecordDesigning && this.isRealObject;
+    }
+    get showRecordSaveBar() {
+        return this.isRecordVariant && this.isEditModalOpen && this.isRecordDirty;
+    }
+    get recordGenerateLabel() {
+        return this.isRecordDirty ? 'Save and generate' : 'Generate test document';
+    }
+    get recordGenerateTitle() {
+        if (!this.editTemplateTestRecordId) {
+            return 'Choose a sample record first';
+        }
+        return this.isRecordDirty
+            ? 'Saves your changes, then generates a document from the sample record'
+            : 'Generates a document from the sample record and downloads it';
+    }
+    get recordGenerateDisabled() {
+        return !this.editTemplateTestRecordId || this.editGenerateSampleDisabled || this.recordSaving;
+    }
+    get recordSaveLabel() {
+        return this.recordSaving ? 'Saving…' : 'Save as new version';
+    }
+    get recordHubLabel() {
+        return this.recordCompact ? 'Edit in Command Hub' : 'Open in Command Hub';
+    }
+    get recordCompactNote() {
+        if (this.recordIsPhone) {
+            return 'Editing templates needs a desktop browser. Everything here is read-only on mobile.';
+        }
+        return this.recordCanEdit
+            ? 'This column is too narrow for the editor. Place the Portwood Template Editor in a wide region to edit here, or open the Command Hub.'
+            : 'View only. Editing needs the Portwood Admin permission set.';
+    }
+    get recordActiveVersionLabel() {
+        const active = (this.versions || []).find((v) => v.isActive);
+        return active ? active.VersionNumber : '—';
+    }
+    get recordVersionRows() {
+        return (this.versions || []).map((v) => ({
+            id: v.Id,
+            name: v.VersionNumber,
+            createdDate: v.CreatedDate,
+            createdBy: v.CreatedByName || '',
+            statusLabel: v.isActive ? 'Active' : 'Inactive',
+            statusClass: v.isActive ? 'dg-rec-chip dg-rec-chip_ok' : 'dg-rec-chip dg-rec-chip_off'
+        }));
+    }
+    get hasRecordVersions() {
+        return (this.versions || []).length > 0;
+    }
+    get recordQuerySummary() {
+        return this.readableEditQueryConfig || 'No data configured yet.';
+    }
+    get recordHasDescription() {
+        return !!this.editTemplateDesc;
+    }
+
+    // ── the edit surface: the hub's modal, or the record page's inline panel ──
+    get editSurfaceClass() {
+        return this.isRecordVariant ? 'dg-edit-inline' : 'slds-modal slds-fade-in-open slds-modal_large';
+    }
+    get editContainerClass() {
+        return this.isRecordVariant ? 'dg-edit-inline__container' : 'slds-modal__container modern-modal';
+    }
+    get editSurfaceRole() {
+        return this.isRecordVariant ? 'region' : 'dialog';
+    }
+    get editSurfaceAriaModal() {
+        return this.isRecordVariant ? null : 'true';
+    }
+    get editSurfaceAriaLabel() {
+        return this.isRecordVariant ? 'Template settings' : null;
+    }
+    get editTabsetVariant() {
+        return this.isRecordVariant ? 'standard' : 'scoped';
+    }
+    get designerBackLabel() {
+        return this.isRecordVariant ? 'Back to template settings' : 'Back to Library';
+    }
+    get designerBackTitle() {
+        return this.isRecordVariant ? 'Return to this template’s settings' : 'Return to the template library';
+    }
+
+    // ── lifecycle ──
+    _startRecordMode() {
+        // Styles the host as a record-page card (see :host(.dg-record-host) in the CSS).
+        this.classList.add('dg-record-host');
+        if (!this._onBeforeUnload) {
+            this._onBeforeUnload = (event) => {
+                if (this.isRecordDirty) {
+                    event.preventDefault();
+                    event.returnValue = '';
+                }
+            };
+            window.addEventListener('beforeunload', this._onBeforeUnload);
+        }
+    }
+
+    _stopRecordMode() {
+        if (this._onBeforeUnload) {
+            window.removeEventListener('beforeunload', this._onBeforeUnload);
+            this._onBeforeUnload = null;
+        }
+        if (this._recordRo) {
+            try {
+                this._recordRo.disconnect();
+            } catch (e) {
+                /* already gone */
+            }
+            this._recordRo = null;
+        }
+    }
+
+    _afterRecordRender() {
+        this._ensureRecordResizeObserver();
+        // The shell turns this into Salesforce's own "unsaved changes" prompt.
+        const dirty = this.isRecordDirty;
+        if (dirty !== this._lastDirtySent) {
+            this._lastDirtySent = dirty;
+            this.dispatchEvent(new CustomEvent('dirtychange', { detail: { dirty } }));
+        }
+    }
+
+    _ensureRecordResizeObserver() {
+        if (this._recordRo || typeof ResizeObserver === 'undefined') {
+            return;
+        }
+        const root = this.template.querySelector('.admin-workspace');
+        if (!root) {
+            return;
+        }
+        this._recordRo = new ResizeObserver((entries) => {
+            const width = entries && entries[0] ? entries[0].contentRect.width : 0;
+            const narrow = width > 0 && width < RECORD_MIN_EDITOR_WIDTH;
+            if (narrow !== this.recordIsNarrow) {
+                this.recordIsNarrow = narrow;
+                this._syncRecordSurface();
+            }
+        });
+        this._recordRo.observe(root);
+    }
+
+    /** templateId arrived (or changed): record page loads it; hub opens its modal. */
+    _openRequestedTemplate() {
+        if (!this._templateId) {
+            return;
+        }
+        if (this.isRecordVariant) {
+            this._loadRecordTemplate('details');
+            return;
+        }
+        this.activeMainTab = 'list';
+        this.openEditModal({ Id: this._templateId }, 'details');
+    }
+
+    async _loadRecordTemplate(tab, quiet) {
+        const id = this._templateId;
+        if (!id) {
+            this.recordError = 'This component works only on a Portwood Template record page.';
+            return;
+        }
+        if (!quiet) {
+            this.recordLoading = true;
+        }
+        this.recordError = null;
+        try {
+            const access = await getTemplateAccess({ templateId: id });
+            if (!access || access.canRead !== true) {
+                throw new Error('You don’t have access to this template.');
+            }
+            this.recordCanEdit = access.canEdit === true;
+            this.editTemplateId = null;
+            // The same loader the hub's Edit uses: full record, versions, query tree.
+            await this.openEditModal({ Id: id }, tab || 'details');
+            if (this.editTemplateId !== id) {
+                throw new Error('The template could not be loaded.');
+            }
+            // openEditModal opens the hub's modal; the record page decides for itself.
+            this.isEditModalOpen = false;
+            this._captureRecordHeader(true);
+            this._syncRecordSurface();
+        } catch (error) {
+            this.isEditModalOpen = false;
+            this.recordError =
+                (error && error.body && error.body.message) || (error && error.message) || 'Something went wrong.';
+        } finally {
+            this.recordLoading = false;
+        }
+    }
+
+    /** Show the inline editor only to editors, in a region wide enough for it. */
+    _syncRecordSurface() {
+        if (!this.isRecordVariant || this.isRecordDesigning || !this.editTemplateId) {
+            return;
+        }
+        const show = this.recordCanEdit && !this.recordCompact && !this.recordError;
+        if (show !== this.isEditModalOpen) {
+            this.isEditModalOpen = show;
+            if (show) {
+                // Same deferred init openEditModal does: the query tree and the native
+                // textarea only exist once the editor has rendered.
+                // eslint-disable-next-line @lwc/lwc/no-async-operation
+                setTimeout(() => {
+                    this._updateQueryTree();
+                    const ta = this.template.querySelector('.edit-query-textarea');
+                    if (ta && this.editTemplateQuery) {
+                        ta.value = this.editTemplateQuery;
+                    }
+                }, 300);
+            }
+        }
+    }
+
+    /** The header shows SAVED values — never a half-typed name. */
+    _captureRecordHeader(force) {
+        if (!force && this.isRecordDirty) {
+            return;
+        }
+        const type = this.editTemplateType;
+        const htmlBacked = type === 'HTML' || type === 'Canvas';
+        const outputLabel =
+            type === 'PDF' || htmlBacked || this.editTemplateOutputFormat === 'PDF'
+                ? 'PDF output'
+                : (NATIVE_EXTENSION[type] || 'Native') + ' output';
+        const base = this.editTemplateObject;
+        this.recordHeader = {
+            name: this.editTemplateName,
+            typeLabel: type === 'PDF' ? 'Fillable PDF' : type,
+            outputLabel,
+            baseObject:
+                base === 'FlowJsonData'
+                    ? 'JSON Data (from Flow)'
+                    : base === 'ApexProvider'
+                      ? 'Apex Data Provider'
+                      : base,
+            isActive: this.editTemplateIsActive !== false,
+            isDefault: this.editTemplateIsDefault === true,
+            canDesign: htmlBacked
+        };
+    }
+
+    /**
+     * Every save path in this component ends with refreshApex(wiredTemplatesResult).
+     * On the record page that refresh is the signal: when this template's
+     * LastModifiedDate moves, the record changed, so the page's highlights, Details
+     * and related lists are told to reload. One hook covers Save, Save-and-generate,
+     * version activation and anything added later, with no per-path wiring.
+     */
+    _onRecordListRefreshed(rows) {
+        const row = (rows || []).find((t) => t.Id === this._templateId);
+        if (!row) {
+            return;
+        }
+        const modified = row.LastModifiedDate;
+        if (this._lastSeenModified && modified !== this._lastSeenModified) {
+            this._captureRecordHeader();
+            this._notifyRecordChanged();
+        }
+        this._lastSeenModified = modified;
+    }
+
+    _notifyRecordChanged() {
+        if (!this.isRecordVariant || !this._templateId) {
+            return;
+        }
+        try {
+            const pending = notifyRecordUpdateAvailable([{ recordId: this._templateId }]);
+            if (pending && pending.catch) {
+                pending.catch(() => {
+                    /* the page refreshes on next load regardless */
+                });
+            }
+        } catch (e) {
+            /* best effort */
+        }
+        this.dispatchEvent(new RefreshEvent());
+    }
+
+    _returnFromRecordDesigner() {
+        this._canvasDirty = false;
+        this.activeMainTab = RECORD_SURFACE_TAB;
+        this.activeEditTab = this._recordReturnTab || 'details';
+        this._syncRecordSurface();
+        this._captureRecordHeader();
+        this._notifyRecordChanged();
+    }
+
+    _currentEditTab() {
+        const tabset = this.template.querySelector('.dg-edit-tabset');
+        return (tabset && tabset.activeTabValue) || this.activeEditTab || 'details';
+    }
+
+    _hubNamespacePrefix() {
+        // The schema import carries the package namespace in a subscriber org
+        // (portwoodglobal__DocGen_Template__c) and none in a source-deployed one.
+        const api = (DOCGEN_TEMPLATE_OBJECT && DOCGEN_TEMPLATE_OBJECT.objectApiName) || '';
+        const at = api.indexOf('__DocGen_Template__c');
+        return at > 0 ? api.substring(0, at) + '__' : '';
+    }
+
+    _navigateToHub(params) {
+        const ns = this._hubNamespacePrefix();
+        // Page-state keys need a namespace: the package's own in a subscriber org, c__ otherwise.
+        const key = ns || 'c__';
+        const state = {};
+        if (params && params.templateId) {
+            state[key + 'templateId'] = params.templateId;
+        }
+        if (params && params.section) {
+            state[key + 'section'] = params.section;
+        }
+        this[NavigationMixin.Navigate]({
+            type: 'standard__navItemPage',
+            attributes: { apiName: ns + 'DocGen_Command_Hub' },
+            state
+        });
+    }
+
+    // ── handlers ──
+    async handleRecordSave() {
+        if (this.recordSaving) {
+            return false;
+        }
+        this.recordSaving = true;
+        this._lastSaveOk = false;
+        try {
+            // The hub's own "Save as New Version" — same validation, same new version.
+            await this.handleSaveAndClose();
+            if (this._lastSaveOk) {
+                this._captureRecordHeader(true);
+                this._notifyRecordChanged();
+            }
+            return this._lastSaveOk;
+        } finally {
+            this.recordSaving = false;
+        }
+    }
+
+    /**
+     * For the record-page shell: Salesforce's "unsaved changes" dialog offers Save.
+     * Resolves true when the template saved, false when it did not.
+     */
+    @api
+    saveRecordChanges() {
+        return this.handleRecordSave();
+    }
+
+    async handleRecordDiscard() {
+        const confirmed = await LightningConfirm.open({
+            message: 'Discard your unsaved changes to this template? It goes back to its last saved version.',
+            label: 'Discard changes?',
+            theme: 'warning'
+        });
+        if (!confirmed) {
+            return;
+        }
+        const tab = this._currentEditTab();
+        this._editSnapshot = null;
+        await this._loadRecordTemplate(tab, true);
+        this.showToast('Changes discarded', 'The template is back to its last saved version.', 'info');
+    }
+
+    async handleRecordGenerate() {
+        if (!this.editTemplateTestRecordId) {
+            this.showToast(
+                'Choose a sample record',
+                'Pick the record to generate from under "Sample record".',
+                'warning'
+            );
+            return;
+        }
+        this._skipSaveBeforeGenerate = !this.recordCanEdit;
+        try {
+            await this.handleTestGenerate();
+        } finally {
+            this._skipSaveBeforeGenerate = false;
+        }
+    }
+
+    async handleRecordOpenDesigner() {
+        this._recordReturnTab = this._currentEditTab();
+        // Unsaved settings travel with you, exactly as from the hub's Edit modal.
+        await this.handleOpenDesignerFromModal();
+    }
+
+    async handleRecordBackFromDesigner(event) {
+        if (this.isCanvasTemplate) {
+            // Same question the canvas's own back button asks.
+            const canvas = this.template.querySelector('c-doc-gen-canvas');
+            if (canvas && canvas.hasUnsavedChanges) {
+                const discard = await LightningConfirm.open({
+                    message: 'This canvas has changes that have not been saved. Leave and discard them?',
+                    label: 'Discard changes?',
+                    theme: 'warning'
+                });
+                if (!discard) {
+                    return;
+                }
+            }
+            this._canvasDirty = false;
+            this.handleCanvasBack();
+            return;
+        }
+        // The HTML designer's own back path, with its unsaved-edits prompt.
+        this.handleCloseDesigner(event);
+    }
+
+    /**
+     * The canvas keeps its document to itself, so the record page asks it after each
+     * pointer or key interaction (debounced — the check serializes the document).
+     */
+    _canvasDirty = false;
+    handleRecordCanvasActivity() {
+        if (!this.isRecordVariant) {
+            return;
+        }
+        clearTimeout(this._canvasDirtyTimer);
+        // eslint-disable-next-line @lwc/lwc/no-async-operation
+        this._canvasDirtyTimer = setTimeout(() => this._refreshCanvasDirty(), 400);
+    }
+
+    _refreshCanvasDirty() {
+        const canvas = this.template.querySelector('c-doc-gen-canvas');
+        this._canvasDirty = !!(canvas && canvas.hasUnsavedChanges);
+    }
+
+    handleRecordOpenHub() {
+        this._navigateToHub({ templateId: this._templateId });
+    }
+
+    handleRecordRetry() {
+        this._loadRecordTemplate(this._recordReturnTab);
+    }
+
     // --- Row Action ---
     async handleRowAction(event) {
         const actionName = event.detail.action.name;
@@ -5855,6 +6454,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.showToast('Success', verName + ' deleted.', 'success');
             this.loadVersions(this.editTemplateId);
             refreshApex(this.wiredTemplatesResult);
+            // #596 — the template row is unchanged, so the list refresh cannot tell the
+            // record page; its Versions related list still needs to drop the row.
+            this._notifyRecordChanged();
         } catch (error) {
             this.showToast('Error deleting version', error.body ? error.body.message : error.message, 'error');
         } finally {
@@ -6367,12 +6969,17 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 this.loadVersions(this.editTemplateId);
             }
             this.editTemplatePageSetupTouched = false;
-            this.activeEditTab = this.editTemplateType === 'PDF' ? 'pdfFields' : 'document';
+            // #596 — on a record page the user saves from wherever they are editing;
+            // jumping them to another tab after every save reads as lost work.
+            if (!this.isRecordVariant) {
+                this.activeEditTab = this.editTemplateType === 'PDF' ? 'pdfFields' : 'document';
+            }
             // "Save as New Version" deliberately leaves the modal open (authors
             // want to preview/test the new version straight away). Re-baseline the
             // unsaved-changes snapshot against the just-saved values so clicking
             // Close afterwards doesn't falsely prompt to discard changes (#370).
             this._editSnapshot = this._editFieldSignature();
+            this._lastSaveOk = true;
             return refreshApex(this.wiredTemplatesResult);
         } catch (error) {
             this.showToast('Error saving template', error.body ? error.body.message : error.message, 'error');
@@ -6451,7 +7058,11 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         // links it to the template. Generation reads the active version, so use
         // the full save path here whenever this run staged live designer edits;
         // otherwise metadata-only generation keeps the existing lightweight save.
-        if (stagedDraftForGeneration) {
+        // #596 — a read-only user on a record page generates without saving: they
+        // cannot save, and the attempt would greet them with an error toast first.
+        if (this._skipSaveBeforeGenerate) {
+            // nothing to persist
+        } else if (stagedDraftForGeneration) {
             await this.handleSaveAndClose();
         } else {
             await this.handleSaveOnly();
@@ -7186,6 +7797,11 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.lintFindings = this._mapLintFindings(warnings);
         if (this.lintFindings.length > 0) {
             this._toastLintFindings();
+        }
+        // #596 — the canvas saves on its own; tell the record page it changed.
+        if (this.isRecordVariant) {
+            this._refreshCanvasDirty();
+            this._notifyRecordChanged();
         }
     }
 
@@ -14485,6 +15101,10 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.handleClosePdfPreview();
         this.activePanel = null;
         this._closeSlashMenu();
+        if (this.isRecordVariant) {
+            this._returnFromRecordDesigner();
+            return;
+        }
         this.activeMainTab = 'list';
         this.activeEditTab = 'document';
         this.isEditModalOpen = true;
@@ -14511,6 +15131,12 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         }
         this.handleClosePdfPreview();
         this.activePanel = null;
+        // #596 — on a record page "back" means back to this template's settings;
+        // there is no library of other templates to return to.
+        if (this.isRecordVariant) {
+            this._returnFromRecordDesigner();
+            return;
+        }
         this.editTemplateId = null;
         this.editTemplateType = null;
         this.activeMainTab = 'design';
@@ -14524,8 +15150,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         }
         if (this.htmlEditorDirty || this.stagedBodySource) {
             const discard = await LightningConfirm.open({
-                message:
-                    'You have unsaved changes. Click OK to discard them and return to the Designer Beta library, or Close to keep editing.',
+                message: this.isRecordVariant
+                    ? 'You have unsaved designer changes. Click OK to discard them and return to the template settings, or Close to keep editing.'
+                    : 'You have unsaved changes. Click OK to discard them and return to the Designer Beta library, or Close to keep editing.',
                 label: 'Unsaved changes',
                 theme: 'warning'
             });
@@ -14538,6 +15165,10 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         }
         this.handleClosePdfPreview();
         this.activePanel = null;
+        if (this.isRecordVariant) {
+            this._returnFromRecordDesigner();
+            return;
+        }
         // Return to the Designer (Beta) picker, not the main template table.
         this.editTemplateId = null;
         this.editTemplateType = null;
