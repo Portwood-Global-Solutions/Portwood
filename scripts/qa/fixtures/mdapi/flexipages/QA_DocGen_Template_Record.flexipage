@@ -7,8 +7,12 @@
   ships no record page — admins add the component in Lightning App Builder (see the
   UserGuide, "Edit a template from its record page").
 
-  The standard detail panel stays on the page, below the editor, so the
-  record-pages suite still finds every layout field it checks.
+  Laid out the way the UserGuide suggests, with the editor in its own tab:
+    - Details is the DEFAULT tab, so the record-pages suite sees an ordinary detail
+      page (Lightning renders a tab's content only once it is opened, so the editor
+      never sits between that suite and the fields it checks);
+    - Template Editor is the second tab, which ui-template-record opens first — the
+      in-a-tab placement is itself one of the things it tests.
 -->
 <FlexiPage xmlns="http://soap.sforce.com/2006/04/metadata">
     <flexiPageRegions>
@@ -24,14 +28,68 @@
     <flexiPageRegions>
         <itemInstances>
             <componentInstance>
+                <componentName>force:detailPanel</componentName>
+                <identifier>qaTemplateDetail</identifier>
+            </componentInstance>
+        </itemInstances>
+        <name>qaDetailTabContent</name>
+        <type>Facet</type>
+    </flexiPageRegions>
+    <flexiPageRegions>
+        <itemInstances>
+            <componentInstance>
                 <componentName>portwoodglobal:docGenTemplateRecordEditor</componentName>
                 <identifier>qaTemplateRecordEditor</identifier>
             </componentInstance>
         </itemInstances>
+        <name>qaEditorTabContent</name>
+        <type>Facet</type>
+    </flexiPageRegions>
+    <flexiPageRegions>
         <itemInstances>
             <componentInstance>
-                <componentName>force:detailPanel</componentName>
-                <identifier>qaTemplateDetail</identifier>
+                <componentInstanceProperties>
+                    <name>active</name>
+                    <value>true</value>
+                </componentInstanceProperties>
+                <componentInstanceProperties>
+                    <name>body</name>
+                    <value>qaDetailTabContent</value>
+                </componentInstanceProperties>
+                <componentInstanceProperties>
+                    <name>title</name>
+                    <value>Standard.Tab.detail</value>
+                </componentInstanceProperties>
+                <componentName>flexipage:tab</componentName>
+                <identifier>qaDetailTab</identifier>
+            </componentInstance>
+        </itemInstances>
+        <itemInstances>
+            <componentInstance>
+                <componentInstanceProperties>
+                    <name>body</name>
+                    <value>qaEditorTabContent</value>
+                </componentInstanceProperties>
+                <componentInstanceProperties>
+                    <name>title</name>
+                    <value>Template Editor</value>
+                </componentInstanceProperties>
+                <componentName>flexipage:tab</componentName>
+                <identifier>qaEditorTab</identifier>
+            </componentInstance>
+        </itemInstances>
+        <name>qaMainTabs</name>
+        <type>Facet</type>
+    </flexiPageRegions>
+    <flexiPageRegions>
+        <itemInstances>
+            <componentInstance>
+                <componentInstanceProperties>
+                    <name>tabs</name>
+                    <value>qaMainTabs</value>
+                </componentInstanceProperties>
+                <componentName>flexipage:tabset</componentName>
+                <identifier>qaTemplateTabs</identifier>
             </componentInstance>
         </itemInstances>
         <name>main</name>

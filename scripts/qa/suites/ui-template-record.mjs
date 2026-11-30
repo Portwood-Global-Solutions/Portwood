@@ -179,7 +179,13 @@ export async function run({ org, headed }) {
         const base = await login(page, org);
         step('opening the template record');
         await openRecord(page, base, tid, 6000);
+        // The fixture page puts the editor in a "Template Editor" tab after Details
+        // (the layout the UserGuide suggests); Lightning renders it once opened.
+        const editorTab = await openTabNamed(page, 'Template Editor');
         let s = await waitFor(page, (x) => x.host && (x.inline || x.error), 30000);
+        if (s && s.host) {
+            checks.push(check('editor loads inside a record page tab', editorTab, editorTab ? '' : 'no "Template Editor" tab'));
+        }
         if (!s || !s.host) {
             checks.push(
                 skip(
