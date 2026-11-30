@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased — Signed dates in the signer's own day and format
+
+The automatic signed date now shows the day it was where the signer was, not the next day in GMT. Template authors can also print that date in each signer's own format, such as "13 November 2026" in the UK and "November 13, 2026" in the US, or choose one format for everyone. [Issue #549](https://github.com/Portwood-Global-Solutions/Portwood/issues/549)
+
+### Fixed
+
+- **Signed date showed the next day for evening signers (#549).** A `{@Signature_Role:1:Date}`
+  field was stamped in the signing site guest user's time zone, which is GMT by default. A
+  signer in the US who signed in the evening got tomorrow's date, which could also disagree
+  with the "Signed by … ·" stamp under their signature. The signing pages now send the
+  signer's browser time zone, and the date is stamped for that day. The server clock is still
+  the source of the date. If the browser does not report a valid time zone, the previous
+  behaviour applies. The finished document now prints the stored date instead of
+  recalculating it in the time zone of the user who finalizes the request.
+
+### Added
+
+- **Signed date in the signer's own format.** Add a suffix to a Date signature tag to choose
+  how the date is written:
+    - `{@Signature_Buyer:1:Date}` is unchanged: "November 13, 2026".
+    - `{@Signature_Buyer:1:Date:local}` follows each signer's browser language: "13 November
+      2026" for English (UK), "November 13, 2026" for English (US), "13. November 2026" for
+      German.
+    - `{@Signature_Buyer:1:Date:en-GB}` (or `en-US`, `fr`, `de`, `es`, `it`, `pt`, `nl`) uses one
+      format for every signer, so a document with several signers keeps one style.
+
+    Dates are always written in long form with the month spelled out, so they can't be misread
+    across countries. Month names are built in for English, French, German, Spanish, Italian,
+    Portuguese and Dutch, so they don't depend on the signing site's language. Other browser
+    languages fall back to US English. The format follows the signer's browser language
+    setting, not their location. The suffix combines with `:inline`. Date fields placed on an
+    uploaded PDF keep the default format.
+
+- **Template designer:** the E-Signature section of the Merge tags panel has two new chips,
+  **Signed date (signer's format)** and **Signed date (UK format)**.
+- New field `DocGen_Signature_Placement__c.Date_Format__c` (text), set from the tag suffix
+  when a request is sent. Readable in **DocGen_Guest_Signature**, editable in
+  **DocGen_Admin**, **DocGen_User** and **DocGen_Portal_Signer**, and added to the signature
+  placement page layout.
+
 ## v3.65.0 — iPhone signing in Screen Flows
 
 Released 2026-11-21 · `04tVx000001FJD3IAO` (build 3.65.0-1) · ancestor 3.64.0-1 · 79% package coverage

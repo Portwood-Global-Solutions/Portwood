@@ -2340,11 +2340,11 @@ public without sharing class DocGenSignatureController {
         // Verify the placement belongs to this signer
         DocGenFlsGuard.guestAssertAccessible(
             DocGen_Signature_Placement__c.sObjectType,
-            new Set<String>{ 'Signer__c', 'Status__c', 'Placement_Type__c' }
+            new Set<String>{ 'Signer__c', 'Status__c', 'Placement_Type__c', 'Date_Format__c' }
         );
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signature_Placement__c> plcs = [
-            SELECT Id, Signer__c, Status__c, Placement_Type__c
+            SELECT Id, Signer__c, Status__c, Placement_Type__c, Date_Format__c
             FROM DocGen_Signature_Placement__c
             WHERE Id = :placementId AND Signer__c = :signer.Id
             WITH SYSTEM_MODE
@@ -2372,9 +2372,14 @@ public without sharing class DocGenSignatureController {
             throw new AuraHandledException('Please type your signature or initials. Drawing is disabled.');
         }
 
-        // For Date type, auto-fill with server timestamp
+        // For Date type, auto-fill with the server clock. A Date placement carries no typed value,
+        // so the signing pages send the signer's context in `value` as "<IANA zone>|<browser locale>"
+        // (e.g. 'Europe/London|en-GB'). The zone picks the calendar day (#549); the placement's
+        // Date_Format__c (from a tag suffix such as :local or :en-GB) picks the format. The server
+        // clock stays the source of the date — the browser never supplies the date itself.
+        Datetime signedAt = System.now();
         if (plc.Placement_Type__c == 'Date') {
-            plc.Signed_Value__c = System.now().format('MMMM d, yyyy');
+            plc.Signed_Value__c = DocGenSignatureDateFormatter.formatForSigner(signedAt, value, plc.Date_Format__c);
         } else {
             if (String.isBlank(value)) {
                 throw new AuraHandledException('Please provide a value.');
@@ -2383,7 +2388,7 @@ public without sharing class DocGenSignatureController {
         }
 
         plc.Status__c = 'Signed';
-        plc.Signed_At__c = System.now();
+        plc.Signed_At__c = signedAt;
         // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Update").
         DocGenFlsGuard.guestAssertUpdateable(plc, new Set<String>{ 'Signed_Value__c', 'Status__c', 'Signed_At__c' });
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */

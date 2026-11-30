@@ -1053,7 +1053,12 @@ public without sharing class DocGenSignatureService {
         } else if (pType == 'Initials') {
             return value; // Just the initials
         } else if (pType == 'Date') {
-            // Auto server timestamp
+            // signPlacement already stamped the date in the signer's time zone and format (#549).
+            // Re-formatting Signed_At__c here would use whichever user runs finalization (often the
+            // GMT site guest) and could print a different day. Legacy rows without a value fall back.
+            if (String.isNotBlank(value)) {
+                return value;
+            }
             DateTime dt = plc.Signed_At__c != null ? plc.Signed_At__c : System.now();
             return dt.format('MMMM d, yyyy');
         } else if (pType == 'DatePick') {

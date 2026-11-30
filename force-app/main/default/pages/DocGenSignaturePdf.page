@@ -2358,7 +2358,7 @@
                             '{!$RemoteAction.DocGenSignatureController.signPlacement}',
                             token,
                             spot.placement.id,
-                            '',
+                            signerDateContext(),
                             function (placements, event) {
                                 if (!event.status) {
                                     // Don't strand the signer — show the manual modal
@@ -2511,6 +2511,27 @@
                                 { escape: false }
                             );
                         });
+                    }
+
+                    // The signer's date context, "<IANA time zone>|<browser locale>" (e.g.
+                    // 'Europe/London|en-GB'), sent as the value of an auto Date placement. The zone
+                    // picks the signer's calendar day instead of the site guest user's GMT day (#549);
+                    // the locale picks the format when the tag asks for it ({@Signature_X:1:Date:local}).
+                    // Either part is blank when the browser can't say; the server validates both.
+                    function signerDateContext() {
+                        var zone = '';
+                        var locale = '';
+                        try {
+                            zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+                        } catch (e) {
+                            /* zone is best-effort */
+                        }
+                        try {
+                            locale = (navigator.languages && navigator.languages[0]) || navigator.language || '';
+                        } catch (e2) {
+                            /* locale is best-effort */
+                        }
+                        return zone + '|' + locale;
                     }
 
                     // Build a timestamp matching the server audit format
@@ -3939,7 +3960,9 @@
                         if (type === 'Date') {
                             activeSpot.imageData = null;
                             activeSpot.value = '';
-                            serverValue = '';
+                            // A Date carries no typed value — send the signer's time zone and
+                            // locale so the server stamps their local date (#549) in their format.
+                            serverValue = signerDateContext();
                         } else if (drew) {
                             activeSpot.imageData = DrawPad.toPng();
                             activeSpot.value = null;
