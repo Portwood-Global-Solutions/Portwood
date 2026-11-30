@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Large documents can now be opened and signed (#576).** The signing page moved the whole
+  PDF in a single request each way, so a large document hit Salesforce's request size limits.
+  Above about 9 MB the signer saw "Document unavailable." with an Experience Cloud setup hint
+  that sent administrators after the wrong cause. A smaller document, about 6 MB, opened but
+  failed at **Sign** with "Input too long." after the signer had completed every field. The
+  page now loads the PDF in parts, and uploads large signed PDFs in parts too. A document up
+  to 8 MB opens and signs, and shows its loading progress. Signed PDFs that fit in one request
+  are saved exactly as before.
+- **Documents over 8 MB are refused when they are sent, with a clear reason (#576).** Sending
+  a template for signature now stops with a message that gives the document's size and the
+  8 MB limit, and suggests compressing or removing images or splitting the document. A
+  request sent before this change with a larger document now tells the signer it is too
+  large to sign online, instead of showing "Document unavailable.". The Screen Flow signing
+  component shows the same message.
+
+### Changed
+
+- **The cleanup job also removes unfinished signing uploads (#576).** When **DocGen Chart CV
+  Reaper** (`DocGenChartCvReaper`) is scheduled, it now also deletes the temporary parts of a
+  large signed PDF that a signer started uploading but never finished, once they are an
+  hour old. A completed signature removes its own parts straight away.
+
 ## v3.65.0 — iPhone signing in Screen Flows
 
 Released 2026-11-21 · `04tVx000001FJD3IAO` (build 3.65.0-1) · ancestor 3.64.0-1 · 79% package coverage

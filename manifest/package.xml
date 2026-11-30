@@ -98,6 +98,7 @@
         <members>DocGenHtmlTemplateTest</members>
         <members>DocGenImageTagTests</members>
         <members>DocGenInlineImageTest</members>
+        <members>DocGenLargeSigningPdfTest</members>
         <members>DocGenMergeJob</members>
         <members>DocGenMigrationRest</members>
         <members>DocGenMigrationRestTest</members>

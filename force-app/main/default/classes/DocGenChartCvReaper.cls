@@ -5,6 +5,9 @@
  *   docgen_chart_*    — one per chart, from rasterization; life = one transaction
  *   docgen_pdfpart_*  — one per record, from the duplex-padding merge (#382);
  *                       life = the batch run + the chained DocGenMergeJob
+ *   docgen_sigupload_* — slices of a large signed PDF staged by the signing page
+ *                       (#576); life = seconds, until saveStagedSignedPdf runs
+ *                       (a third family, same age-only rule as chart CVs)
  * The runner and DocGenBatch/DocGenMergeJob reap their own on the happy path. A
  * caller that dies mid-flow — an uncatchable heap/CPU limit in the merge job, a
  * killed batch, a browser tab closed — leaves them behind with nothing watching.
@@ -47,6 +50,8 @@ global with sharing class DocGenChartCvReaper implements Schedulable { // NOPMD 
         DateTime cutoff = System.now().addMinutes(-ORPHAN_AGE_MINUTES);
         String chartLike = 'docgen_chart_%';
         String partLike = 'docgen_pdfpart_%';
+        // Signed-PDF upload slices a signer's browser never finalized (#576). Age only.
+        String signUploadLike = 'docgen_sigupload_%';
 
         // SYSTEM_MODE: these are package-internal render artifacts whose
         // ContentDocumentLinks default to Visibility=InternalUsers, which USER_MODE
@@ -57,7 +62,12 @@ global with sharing class DocGenChartCvReaper implements Schedulable { // NOPMD 
         List<ContentVersion> orphans = [
             SELECT Title, ContentDocumentId
             FROM ContentVersion
-            WHERE (Title LIKE :chartLike OR Title LIKE :partLike) AND CreatedDate < :cutoff AND IsLatest = TRUE
+            WHERE
+                (Title LIKE :chartLike
+                OR Title LIKE :partLike
+                OR Title LIKE :signUploadLike)
+                AND CreatedDate < :cutoff
+                AND IsLatest = TRUE
             WITH SYSTEM_MODE
             LIMIT :MAX_PER_RUN
         ];

@@ -11,6 +11,81 @@ public without sharing class DocGenSignatureController {
     private static final Integer PIN_EXPIRATION_MINUTES = 10;
     private static final Integer MAX_PIN_ATTEMPTS = 3;
 
+    // #576 — large documents. The signing page used to move the whole PDF through ONE
+    // Visualforce remoting call in each direction, so a document failed against the
+    // remoting limits (15 MB response, a few MB request) — and the signer only found out
+    // after opening the link, or after filling in every field. The page now moves the PDF
+    // in chunks (getSourcePdfChunk / stageSignedPdfChunk + saveStagedSignedPdf), and a
+    // document over MAX_SIGNING_PDF_BYTES is refused at SEND time with a clear message.
+    //
+    // MAX_SIGNING_PDF_BYTES is what the signing page supports end to end. The limit that
+    // is left once remoting is chunked is the Apex heap in the final signer's transaction
+    // (the signed PDF as base64 + as bytes + the completion-email attachment).
+    public static final Integer MAX_SIGNING_PDF_BYTES = 8 * 1024 * 1024;
+    // Base64 characters per download chunk: under the ~7.9M characters a single response
+    // carried before #576 (a 5.9 MB PDF opened fine), and well under the 15 MB cap. Each
+    // chunk call re-reads the file, so fewer, larger chunks load faster. A multiple of 4,
+    // so every chunk boundary is a base64 quantum boundary and the client can concatenate
+    // the chunks back into the exact original base64 string.
+    @TestVisible
+    private static Integer sourceChunkChars = 6000000;
+    // Base64 characters per upload chunk. The request side of remoting is far tighter
+    // than the response side ("Input too long." on a ~7.9M-character request).
+    // 2,000,000 is a multiple of 4. Kept in sync with UPLOAD_CHUNK_CHARS in
+    // DocGenSignaturePdf.page. @TestVisible (not final) so tests can use tiny chunks.
+    @TestVisible
+    private static Integer uploadChunkChars = 2000000;
+    // The signed PDF is a little larger than its source (stamps, certificate page).
+    @TestVisible
+    private static final Integer MAX_SIGNED_PDF_BYTES = MAX_SIGNING_PDF_BYTES + 2 * 1024 * 1024;
+    @TestVisible
+    private static final String STAGED_UPLOAD_PREFIX = 'docgen_sigupload_';
+    private static final Pattern UPLOAD_ID = Pattern.compile('[A-Za-z0-9]{16,40}');
+
+    /** Max staged chunks for one signed PDF. */
+    @TestVisible
+    private static Integer maxUploadChunks() {
+        Integer maxChars = ((MAX_SIGNED_PDF_BYTES + 2) / 3) * 4;
+        return (maxChars + uploadChunkChars - 1) / uploadChunkChars;
+    }
+
+    /** "8.0 MB" — one decimal, for messages shown to senders and signers. */
+    @TestVisible
+    private static String formatMegabytes(Long bytes) {
+        Decimal mb = Decimal.valueOf(bytes == null ? 0 : bytes) / (1024 * 1024);
+        return String.valueOf(mb.setScale(1)) + ' MB';
+    }
+
+    /**
+     * #576 — send-time guard. Throws a sender-readable error when the document a
+     * signature request would ask someone to sign is larger than the signing page
+     * supports, instead of letting the signer hit "Document unavailable." (open) or
+     * "Input too long." (sign) after the request is already out.
+     */
+    public static void assertSigningDocumentSize(Long sizeBytes) {
+        if (sizeBytes != null && sizeBytes > MAX_SIGNING_PDF_BYTES) {
+            String message =
+                'This document is ' +
+                formatMegabytes(sizeBytes) +
+                ', which is larger than the ' +
+                formatMegabytes(MAX_SIGNING_PDF_BYTES) +
+                ' that can be sent for signature. Reduce the size or number of images in the template ' +
+                '(for example, compress full-page images), or split it into smaller documents.';
+            AuraHandledException e = new AuraHandledException(message);
+            // Without setMessage, Apex/Flow callers see "Script-thrown exception".
+            e.setMessage(message);
+            throw e;
+        }
+    }
+
+    private static String signerTooLargeMessage(Long sizeBytes) {
+        return 'This document (' +
+            formatMegabytes(sizeBytes) +
+            ') is too large to sign online. The limit is ' +
+            formatMegabytes(MAX_SIGNING_PDF_BYTES) +
+            '. Please let the sender know so they can send a smaller version.';
+    }
+
     /**
      * #verification — does this request still require an email-PIN check before signing?
      * Reads the per-request resolved flag (DocGen_Signature_Request__c.Require_Email_Verification__c)
@@ -2594,10 +2669,132 @@ public without sharing class DocGenSignatureController {
     @RemoteAction
     public static Map<String, String> getSourcePdfBase64(String token) {
         Map<String, String> result = new Map<String, String>();
+        DocGen_Signer__c signer = resolveSourcePdfSigner(token, result);
+        if (signer == null) {
+            return result;
+        }
+        try {
+            ContentVersion meta = querySourceVersionMeta(signer.Signature_Request__r.Source_Document_Id__c);
+            if (putTooLargeError(result, meta.ContentSize)) {
+                return result;
+            }
+            ContentVersion cv = querySourceVersionData(meta.Id);
+            result.put('base64', EncodingUtil.base64Encode(cv.VersionData));
+            putSourceDescriptors(result, signer, meta);
+        } catch (Exception e) {
+            result.put('error', 'Document not found');
+        }
+        return result;
+    }
 
+    /**
+     * #576 — the signing page's chunked replacement for getSourcePdfBase64. Returns
+     * slice chunkIndex of the source PDF's base64 (sourceChunkChars characters, a
+     * multiple of 4), plus chunkCount and a sourceKey. The page fetches chunks 0..n-1
+     * and concatenates them back into the exact base64 getSourcePdfBase64 returned, so
+     * no single remoting response approaches the 15 MB cap. A small PDF is one chunk:
+     * one call, exactly as before.
+     *
+     * sourceKey fingerprints the source version so the page can detect the document
+     * being replaced between chunk calls (another signer finishing in between) and
+     * restart rather than splice two different PDFs together. It is a hash, not the
+     * ContentVersion Id — and, as before, no id is ever accepted from the client.
+     */
+    @RemoteAction
+    public static Map<String, String> getSourcePdfChunk(String token, Integer chunkIndex) {
+        Map<String, String> result = new Map<String, String>();
+        if (chunkIndex == null || chunkIndex < 0) {
+            result.put('error', 'Invalid chunk');
+            return result;
+        }
+        DocGen_Signer__c signer = resolveSourcePdfSigner(token, result);
+        if (signer == null) {
+            return result;
+        }
+        try {
+            ContentVersion meta = querySourceVersionMeta(signer.Signature_Request__r.Source_Document_Id__c);
+            if (putTooLargeError(result, meta.ContentSize)) {
+                return result;
+            }
+            ContentVersion cv = querySourceVersionData(meta.Id);
+            String full = EncodingUtil.base64Encode(cv.VersionData);
+            cv = null; // release the bytes before slicing
+            Integer chunkCount = Math.max(1, (full.length() + sourceChunkChars - 1) / sourceChunkChars);
+            if (chunkIndex >= chunkCount) {
+                result.put('error', 'Invalid chunk');
+                return result;
+            }
+            Integer startAt = chunkIndex * sourceChunkChars;
+            result.put('base64', full.substring(startAt, Math.min(full.length(), startAt + sourceChunkChars)));
+            result.put('chunkIndex', String.valueOf(chunkIndex));
+            result.put('chunkCount', String.valueOf(chunkCount));
+            result.put('totalChars', String.valueOf(full.length()));
+            result.put(
+                'sourceKey',
+                EncodingUtil.convertToHex(Crypto.generateDigest('SHA-256', Blob.valueOf('src:' + meta.Id))).left(24)
+            );
+            putSourceDescriptors(result, signer, meta);
+        } catch (Exception e) {
+            result.put('error', 'Document not found');
+        }
+        return result;
+    }
+
+    /** Puts a TOO_LARGE error on result and returns true when the source exceeds the cap. */
+    @TestVisible
+    private static Boolean putTooLargeError(Map<String, String> result, Integer sizeBytes) {
+        if (sizeBytes == null || sizeBytes <= MAX_SIGNING_PDF_BYTES) {
+            return false;
+        }
+        result.put('error', signerTooLargeMessage(sizeBytes));
+        result.put('errorCode', 'TOO_LARGE');
+        result.put('sizeBytes', String.valueOf(sizeBytes));
+        result.put('maxBytes', String.valueOf(MAX_SIGNING_PDF_BYTES));
+        return true;
+    }
+
+    private static void putSourceDescriptors(Map<String, String> result, DocGen_Signer__c signer, ContentVersion meta) {
+        result.put('fileName', String.isNotBlank(meta.Title) ? meta.Title : 'Document');
+        result.put('mimeType', 'application/pdf');
+        if (String.isNotBlank(signer.Signature_Request__r.Original_Document_CV_Id__c)) {
+            result.put('pdfRevision', String.valueOf(signer.Signature_Request__r.PDF_Revision__c));
+        }
+    }
+
+    private static ContentVersion querySourceVersionMeta(Id sourceDocId) {
+        // SYSTEM_MODE required: guest profile has no Portwood/ContentVersion CRUD by
+        // design; access is gated by the token-bound Source_Document_Id__c.
+        DocGenFlsGuard.guestAssertAccessible(ContentVersion.sObjectType, new Set<String>{ 'Title', 'ContentSize' });
+        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+        return [
+            SELECT Id, Title, ContentSize
+            FROM ContentVersion
+            WHERE Id = :sourceDocId
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ]; // NOPMD ApexCRUDViolation - ContentVersion accessed for token-bound signature document render
+    }
+
+    private static ContentVersion querySourceVersionData(Id versionId) {
+        DocGenFlsGuard.guestAssertAccessible(ContentVersion.sObjectType, new Set<String>{ 'VersionData' });
+        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+        return [
+            SELECT VersionData
+            FROM ContentVersion
+            WHERE Id = :versionId
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ]; // NOPMD ApexCRUDViolation - ContentVersion accessed for token-bound signature document render
+    }
+
+    /**
+     * Token → signer for the source-PDF readers. Returns null (with result['error'] set)
+     * when the token is malformed, unknown, expired, or has no source document.
+     */
+    private static DocGen_Signer__c resolveSourcePdfSigner(String token, Map<String, String> result) {
         if (String.isBlank(token) || token.length() != 64 || !Pattern.matches('[a-fA-F0-9]{64}', token)) {
             result.put('error', 'Invalid token');
-            return result;
+            return null;
         }
 
         assertPreparedPdfSigner(token, false);
@@ -2631,7 +2828,7 @@ public without sharing class DocGenSignatureController {
             DocGenSignatureExpiry.isExpired(signers[0].Signature_Request__r.Expires_At__c, signers[0].CreatedDate)
         ) {
             result.put('error', 'Invalid or expired token');
-            return result;
+            return null;
         }
 
         Id sourceDocId = signers[0].Signature_Request__r != null
@@ -2639,33 +2836,9 @@ public without sharing class DocGenSignatureController {
             : null;
         if (sourceDocId == null) {
             result.put('error', 'No source document for this signing session');
-            return result;
+            return null;
         }
-
-        try {
-            // SYSTEM_MODE required: guest profile has no Portwood/ContentVersion CRUD by
-            // design; access is gated by the token-bound Source_Document_Id__c above.
-            DocGenFlsGuard.guestAssertAccessible(ContentVersion.sObjectType, new Set<String>{ 'VersionData', 'Title' });
-            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-            ContentVersion cv = [
-                SELECT VersionData, Title
-                FROM ContentVersion
-                WHERE Id = :sourceDocId
-                WITH SYSTEM_MODE
-                LIMIT 1
-            ]; // NOPMD ApexCRUDViolation - ContentVersion accessed for token-bound signature document render
-
-            result.put('base64', EncodingUtil.base64Encode(cv.VersionData));
-            result.put('fileName', String.isNotBlank(cv.Title) ? cv.Title : 'Document');
-            result.put('mimeType', 'application/pdf');
-            if (String.isNotBlank(signers[0].Signature_Request__r.Original_Document_CV_Id__c)) {
-                result.put('pdfRevision', String.valueOf(signers[0].Signature_Request__r.PDF_Revision__c));
-            }
-        } catch (Exception e) {
-            result.put('error', 'Document not found');
-        }
-
-        return result;
+        return signers[0];
     }
 
     /**
@@ -3036,9 +3209,10 @@ public without sharing class DocGenSignatureController {
         // DocGen_Signature_PDF__e, so the async finalizer (which back-fills the hash on
         // the typed/snapshot path) never runs here — leaving Document_Hash_SHA256__c
         // null. We already hold the final bytes (base64Pdf), so hash them now.
-        audit.Document_Hash_SHA256__c = EncodingUtil.convertToHex(
-            Crypto.generateDigest('SHA-256', EncodingUtil.base64Decode(base64Pdf))
-        );
+        // Decoded ONCE and reused for the ContentVersion and the completion emails
+        // below — a second decode would hold another full copy of a large PDF (#576).
+        Blob compositedPdf = EncodingUtil.base64Decode(base64Pdf);
+        audit.Document_Hash_SHA256__c = EncodingUtil.convertToHex(Crypto.generateDigest('SHA-256', compositedPdf));
         DocGenFlsGuard.guestAssertCreateable(
             audit,
             new Set<String>{
@@ -3093,9 +3267,8 @@ public without sharing class DocGenSignatureController {
             : null;
 
         ContentVersion cv = new ContentVersion();
-        // Held in a local so the completion emails below can attach the final PDF
-        // without a second base64 decode (Blob is by-reference — no heap copy).
-        Blob compositedPdf = EncodingUtil.base64Decode(base64Pdf);
+        // compositedPdf (decoded above for the hash) is held in a local so the
+        // completion emails below can attach it too (Blob is by-reference — no heap copy).
         cv.VersionData = compositedPdf;
         if (result.isComplete) {
             // Final signed document — attach to the related record. Honor the template's
@@ -3323,6 +3496,266 @@ public without sharing class DocGenSignatureController {
             Database.update(revision, AccessLevel.SYSTEM_MODE);
         }
         return result;
+    }
+
+    /**
+     * #576 — chunked upload of the signed PDF, step 1 of 2.
+     *
+     * A signed PDF larger than one remoting request can carry ("Input too long.") is
+     * sent as base64 slices of uploadChunkChars characters. Each slice is staged as a
+     * private, package-internal ContentVersion titled
+     * docgen_sigupload_<signerId>_<uploadId>_<seq>; saveStagedSignedPdf reassembles
+     * them and runs the normal finalize. Staged parts are deleted on finalize, replaced
+     * when the same signer starts a new upload (chunk 0), and reaped by
+     * DocGenChartCvReaper if the browser never finishes.
+     *
+     * Every slice but the last must be exactly uploadChunkChars long. That keeps each
+     * non-final part a whole number of base64 quanta with no padding, so re-encoding the
+     * parts and joining them yields exactly the base64 the browser produced.
+     */
+    @RemoteAction
+    public static Map<String, Object> stageSignedPdfChunk(
+        String token,
+        String uploadId,
+        Integer chunkIndex,
+        Integer chunkCount,
+        String chunkBase64
+    ) {
+        DocGen_Signer__c signer = resolveUploadingSigner(token, uploadId, chunkCount);
+        if (chunkIndex == null || chunkIndex < 0 || chunkIndex >= chunkCount) {
+            throw new AuraHandledException('The signed document could not be uploaded. Please try again.');
+        }
+        Boolean isLast = chunkIndex == chunkCount - 1;
+        Integer len = chunkBase64 == null ? 0 : chunkBase64.length();
+        if (
+            len == 0 ||
+            len > uploadChunkChars ||
+            Math.mod(len, 4) != 0 ||
+            (!isLast && len != uploadChunkChars) ||
+            (chunkIndex == 0 && !chunkBase64.startsWith('JVBERi0'))
+        ) {
+            throw new AuraHandledException('The signed document could not be uploaded. Please try again.');
+        }
+
+        String uploadPrefix = stagedUploadPrefix(signer.Id);
+        String title = uploadPrefix + uploadId + '_' + String.valueOf(chunkIndex).leftPad(3, '0');
+        List<ContentVersion> existing = queryStagedUploads(uploadPrefix);
+        List<ContentVersion> replace = new List<ContentVersion>();
+        for (ContentVersion part : existing) {
+            // Chunk 0 starts a fresh upload: drop every earlier attempt by this signer.
+            // Any other chunk replaces only its own slot (a retried call).
+            if (chunkIndex == 0 || part.Title == title) {
+                replace.add(part);
+            }
+        }
+        // Bound what one signing token can stage, whatever uploadIds it invents.
+        if (existing.size() - replace.size() >= maxUploadChunks()) {
+            throw new AuraHandledException(
+                'The signed document could not be uploaded. Please reload the page and try again.'
+            );
+        }
+        deleteStagedUploads(replace);
+
+        ContentVersion part = new ContentVersion();
+        part.Title = title;
+        part.PathOnClient = title + '.bin';
+        part.VersionData = EncodingUtil.base64Decode(chunkBase64);
+        DocGenFlsGuard.guestAssertCreateable(part, new Set<String>{ 'Title', 'PathOnClient', 'VersionData' });
+        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+        Database.insert(part, AccessLevel.SYSTEM_MODE); // NOPMD ApexCRUDViolation - token-bound, package-internal staging file
+        // A guest's SYSTEM_MODE read of a ContentVersion returns 0 rows unless the
+        // document is linked to a record the guest can read (see
+        // DocGenSignatureSenderController.shareViewingDocumentWithGuest). Link the
+        // part to this signer (not the request or business record), so the
+        // finalize call can read it back. Best-effort: owners can read without it.
+        try {
+            ContentDocumentLink cdl = new ContentDocumentLink();
+            cdl.ContentDocumentId = [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :part.Id WITH SYSTEM_MODE]
+            .ContentDocumentId;
+            cdl.LinkedEntityId = signer.Id;
+            cdl.ShareType = 'V';
+            cdl.Visibility = 'AllUsers';
+            DocGenFlsGuard.guestAssertCreateable(
+                cdl,
+                new Set<String>{ 'ContentDocumentId', 'LinkedEntityId', 'ShareType', 'Visibility' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            Database.insert(cdl, AccessLevel.SYSTEM_MODE);
+        } catch (Exception shareErr) {
+            System.debug(LoggingLevel.WARN, 'Portwood: staged upload part not linked: ' + shareErr.getMessage());
+        }
+        return new Map<String, Object>{ 'success' => true, 'chunkIndex' => chunkIndex };
+    }
+
+    /**
+     * #576 — chunked upload of the signed PDF, step 2 of 2. Reassembles the parts
+     * staged by stageSignedPdfChunk, deletes them, and finalizes exactly as the
+     * single-call path would: savePreparedSignedPdf when expectedRevision is given
+     * (prepared uploaded-PDF requests), saveCompositedSignedPdf otherwise.
+     */
+    @RemoteAction
+    public static SavePdfSignatureResult saveStagedSignedPdf(
+        String token,
+        String uploadId,
+        Integer chunkCount,
+        Boolean consentGiven,
+        String ipAddress,
+        String userAgent,
+        String formFieldJson,
+        Integer expectedRevision
+    ) {
+        DocGen_Signer__c signer = resolveUploadingSigner(token, uploadId, chunkCount);
+        String base64Pdf = takeStagedUpload(signer.Id, uploadId, chunkCount);
+        if (expectedRevision != null) {
+            return savePreparedSignedPdf(
+                token,
+                base64Pdf,
+                consentGiven,
+                ipAddress,
+                userAgent,
+                formFieldJson,
+                expectedRevision
+            );
+        }
+        return saveCompositedSignedPdf(token, base64Pdf, consentGiven, ipAddress, userAgent, formFieldJson);
+    }
+
+    /** Validates an upload call and returns the token's signer, still able to sign. */
+    private static DocGen_Signer__c resolveUploadingSigner(String token, String uploadId, Integer chunkCount) {
+        if (!DocGenSignatureGuestSecurity.isValidTokenShape(token)) {
+            throw new AuraHandledException('Invalid security token.');
+        }
+        DocGenSignatureGuestSecurity.assertSignerWritableFields(token);
+        if (String.isBlank(uploadId) || !UPLOAD_ID.matcher(uploadId).matches()) {
+            throw new AuraHandledException('The signed document could not be uploaded. Please try again.');
+        }
+        if (chunkCount == null || chunkCount < 1 || chunkCount > maxUploadChunks()) {
+            throw new AuraHandledException(
+                'The signed document is larger than the ' +
+                    formatMegabytes(MAX_SIGNED_PDF_BYTES) +
+                    ' that can be saved. Please let the sender know.'
+            );
+        }
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Signer__c.sObjectType,
+            new Set<String>{
+                'Status__c',
+                'CreatedDate',
+                'Signature_Request__c',
+                'PIN_Verified_At__c',
+                'Secure_Token__c'
+            }
+        );
+        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+        List<DocGen_Signer__c> signers = [
+            SELECT
+                Id,
+                Status__c,
+                CreatedDate,
+                Signature_Request__c,
+                Signature_Request__r.Expires_At__c,
+                PIN_Verified_At__c
+            FROM DocGen_Signer__c
+            WHERE Secure_Token__c = :token
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        if (signers.isEmpty()) {
+            throw new AuraHandledException('Signer not found.');
+        }
+        DocGen_Signer__c signer = signers[0];
+        if (DocGenSignatureExpiry.isExpired(signer.Signature_Request__r.Expires_At__c, signer.CreatedDate)) {
+            throw new AuraHandledException('This signature link has expired.');
+        }
+        if (signer.Status__c == 'Signed') {
+            throw new AuraHandledException('You have already signed this document.');
+        }
+        if (requestRequiresVerification(signer.Signature_Request__c) && signer.PIN_Verified_At__c == null) {
+            throw new AuraHandledException('Email verification is required before signing.');
+        }
+        return signer;
+    }
+
+    private static String stagedUploadPrefix(Id signerId) {
+        return STAGED_UPLOAD_PREFIX + signerId + '_';
+    }
+
+    /** Staged parts (no VersionData) whose title starts with prefix, in title order. */
+    private static List<ContentVersion> queryStagedUploads(String prefix) {
+        String likePrefix = prefix + '%';
+        DocGenFlsGuard.guestAssertAccessible(
+            ContentVersion.sObjectType,
+            new Set<String>{ 'Title', 'ContentDocumentId', 'ContentSize' }
+        );
+        List<ContentVersion> matches = new List<ContentVersion>();
+        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+        for (ContentVersion cv : [
+            SELECT Id, Title, ContentDocumentId, ContentSize
+            FROM ContentVersion
+            WHERE Title LIKE :likePrefix AND IsLatest = TRUE
+            WITH SYSTEM_MODE
+            ORDER BY Title
+            LIMIT 200
+        ]) {
+            // LIKE treats "_" as a wildcard; keep only exact-prefix titles.
+            if (cv.Title != null && cv.Title.startsWith(prefix)) {
+                matches.add(cv);
+            }
+        }
+        return matches;
+    }
+
+    private static void deleteStagedUploads(List<ContentVersion> parts) {
+        if (parts == null || parts.isEmpty()) {
+            return;
+        }
+        List<ContentDocument> docs = new List<ContentDocument>();
+        for (ContentVersion part : parts) {
+            docs.add(new ContentDocument(Id = part.ContentDocumentId));
+        }
+        // Partial success: a part that cannot be deleted now is left to DocGenChartCvReaper.
+        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+        Database.delete(docs, false, AccessLevel.SYSTEM_MODE); // NOPMD ApexCRUDViolation - package-internal staging files
+    }
+
+    /** Reassembles one staged upload into its base64 string and deletes its parts. */
+    private static String takeStagedUpload(Id signerId, String uploadId, Integer chunkCount) {
+        String uploadPrefix = stagedUploadPrefix(signerId) + uploadId + '_';
+        List<ContentVersion> parts = queryStagedUploads(uploadPrefix);
+        if (parts.size() != chunkCount) {
+            throw new AuraHandledException('The signed document did not upload completely. Please try again.');
+        }
+        Integer fullPartBytes = (uploadChunkChars / 4) * 3;
+        Set<Id> partIds = new Set<Id>();
+        for (Integer i = 0; i < parts.size(); i++) {
+            ContentVersion part = parts[i];
+            Boolean isLast = i == parts.size() - 1;
+            if (
+                part.Title != uploadPrefix + String.valueOf(i).leftPad(3, '0') ||
+                (!isLast && part.ContentSize != fullPartBytes)
+            ) {
+                throw new AuraHandledException('The signed document did not upload completely. Please try again.');
+            }
+            partIds.add(part.Id);
+        }
+        DocGenFlsGuard.guestAssertAccessible(ContentVersion.sObjectType, new Set<String>{ 'Title', 'VersionData' });
+        List<String> pieces = new List<String>();
+        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+        for (ContentVersion part : [
+            SELECT Title, VersionData
+            FROM ContentVersion
+            WHERE Id IN :partIds
+            WITH SYSTEM_MODE
+            ORDER BY Title
+        ]) {
+            // NOPMD ApexCRUDViolation - token-bound, package-internal staging files
+            pieces.add(EncodingUtil.base64Encode(part.VersionData));
+        }
+        if (pieces.size() != chunkCount) {
+            throw new AuraHandledException('The signed document did not upload completely. Please try again.');
+        }
+        deleteStagedUploads(parts);
+        return String.join(pieces, '');
     }
 
     private static void rejectPreparedLegacySave(String token) {
