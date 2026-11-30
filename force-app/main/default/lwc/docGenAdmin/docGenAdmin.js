@@ -6464,7 +6464,12 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 await this.loadVersions(this.editTemplateId);
                 // The legacy designer keeps a client-side copy of the body; drop it so it
                 // re-reads the newly active version (#489).
-                await this._refreshLegacyDesignerAfterActivation();
+                // #596 — on the record page Activate is clicked from Document & History,
+                // where the designer is not open; reloading its body there would try to
+                // read a Word/Excel/PowerPoint/PDF file as HTML and toast an error.
+                if (!this.isRecordVariant || this.isRecordDesigning) {
+                    await this._refreshLegacyDesignerAfterActivation();
+                }
                 this._editSnapshot = this._editFieldSignature();
                 refreshApex(this.wiredTemplatesResult);
             } catch (error) {

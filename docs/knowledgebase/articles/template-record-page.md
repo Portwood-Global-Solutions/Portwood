@@ -15,7 +15,7 @@ Edit a template on its own record page, with the same editor the Command Hub use
 
 #### Edit and save
 
-The editor has the same tabs as **Edit** in the Command Hub: **Settings**, **Header / Footer**, **Watermark / Background**, **Query Configuration**, **Signer Inputs**, **Copy-Paste Tags**, **Fillable Fields** and **Document & History**. A tab appears only when it applies to the template's type.
+The editor has the same tabs as **Edit** in the Command Hub: **Settings**, **Header / Footer**, **Watermark / Background**, **Query Configuration**, **Signer Inputs**, **Copy-Paste Tags**, **Fillable Fields** and **Document & History**. A tab appears only when it applies to the template's type. If the region is too narrow for every tab, the last ones move under **More**. To show them all, place the editor in a full-width region, for example with the **Header and One Region** page template.
 
 1. Change a setting. A bar appears at the bottom of the page: **You have unsaved changes**.
 2. Click **Save as new version**, or press **Ctrl+S**. Each save creates a new version, the same as in the Command Hub.
