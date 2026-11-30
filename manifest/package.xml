@@ -83,13 +83,18 @@
         <members>DocGenFontTestData</members>
         <members>DocGenGettingStartedController</members>
         <members>DocGenGiantQueryAssembler</members>
+        <members>DocGenGiantQueryAssemblerTest</members>
         <members>DocGenGiantQueryBatch</members>
         <members>DocGenGiantQueryFlowAction</members>
         <members>DocGenGiantQueryFlowActionTest</members>
+        <members>DocGenGiantQueryMulti</members>
+        <members>DocGenGiantQueryPlan</members>
+        <members>DocGenGiantQueryPlanTest</members>
         <members>DocGenGiantQueryRouter</members>
         <members>DocGenGiantQueryRouterTest</members>
         <members>DocGenGiantQueryStitchJob</members>
         <members>DocGenGiantQueryTest</members>
+        <members>DocGenGiantQueryWordTest</members>
         <members>DocGenGuestRenderQueueable</members>
         <members>DocGenGuestRenderQueueableTest</members>
         <members>DocGenGuidedSigningTest</members>
