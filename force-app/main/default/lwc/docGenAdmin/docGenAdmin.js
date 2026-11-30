@@ -12398,6 +12398,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             });
             const cur = (code, sample) => opt('cur_' + code, code + '  ' + sample, '{' + f + ':currency:' + code + '}');
             const dt = (pat, sample) => opt('dt_' + pat, sample, '{' + f + ':' + pat + '}');
+            // #530 — a Date/Time shown in a fixed zone, whoever generates the document.
+            const tz = (zone, sample) => opt('tz_' + zone, sample, '{' + f + ':MMM d, yyyy h:mm a z:tz=' + zone + '}');
             sections = [
                 {
                     key: 'text',
@@ -12452,6 +12454,32 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                         dt('EEEE, MMMM d, yyyy', 'Friday, April 17, 2026'),
                         dt('MMMM yyyy', 'April 2026 — month only'),
                         dt('MMMM d, yyyy h:mm a', 'April 17, 2026 3:45 PM')
+                    ]
+                },
+                {
+                    key: 'times',
+                    label: 'Times',
+                    options: [
+                        dt('h:mm a', '3:45 PM — 12-hour'),
+                        dt('HH:mm', '15:45 — 24-hour'),
+                        dt('hh:mm:ss a', '03:45:00 PM — with seconds')
+                    ]
+                },
+                {
+                    // Date/Time fields only. A plain Time or Date field has nothing to
+                    // convert, and the merge reports that rather than guessing.
+                    key: 'timezones',
+                    label: 'Date & time in a time zone',
+                    options: [
+                        tz('America/New_York', 'Apr 17, 2026 3:45 PM EDT — New York'),
+                        tz('America/Chicago', 'Apr 17, 2026 2:45 PM CDT — Chicago'),
+                        tz('America/Los_Angeles', 'Apr 17, 2026 12:45 PM PDT — Los Angeles'),
+                        tz('Europe/London', 'Apr 17, 2026 8:45 PM BST — London'),
+                        tz('Europe/Berlin', 'Apr 17, 2026 9:45 PM CEST — Berlin · Paris'),
+                        tz('Asia/Kolkata', 'Apr 18, 2026 1:15 AM IST — India'),
+                        tz('Asia/Tokyo', 'Apr 18, 2026 4:45 AM JST — Tokyo'),
+                        tz('Australia/Sydney', 'Apr 18, 2026 5:45 AM AEST — Sydney'),
+                        tz('UTC', 'Apr 17, 2026 7:45 PM UTC — UTC')
                     ]
                 },
                 {
