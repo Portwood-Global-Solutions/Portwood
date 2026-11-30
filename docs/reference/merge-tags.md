@@ -44,6 +44,38 @@ Append `:format` to a field tag.
 
 Locale defaults: `en_US` → `MM/dd/yyyy`; `en_GB/AU/NZ/IE/IN` → `dd/MM/yyyy`; `de_*`, `ru_*`, `pl_*`, `cs_*`, `hu_*`, `tr_*` → `dd.MM.yyyy`; `fr_*`, `es_*`, `it_*`, `pt_*` → `dd/MM/yyyy`; `nl_*` → `dd-MM-yyyy`; `ja_*` → `yyyy/MM/dd`; `zh_*` and Nordic → `yyyy-MM-dd`; `ko_*` → `yyyy. MM. dd`.
 
+#### Time and time zone formatting
+
+Time fields use the same patterns as dates:
+
+```
+{Start_Time__c}                 2:30 PM (the user's locale clock; 14:30 in a 24-hour locale)
+{Start_Time__c:h:mm a}          2:30 PM
+{Start_Time__c:HH:mm}           14:30
+```
+
+A Time field is a wall-clock time with no time zone, so it always prints exactly as stored.
+
+A Date/Time field prints in the time zone of the person who generates the document. To fix the zone in the template, add `:tz=` at the end of the tag:
+
+```
+{Event_Start__c:MM/dd/yyyy h:mm a z:tz=America/New_York}      12/15/2026 9:30 AM EST
+{Event_Start__c:date:tz=Asia/Tokyo}                           Locale date, in Tokyo
+{Event_Start__c:h:mm a z:tz=@Time_Zone__c}                    Zone read from the record
+{Event_Start__c:h:mm a z:tz=@Account.Time_Zone__c}            Zone read from a related record
+{Event_Start__c:h:mm a z:tz=@Owner.TimeZoneSidKey}            The record owner's zone
+{Event_Start__c:h:mm a z:tz=@Time_Zone__c|America/New_York}   With a fallback zone
+```
+
+How it works and what to know:
+
+- **Use IANA time zone IDs**, such as `America/New_York`, `Europe/Berlin`, `Asia/Kolkata` or `UTC`. IDs are case-sensitive.
+- **`@Field` reads the zone from the record**, so one template prints each customer's local time, in bulk runs too. Inside a loop it reads the row's own field. Add the zone field to the template's query, like any other field. A picklist of valid IDs prevents typos.
+- **An unknown or blank zone never falls back silently.** It uses the `|fallback` zone when there is one, and otherwise fails with an error that names the problem. On the giant-query parent path (templates over ~2,000 child rows), a format error prints the raw value instead, as other format suffixes already do there.
+- **Include `z` in the pattern** to print the zone label (EST, IST), so readers always know which zone the time is in.
+- **`:tz=` does not work on Time or Date fields.** A time with no date, or a date with no time, cannot be converted between zones. To convert, store the value in a Date/Time field.
+- The `:tz=` key is explicit because patterns contain colons themselves (`h:mm`). Before #530, a bare zone after a colon failed the whole document with "Unrecognized format".
+
 #### Currency formatting
 
 ```
