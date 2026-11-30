@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Edit a template from its record page (#596).** A new **Portwood Template Editor**
+  component puts the Command Hub's template editor on the Portwood Template record page, as
+  part of the page rather than a pop-up. Admins see the template's name, type, output, base
+  object and status at the top, with **Generate test document**, **Open designer** (HTML and
+  Canvas) and **Open in Command Hub**, and the editor's tabs below. A save bar appears only
+  when something has changed; **Save as new version** (or Ctrl+S) creates a version exactly
+  as the Command Hub does, and the record's details and **Template Versions** related list
+  refresh on their own. Uploading a new version, activating an older one and the designer all
+  work from the page, and leaving with unsaved changes brings up Salesforce's own
+  unsaved-changes dialog. Users with only the Portwood User permission set see a read-only
+  summary with the template's settings, data, versions and copyable merge tags. On the
+  Salesforce mobile app, or in a column too narrow for the editor, everyone gets a read-only
+  card. The package ships the component but no record page: an admin adds it once in
+  Lightning App Builder (see "Edit a template from its record page" in the user guide).
+  Nothing changes for orgs that do not add it, and the Command Hub works as before; a link
+  to the hub with `c__templateId` now opens that template's editor.
+
 ## v3.65.0 — iPhone signing in Screen Flows
 
 Released 2026-11-21 · `04tVx000001FJD3IAO` (build 3.65.0-1) · ancestor 3.64.0-1 · 79% package coverage

@@ -5315,6 +5315,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     _skipSaveBeforeGenerate = false;
     _lastSaveOk = false;
     _recordRo = null;
+    _designerEnteredClean = false;
+    _preDesignerFields = null;
 
     get isRecordVariant() {
         return this.variant === 'record';
@@ -5670,10 +5672,39 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.dispatchEvent(new RefreshEvent());
     }
 
-    _returnFromRecordDesigner() {
+    /**
+     * Back from the designer to the inline editor.
+     *
+     * Leaving the HTML designer reads the header/footer back off its bands, which
+     * normalizes their markup — so without care an untouched designer visit leaves
+     * the settings looking edited. "Back" means "leave without saving", so put the
+     * template back the way it was: reload it from the server when it was clean on
+     * the way in (this also picks up anything saved inside the designer), or restore
+     * just what the designer touches when the admin had unsaved settings.
+     *
+     * keepEdits — the designer's own "Edit Template" button, which (as in the hub)
+     * carries real designer edits back to the settings to be saved there.
+     */
+    _returnFromRecordDesigner(keepEdits) {
         this._canvasDirty = false;
+        const tab = this._recordReturnTab || 'details';
+        const designerChanged = this.htmlEditorDirty || !!this.stagedBodySource;
         this.activeMainTab = RECORD_SURFACE_TAB;
-        this.activeEditTab = this._recordReturnTab || 'details';
+        this.activeEditTab = tab;
+        if (!(keepEdits && designerChanged)) {
+            this.htmlEditorDirty = false;
+            this.stagedBodySource = null;
+            if (this._designerEnteredClean) {
+                this._loadRecordTemplate(tab, true).then(() => this._notifyRecordChanged());
+                return;
+            }
+            const before = this._preDesignerFields;
+            if (before) {
+                this.editTemplateHeaderHtml = before.header;
+                this.editTemplateFooterHtml = before.footer;
+                this.editTemplateTestRecordId = before.testRecordId;
+            }
+        }
         this._syncRecordSurface();
         this._captureRecordHeader();
         this._notifyRecordChanged();
@@ -5779,6 +5810,13 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
 
     async handleRecordOpenDesigner() {
         this._recordReturnTab = this._currentEditTab();
+        // What "Back" restores (see _returnFromRecordDesigner).
+        this._designerEnteredClean = !this.isRecordDirty;
+        this._preDesignerFields = {
+            header: this.editTemplateHeaderHtml,
+            footer: this.editTemplateFooterHtml,
+            testRecordId: this.editTemplateTestRecordId
+        };
         // Unsaved settings travel with you, exactly as from the hub's Edit modal.
         await this.handleOpenDesignerFromModal();
     }
@@ -6933,6 +6971,16 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 this.showToast(
                     'Saved',
                     'Version saved — the document body is unchanged from the previous version.',
+                    'success'
+                );
+            } else if (this.isRecordVariant) {
+                // #596 — on the record page every settings change goes through this one
+                // Save, so a sticky "body file was reused" warning would greet admins on
+                // routine edits. Say the same thing calmly; uploads live on the
+                // Document & History tab right beside them.
+                this.showToast(
+                    'Saved as a new version',
+                    'The document file is unchanged. To change the document itself, upload a new file on Document & History.',
                     'success'
                 );
             } else {
@@ -15108,7 +15156,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.activePanel = null;
         this._closeSlashMenu();
         if (this.isRecordVariant) {
-            this._returnFromRecordDesigner();
+            this._returnFromRecordDesigner(true);
             return;
         }
         this.activeMainTab = 'list';
