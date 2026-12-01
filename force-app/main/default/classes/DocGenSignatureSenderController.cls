@@ -1301,10 +1301,27 @@ public with sharing class DocGenSignatureSenderController {
         if (String.isBlank(viewingHtml) || !viewingHtml.contains('{?')) {
             return viewingHtml;
         }
-        return viewingHtml.replaceAll(
-            '\\{\\?([A-Za-z0-9_]+)(?:\\|[^}]*)?\\}',
-            '<span style="color:#ffffff">@@FF-$1@@</span>'
-        );
+        // #601 — the sentinel is drawn at 1px so nothing lingers under the stamped
+        // value (at full size the hidden white text showed up as a highlighted bar
+        // behind the answer whenever the PDF text was selected or searched). An
+        // empty inline-block keeps the horizontal room the full-size sentinel used to
+        // take, so a stamped answer still does not run into the text that follows.
+        Matcher m = Pattern.compile('\\{\\?([A-Za-z0-9_]+)(?:\\|[^}]*)?\\}').matcher(viewingHtml);
+        String out = '';
+        Integer last = 0;
+        while (m.find()) {
+            String key = m.group(1);
+            Decimal roomEm = Math.max(6.0, (key.length() + 7) * 0.55).setScale(1);
+            out +=
+                viewingHtml.substring(last, m.start()) +
+                '<span style="color:#ffffff;font-size:1px">@@FF-' +
+                key +
+                '@@</span><span style="display:inline-block;width:' +
+                roomEm +
+                'em;height:1em"></span>';
+            last = m.end();
+        }
+        return out + viewingHtml.substring(last);
     }
 
     // 5-arg overload — existing Apex/test/script callers. No send-time message/subject

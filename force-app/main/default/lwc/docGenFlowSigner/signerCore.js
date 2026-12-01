@@ -885,7 +885,8 @@ export async function compositeSignedPdf({
             pages[r.pageIndex].drawText(text, {
                 x: r.x,
                 y: r.yBottom + 1,
-                size: Math.max(Math.min(r.h, 12), 8),
+                // #601 — 1px sentinels carry no text size; use body-text size for them.
+                size: r.h >= 6 ? Math.max(Math.min(r.h, 12), 8) : 10,
                 font: helv
             });
         }

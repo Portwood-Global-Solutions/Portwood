@@ -68,6 +68,7 @@
         <members>DocGenErrorLogger</members>
         <members>DocGenErrorLoggerTest</members>
         <members>DocGenException</members>
+        <members>DocGenFieldWritebackCoverageTest</members>
         <members>DocGenFieldWritebackService</members>
         <members>DocGenFieldWritebackServiceTest</members>
         <members>DocGenFlowAction</members>
@@ -120,6 +121,7 @@
         <members>DocGenSetupControllerTest</members>
         <members>DocGenSharingTests</members>
         <members>DocGenSignatureController</members>
+        <members>DocGenSignatureControllerCoverageTest</members>
         <members>DocGenSignatureEmailService</members>
         <members>DocGenSignatureExpiry</members>
         <members>DocGenSignatureFinalizer</members>
@@ -133,7 +135,9 @@
         <members>DocGenSignaturePreparationController</members>
         <members>DocGenSignatureReminderSchedulable</members>
         <members>DocGenSignatureSenderController</members>
+        <members>DocGenSignatureSenderCoverageTest</members>
         <members>DocGenSignatureService</members>
+        <members>DocGenSignatureServiceCoverageTest</members>
         <members>DocGenSignatureSnapshotTest</members>
         <members>DocGenSignatureSubmitter</members>
         <members>DocGenSignatureTests</members>
@@ -147,6 +151,7 @@
         <members>DocGenTemplateLinter</members>
         <members>DocGenTemplateLinterTest</members>
         <members>DocGenTemplateManager</members>
+        <members>DocGenTemplateSigQueueableCoverageTest</members>
         <members>DocGenTests</members>
         <members>DocGenUploadedPdfFeatureTest</members>
         <members>DocGenVerificationTest</members>

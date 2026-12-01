@@ -266,6 +266,16 @@ public without sharing class DocGenSignatureController {
         List<DocGenFieldWritebackService.FormFieldDef> defs = DocGenFieldWritebackService.parseConfig(
             reqs[0].Template__r.Form_Fields_Config__c
         );
+        // #601 — a signer may only answer the inputs they own; any other signer's
+        // keys in the payload are dropped by validateAndClean, so answers can never
+        // overwrite each other. Required-ness is likewise enforced only on own inputs.
+        if (!defs.isEmpty()) {
+            defs = DocGenFieldWritebackService.defsForSigner(
+                defs,
+                DocGenFieldWritebackService.loadSignersInOrder(requestId),
+                signerId
+            );
+        }
         // validateAndClean enforces required + coerces + drops unknown keys, and
         // returns null when there are no configured form fields.
         Map<String, Object> clean = DocGenFieldWritebackService.validateAndClean(defs, formFieldJson);
@@ -880,8 +890,24 @@ public without sharing class DocGenSignatureController {
         // Signer form fields (public-safe projection — key/label/type/required/choices
         // only). The writeback flags + base-field API names from the config never
         // leave the server; the writeback allowlist is re-derived at completion.
+        // #601 — only the inputs THIS signer owns (assigned role / position, else the
+        // first signer), each pre-filled with the related record's current value of its
+        // Mapped Field so the signer can confirm or edit it.
         if (parentReq.Template__c != null && parentReq.Template__r != null) {
-            res.formFields = DocGenFieldWritebackService.publicFormFields(parentReq.Template__r.Form_Fields_Config__c);
+            List<DocGenFieldWritebackService.FormFieldDef> allDefs = DocGenFieldWritebackService.parseConfig(
+                parentReq.Template__r.Form_Fields_Config__c
+            );
+            List<DocGenFieldWritebackService.FormFieldDef> myDefs = allDefs.isEmpty()
+                ? allDefs
+                : DocGenFieldWritebackService.defsForSigner(
+                      allDefs,
+                      DocGenFieldWritebackService.loadSignersInOrder(parentReq.Id),
+                      signer.Id
+                  );
+            res.formFields = DocGenFieldWritebackService.publicFormFields(
+                myDefs,
+                DocGenFieldWritebackService.prefillValues(myDefs, parentReq.Related_Record_Id__c)
+            );
         }
 
         return res;

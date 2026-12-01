@@ -736,11 +736,25 @@ export default class DocGenFlowSigner extends LightningElement {
             isPicklist: type === 'picklist',
             isInput: type !== 'checkbox' && type !== 'picklist',
             htmlType: type === 'number' ? 'number' : type === 'date' ? 'date' : 'text',
-            options: (d.choices || []).map((c) => ({ label: c, value: c })),
-            value: '',
-            checked: false,
+            options: this._fieldOptions(d),
+            // #601 — pre-filled from the related record (the input's Mapped Field); editable.
+            value: type === 'checkbox' || !this._hasValue(d.value) ? '' : String(d.value),
+            checked: type === 'checkbox' && (d.value === true || d.value === 'true'),
             error: ''
         };
+    }
+
+    _hasValue(v) {
+        return v !== undefined && v !== null && v !== '';
+    }
+
+    // Picklist choices, plus the pre-filled record value when it is not one of them.
+    _fieldOptions(d) {
+        const opts = (d.choices || []).map((c) => ({ label: c, value: c }));
+        if (d.type === 'picklist' && this._hasValue(d.value) && !opts.some((o) => o.value === String(d.value))) {
+            opts.push({ label: String(d.value), value: String(d.value) });
+        }
+        return opts;
     }
 
     async _renderPage(pageNum) {

@@ -6615,4 +6615,72 @@ private class DocGenSignatureTests {
         Account after = [SELECT Description FROM Account WHERE Id = :acc.Id];
         System.assertEquals('FROM EVENT', after.Description, 'writeback event subscriber updated the base record');
     }
+
+    // #601 — a second signer (role Buyer) on the form-field request.
+    private static DocGen_Signer__c addBuyerSigner(Id reqId) {
+        DocGen_Signer__c buyer = new DocGen_Signer__c(
+            Signature_Request__c = reqId,
+            Signer_Name__c = 'FF Buyer',
+            Signer_Email__c = 'buyer@test.com',
+            Role_Name__c = 'Buyer',
+            Secure_Token__c = '9876543210abcdef9876543210abcdef9876543210abcdef9876543210abcdef',
+            Status__c = 'Viewed',
+            Sort_Order__c = 2,
+            PIN_Verified_At__c = System.now()
+        );
+        insert buyer;
+        return buyer;
+    }
+
+    @IsTest
+    static void validateToken_multiSigner_returnsOnlyOwnInputsPrefilled() {
+        Account acc = [SELECT Id FROM Account LIMIT 1];
+        update new Account(Id = acc.Id, Description = 'On the record');
+        String cfg =
+            '{"formFields":[' +
+            '{"key":"mine","label":"Mine","fieldApiName":"Description","type":"text","writeback":true},' +
+            '{"key":"theirs","label":"Theirs","type":"text","required":true,"signerRole":"Buyer"}]}';
+        Id reqId = setupFormFieldRequest(cfg);
+        addBuyerSigner(reqId);
+        Test.startTest();
+        DocGenSignatureController.SignatureInitResponse res = DocGenSignatureController.validateToken(FF_TOKEN);
+        Test.stopTest();
+        System.assertEquals(1, res.formFields.size(), 'signer 1 sees only the input assigned to them');
+        Map<String, Object> f = (Map<String, Object>) res.formFields[0];
+        System.assertEquals('mine', f.get('key'));
+        System.assertEquals('On the record', f.get('value'), 'mapped field pre-fills the input');
+        System.assert(!f.containsKey('fieldApiName'), 'mapped field API name never sent to the signer');
+    }
+
+    @IsTest
+    static void captureFormFieldData_multiSigner_dropsOtherSignersKeys() {
+        String cfg =
+            '{"formFields":[' +
+            '{"key":"mine","type":"text"},' +
+            '{"key":"theirs","type":"text","required":true,"signerRole":"Buyer"}]}';
+        Id reqId = setupFormFieldRequest(cfg);
+        DocGen_Signer__c buyer = addBuyerSigner(reqId);
+        DocGen_Signer__c first = [SELECT Id FROM DocGen_Signer__c WHERE Secure_Token__c = :FF_TOKEN LIMIT 1];
+        Test.startTest();
+        // Signer 1 is not asked for the Buyer's required input, and cannot answer it.
+        DocGenSignatureController.captureFormFieldData(first.Id, reqId, FF_TOKEN, '{"mine":"A","theirs":"HIJACK"}');
+        DocGenSignatureController.captureFormFieldData(
+            buyer.Id,
+            reqId,
+            buyer.Secure_Token__c,
+            '{"mine":"OVERWRITE","theirs":"B"}'
+        );
+        Test.stopTest();
+        Map<String, Object> firstVals = (Map<String, Object>) JSON.deserializeUntyped(
+            [SELECT Field_Data_Json__c FROM DocGen_Signer__c WHERE Id = :first.Id].Field_Data_Json__c
+        );
+        Map<String, Object> buyerVals = (Map<String, Object>) JSON.deserializeUntyped(
+            [SELECT Field_Data_Json__c FROM DocGen_Signer__c WHERE Id = :buyer.Id].Field_Data_Json__c
+        );
+        System.assertEquals(new Set<String>{ 'mine' }, firstVals.keySet(), 'signer 1 saves only their own input');
+        System.assertEquals(new Set<String>{ 'theirs' }, buyerVals.keySet(), 'Buyer saves only their own input');
+        Map<String, Object> merged = DocGenFieldWritebackService.collectValues(reqId);
+        System.assertEquals('A', merged.get('mine'));
+        System.assertEquals('B', merged.get('theirs'), 'no answer overwrites another signer');
+    }
 }

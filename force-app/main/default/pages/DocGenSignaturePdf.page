@@ -3243,7 +3243,11 @@
                                                 var frect = DocGenPdfViewer.hitToPdfRect(fhit);
                                                 if (!frect || !pages[frect.pageIndex]) continue;
                                                 var fpage = pages[frect.pageIndex];
-                                                var fsz = Math.max(Math.min(frect.h, 12), 8);
+                                                // #601 — sentinels are now 1px tall, so their
+                                                // height no longer carries the text size; use a
+                                                // body-text size for those (older full-size
+                                                // sentinels keep their own height).
+                                                var fsz = frect.h >= 6 ? Math.max(Math.min(frect.h, 12), 8) : 10;
                                                 fpage.drawText(ftext, {
                                                     x: frect.x,
                                                     y: frect.yBottom + 1,
@@ -3562,6 +3566,32 @@
                             }
                             container.innerHTML = html;
                             formFieldsRendered = true;
+                            // #601 — pre-fill from the related record (the input's Mapped
+                            // Field). The signer can still change it before signing.
+                            for (var p = 0; p < fields.length; p++) {
+                                var pf = fields[p];
+                                if (pf.value === undefined || pf.value === null || pf.value === '') continue;
+                                var pel = document.getElementById('ff-' + pf.key);
+                                if (!pel) continue;
+                                if (pel.type === 'checkbox') {
+                                    pel.checked = pf.value === true || pf.value === 'true';
+                                } else {
+                                    var pval = String(pf.value);
+                                    if (pel.tagName === 'SELECT') {
+                                        var hasOpt = false;
+                                        for (var po = 0; po < pel.options.length; po++) {
+                                            if (pel.options[po].value === pval) hasOpt = true;
+                                        }
+                                        if (!hasOpt) {
+                                            var extra = document.createElement('option');
+                                            extra.value = pval;
+                                            extra.textContent = pval;
+                                            pel.appendChild(extra);
+                                        }
+                                    }
+                                    pel.value = pval;
+                                }
+                            }
                             // Live re-validation + submit-state refresh as the signer types.
                             var inputs = container.querySelectorAll('[data-key]');
                             for (var k = 0; k < inputs.length; k++) {

@@ -55,6 +55,13 @@ global without sharing class DocGenFieldWritebackService { // NOPMD AvoidGlobalM
         public String mergeTag;
         public List<String> choices = new List<String>();
         public Boolean listOnCertificate = false;
+        // #601 — which signer owns (fills) this input on a request. signerRole matches
+        // DocGen_Signer__c.Role_Name__c (case-insensitive); signerOrder is the 1-based
+        // position in signing order. Neither set (or no signer matches) → the FIRST
+        // signer. Exactly one signer owns each input, so the {?key} value, the drawn-path
+        // stamp and the record writeback each have one unambiguous answer.
+        public String signerRole;
+        public Integer signerOrder;
     }
 
     /**
@@ -120,6 +127,9 @@ global without sharing class DocGenFieldWritebackService { // NOPMD AvoidGlobalM
             def.writeback = boolVal(row.get('writeback'));
             def.mergeTag = stringVal(row.get('mergeTag'));
             def.listOnCertificate = boolVal(row.get('listOnCertificate'));
+            String role = stringVal(row.get('signerRole'));
+            def.signerRole = String.isBlank(role) ? null : role.trim();
+            def.signerOrder = intVal(row.get('signerOrder'));
             Object choicesRaw = row.get('choices');
             if (choicesRaw instanceof List<Object>) {
                 for (Object c : (List<Object>) choicesRaw) {
@@ -142,20 +152,178 @@ global without sharing class DocGenFieldWritebackService { // NOPMD AvoidGlobalM
      * Certificate of Completion just like the server cert does.
      */
     public static List<Object> publicFormFields(String queryConfigJson) {
+        return publicFormFields(parseConfig(queryConfigJson), null);
+    }
+
+    /**
+     * #601 — same public-safe projection over an already-filtered def list (the
+     * current signer's inputs only), plus an optional "value" per input: the related
+     * record's current value of the mapped field (see prefillValues), so the signer
+     * sees it pre-filled and can edit it. Only the VALUE leaves the server — never the
+     * mapped field API name or the writeback flag.
+     */
+    public static List<Object> publicFormFields(List<FormFieldDef> defs, Map<String, Object> prefill) {
         List<Object> publicDefs = new List<Object>();
-        for (FormFieldDef def : parseConfig(queryConfigJson)) {
-            publicDefs.add(
-                new Map<String, Object>{
-                    'key' => def.key,
-                    'label' => def.label,
-                    'type' => def.type,
-                    'required' => def.required,
-                    'choices' => def.choices,
-                    'listOnCertificate' => def.listOnCertificate
-                }
-            );
+        if (defs == null) {
+            return publicDefs;
+        }
+        for (FormFieldDef def : defs) {
+            Map<String, Object> pub = new Map<String, Object>{
+                'key' => def.key,
+                'label' => def.label,
+                'type' => def.type,
+                'required' => def.required,
+                'choices' => def.choices,
+                'listOnCertificate' => def.listOnCertificate
+            };
+            if (prefill != null && prefill.get(def.key) != null) {
+                pub.put('value', prefill.get(def.key));
+            }
+            publicDefs.add(pub);
         }
         return publicDefs;
+    }
+
+    /**
+     * #601 — the request signers in signing order (Sort_Order__c, then creation),
+     * with the fields owner resolution and value collection need. SYSTEM_MODE: called
+     * from the token-bound guest path and from the async finalize/writeback
+     * (Automated Process) — neither has Portwood CRUD on DocGen_Signer__c.
+     */
+    public static List<DocGen_Signer__c> loadSignersInOrder(Id requestId) {
+        if (requestId == null) {
+            return new List<DocGen_Signer__c>();
+        }
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Signer__c.sObjectType,
+            new Set<String>{ 'Role_Name__c', 'Sort_Order__c', 'Field_Data_Json__c', 'Signature_Request__c' }
+        );
+        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+        return [
+            SELECT Id, Role_Name__c, Sort_Order__c, Field_Data_Json__c
+            FROM DocGen_Signer__c
+            WHERE Signature_Request__c = :requestId
+            WITH SYSTEM_MODE
+            ORDER BY Sort_Order__c ASC NULLS LAST, CreatedDate ASC, Id ASC
+        ]; // NOPMD ApexCRUDViolation - package-internal custom object; CRUD controlled by Portwood permission sets
+    }
+
+    /**
+     * #601 — the signer that owns def among signers (signing order). A role match
+     * wins; else a valid 1-based signerOrder; else (unassigned, or the role/position
+     * is not on this request) the first signer. Returns null only when there are no signers.
+     */
+    public static DocGen_Signer__c ownerOf(FormFieldDef def, List<DocGen_Signer__c> signers) {
+        if (signers == null || signers.isEmpty()) {
+            return null;
+        }
+        if (def != null && String.isNotBlank(def.signerRole)) {
+            for (DocGen_Signer__c s : signers) {
+                if (String.isNotBlank(s.Role_Name__c) && s.Role_Name__c.trim().equalsIgnoreCase(def.signerRole)) {
+                    return s;
+                }
+            }
+        } else if (
+            def != null &&
+            def.signerOrder != null &&
+            def.signerOrder >= 1 &&
+            def.signerOrder <= signers.size()
+        ) {
+            return signers[def.signerOrder - 1];
+        }
+        return signers[0];
+    }
+
+    /**
+     * #601 — the inputs signerId owns. These are the only inputs that signer is shown,
+     * validated against, and allowed to save — another signer's keys are dropped.
+     */
+    public static List<FormFieldDef> defsForSigner(
+        List<FormFieldDef> defs,
+        List<DocGen_Signer__c> signers,
+        Id signerId
+    ) {
+        List<FormFieldDef> mine = new List<FormFieldDef>();
+        if (defs == null || signerId == null) {
+            return mine;
+        }
+        if (signers == null || signers.isEmpty()) {
+            return defs; // no signer context — legacy single-signer behaviour
+        }
+        for (FormFieldDef def : defs) {
+            DocGen_Signer__c owner = ownerOf(def, signers);
+            if (owner != null && owner.Id == signerId) {
+                mine.add(def);
+            }
+        }
+        return mine;
+    }
+
+    /**
+     * #601 — current values of the mapped fields on the related record, keyed by input
+     * key and shaped for the input type (date → yyyy-MM-dd, checkbox → Boolean,
+     * number → Decimal, else String), so the signing page can pre-fill them. Only
+     * inputs with a Mapped Field are read; blank record values are left out so the
+     * signer fills them. SYSTEM_MODE: the guest signer has no access to the record —
+     * exposure is limited to fields the template admin mapped onto this signer's inputs.
+     * Field + object names come from the schema describe, never from guest input.
+     * Never throws: any failure returns what was read so far (signing must not break).
+     */
+    public static Map<String, Object> prefillValues(List<FormFieldDef> defs, String relatedRecordId) {
+        Map<String, Object> out = new Map<String, Object>();
+        if (defs == null || defs.isEmpty() || String.isBlank(relatedRecordId)) {
+            return out;
+        }
+        try {
+            Id recordId = Id.valueOf(relatedRecordId);
+            Schema.DescribeSObjectResult objDescribe = recordId.getSObjectType().getDescribe();
+            Map<String, Schema.SObjectField> fieldMap = objDescribe.fields.getMap();
+            Map<String, String> keyToField = new Map<String, String>();
+            Set<String> selectFields = new Set<String>();
+            for (FormFieldDef def : defs) {
+                if (String.isBlank(def.fieldApiName)) {
+                    continue;
+                }
+                Schema.SObjectField sof = fieldMap.get(def.fieldApiName.trim().toLowerCase());
+                if (sof == null) {
+                    continue;
+                }
+                String apiName = sof.getDescribe().getName();
+                keyToField.put(def.key, apiName);
+                selectFields.add(apiName);
+            }
+            if (selectFields.isEmpty()) {
+                return out;
+            }
+            String soql =
+                'SELECT ' +
+                String.join(new List<String>(selectFields), ', ') +
+                ' FROM ' +
+                objDescribe.getName() +
+                ' WHERE Id = :recordId LIMIT 1';
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            List<SObject> rows = Database.queryWithBinds(
+                soql,
+                new Map<String, Object>{ 'recordId' => recordId },
+                AccessLevel.SYSTEM_MODE
+            ); // NOPMD ApexSOQLInjection - field/object names come from the schema describe
+            if (rows.isEmpty()) {
+                return out;
+            }
+            for (FormFieldDef def : defs) {
+                String apiName = keyToField.get(def.key);
+                if (apiName == null) {
+                    continue;
+                }
+                Object shaped = shapeForInput(rows[0].get(apiName), def.type);
+                if (shaped != null) {
+                    out.put(def.key, shaped);
+                }
+            }
+        } catch (Exception e) {
+            System.debug(LoggingLevel.WARN, 'Portwood: form-field prefill skipped: ' + e.getMessage());
+        }
+        return out;
     }
 
     /**
@@ -199,51 +367,86 @@ global without sharing class DocGenFieldWritebackService { // NOPMD AvoidGlobalM
     }
 
     /**
-     * Aggregates the collected form-field values across every signer on the
-     * request into a single {key:value} map for the finalize re-render.
-     * Last-writer-wins (signers ordered by Sort_Order__c; later signers'
-     * non-null values override earlier ones). Per-signer distinct fields are
-     * out of scope this milestone (documented known limitation). Runs in the
-     * async finalize (Automated Process) context — SYSTEM_MODE required.
+     * Builds the single {key:value} map for the finalize re-render ({?key}) and
+     * writeback. #601 — each key is taken ONLY from the signer that owns it
+     * (ownerOf: assigned role / position, else the first signer), so one signer
+     * can never overwrite another signer's answer. Runs in the async finalize
+     * (Automated Process) context — SYSTEM_MODE required.
      */
     public static Map<String, Object> collectValues(Id requestId) {
-        Map<String, Object> merged = new Map<String, Object>();
         if (requestId == null) {
+            return new Map<String, Object>();
+        }
+        return collectValues(loadDefsForRequest(requestId), loadSignersInOrder(requestId));
+    }
+
+    /**
+     * Owner-aware merge over pre-loaded defs + signers (signing order). With no
+     * form-field config (e.g. a packet with no single template) it falls back to
+     * the legacy merge: every signer's non-null values, later signers last.
+     */
+    public static Map<String, Object> collectValues(List<FormFieldDef> defs, List<DocGen_Signer__c> signers) {
+        Map<String, Object> merged = new Map<String, Object>();
+        if (signers == null || signers.isEmpty()) {
             return merged;
         }
-        DocGenFlsGuard.assertAccessible(
-            DocGen_Signer__c.sObjectType,
-            new Set<String>{ 'Field_Data_Json__c', 'Signature_Request__c', 'Sort_Order__c' }
-        );
-        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         // NOTE: Field_Data_Json__c is a LongTextArea and cannot be filtered in a
-        // SOQL WHERE clause, so the null/blank filter is applied in Apex below.
-        List<DocGen_Signer__c> signers = [
-            SELECT Field_Data_Json__c
-            FROM DocGen_Signer__c
-            WHERE Signature_Request__c = :requestId
-            WITH SYSTEM_MODE
-            ORDER BY Sort_Order__c ASC
-        ]; // NOPMD ApexCRUDViolation - package-internal custom object; CRUD controlled by Portwood permission sets
+        // SOQL WHERE clause, so the null/blank filter is applied here.
+        Map<Id, Map<String, Object>> valuesBySigner = new Map<Id, Map<String, Object>>();
         for (DocGen_Signer__c s : signers) {
-            if (String.isBlank(s.Field_Data_Json__c)) {
-                continue;
+            Map<String, Object> vals = new Map<String, Object>();
+            if (String.isNotBlank(s.Field_Data_Json__c)) {
+                try {
+                    Object parsed = JSON.deserializeUntyped(s.Field_Data_Json__c);
+                    if (parsed instanceof Map<String, Object>) {
+                        vals = (Map<String, Object>) parsed;
+                    }
+                } catch (Exception e) {
+                    System.debug(LoggingLevel.WARN, 'Portwood: collectValues parse skip: ' + e.getMessage());
+                }
             }
-            try {
-                Object parsed = JSON.deserializeUntyped(s.Field_Data_Json__c);
-                if (parsed instanceof Map<String, Object>) {
-                    for (String k : ((Map<String, Object>) parsed).keySet()) {
-                        Object v = ((Map<String, Object>) parsed).get(k);
-                        if (v != null) {
-                            merged.put(k, v); // last-writer-wins
-                        }
+            valuesBySigner.put(s.Id, vals);
+        }
+        if (defs == null || defs.isEmpty()) {
+            for (DocGen_Signer__c s : signers) {
+                Map<String, Object> vals = valuesBySigner.get(s.Id);
+                for (String k : vals.keySet()) {
+                    if (vals.get(k) != null) {
+                        merged.put(k, vals.get(k));
                     }
                 }
-            } catch (Exception e) {
-                System.debug(LoggingLevel.WARN, 'Portwood: collectValues parse skip: ' + e.getMessage());
+            }
+            return merged;
+        }
+        for (FormFieldDef def : defs) {
+            DocGen_Signer__c owner = ownerOf(def, signers);
+            Object v = owner == null ? null : valuesBySigner.get(owner.Id).get(def.key);
+            if (v != null) {
+                merged.put(def.key, v);
             }
         }
         return merged;
+    }
+
+    // The parsed form-field config of the request template (empty when none).
+    private static List<FormFieldDef> loadDefsForRequest(Id requestId) {
+        DocGenFlsGuard.guestAssertAccessible(DocGen_Signature_Request__c.sObjectType, new Set<String>{ 'Template__c' });
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{ 'Form_Fields_Config__c' }
+        );
+        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+        List<DocGen_Signature_Request__c> reqs = [
+            SELECT Template__r.Form_Fields_Config__c
+            FROM DocGen_Signature_Request__c
+            WHERE Id = :requestId
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ]; // NOPMD ApexCRUDViolation - package-internal custom object; CRUD controlled by Portwood permission sets
+        if (reqs.isEmpty() || reqs[0].Template__r == null) {
+            return new List<FormFieldDef>();
+        }
+        return parseConfig(reqs[0].Template__r.Form_Fields_Config__c);
     }
 
     /**
@@ -296,29 +499,9 @@ global without sharing class DocGenFieldWritebackService { // NOPMD AvoidGlobalM
                 return;
             }
 
-            // Writeback is single-signer only. On a multi-signer request every signer
-            // fills the same template-scoped fields, so there is no unambiguous single
-            // value to write (collectValues would merge them last-writer-wins). Skip the
-            // record write — capture + per-signer certificate attribution still happen.
-            DocGenFlsGuard.assertAccessible(DocGen_Signer__c.sObjectType, new Set<String>{ 'Signature_Request__c' });
-            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-            Integer signerCount = [
-                SELECT COUNT()
-                FROM DocGen_Signer__c
-                WHERE Signature_Request__c = :requestId
-                WITH SYSTEM_MODE
-            ];
-            if (signerCount > 1) {
-                logWritebackError(
-                    requestId,
-                    'Form-field writeback skipped — multi-signer request (' +
-                        signerCount +
-                        ' signers); writeback applies to single-signer requests only.'
-                );
-                return;
-            }
-
-            Map<String, Object> values = collectValues(requestId);
+            // #601 — every input has exactly one owning signer (ownerOf), so each
+            // key has one unambiguous value on single- AND multi-signer requests.
+            Map<String, Object> values = collectValues(defs, loadSignersInOrder(requestId));
             if (values.isEmpty()) {
                 return;
             }
@@ -480,6 +663,53 @@ global without sharing class DocGenFieldWritebackService { // NOPMD AvoidGlobalM
         }
         // STRING/TEXTAREA/PICKLIST/EMAIL/PHONE/URL/REFERENCE/etc. — string form.
         return s;
+    }
+
+    // #601 — record value → the shape the signing-page input of this type expects.
+    @TestVisible
+    private static Object shapeForInput(Object v, String type) {
+        if (v == null) {
+            return null;
+        }
+        if (type == 'checkbox') {
+            return v instanceof Boolean ? (Boolean) v : boolVal(v);
+        }
+        if (type == 'date') {
+            // String form, not instanceof: in Apex a Date also passes instanceof
+            // Datetime, and a Date→Datetime→date() round trip shifts it by the user
+            // timezone. String.valueOf gives yyyy-MM-dd for a Date and the local
+            // yyyy-MM-dd HH:mm:ss for a Datetime — the first 10 chars are the date.
+            try {
+                String s = String.valueOf(v).trim();
+                if (s.length() < 10) {
+                    return null;
+                }
+                return String.valueOf(Date.valueOf(s.left(10)));
+            } catch (Exception e) {
+                return null;
+            }
+        }
+        if (type == 'number') {
+            try {
+                return v instanceof Decimal ? (Decimal) v : Decimal.valueOf(String.valueOf(v).trim());
+            } catch (Exception e) {
+                return null;
+            }
+        }
+        String s = String.valueOf(v);
+        return String.isBlank(s) ? null : s;
+    }
+
+    private static Integer intVal(Object o) {
+        if (o == null) {
+            return null;
+        }
+        try {
+            String s = String.valueOf(o).trim();
+            return String.isBlank(s) ? null : Decimal.valueOf(s).intValue();
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static String normalizeType(String type) {
