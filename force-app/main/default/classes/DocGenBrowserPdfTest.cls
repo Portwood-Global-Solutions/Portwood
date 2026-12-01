@@ -94,6 +94,10 @@ private class DocGenBrowserPdfTest {
         insert latest;
         System.assertEquals(true, DocGenBrowserPdf.describe(job.Id).ready);
         System.assert(DocGenBrowserPdf.downloadUrl(job.Id).contains('jobId=' + job.Id));
+        System.assert(
+            new DocGenBulkPdfDownloadController().backUrl.endsWith('DocGen_Bulk_Gen'),
+            'The download page links back to the Bulk Generation tab.'
+        );
         DocGenBrowserPdf.ManifestPage all = DocGenBrowserPdf.getManifestPage(job.Id, REVISION, 0);
         System.assertEquals(2, all.sources.size());
         System.assertEquals(1, all.sources[0].ordinal);

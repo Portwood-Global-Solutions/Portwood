@@ -10,4 +10,6 @@ button:not(:disabled):hover { background: #064783; }
 button:disabled { opacity: .6; cursor: default; }
 button:focus-visible, a:focus-visible { outline: 2px solid #0758a4; outline-offset: 3px; }
 a { color: #0758a4; }
+.back { display: inline-block; margin-bottom: 1rem; font-size: .875rem; text-decoration: none; }
+.back:hover { text-decoration: underline; }
 [hidden] { display: none; }

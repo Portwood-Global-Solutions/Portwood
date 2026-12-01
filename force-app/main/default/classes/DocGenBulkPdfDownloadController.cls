@@ -1,5 +1,11 @@
 /** Remoting boundary for the authenticated combined-PDF download page. */
 global with sharing class DocGenBulkPdfDownloadController {
+    public String backUrl {
+        get {
+            return DocGenBrowserPdf.bulkGenerationUrl();
+        }
+    }
+
     @RemoteAction
     global static Object describe(String jobId) {
         return DocGenBrowserPdf.describe(parseJobId(jobId));

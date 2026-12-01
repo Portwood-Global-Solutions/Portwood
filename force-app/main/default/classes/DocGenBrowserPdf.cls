@@ -168,6 +168,13 @@ public with sharing class DocGenBrowserPdf {
         return URL.getOrgDomainUrl().toExternalForm() + download.getUrl();
     }
 
+    /** Lightning Bulk Generation tab, where browser downloads are launched from. */
+    public static String bulkGenerationUrl() {
+        String ns = DocGenBrowserPdf.class.getName().substringBefore('.');
+        String prefix = String.isNotBlank(ns) && ns != 'DocGenBrowserPdf' ? ns + '__' : '';
+        return URL.getOrgDomainUrl().toExternalForm() + '/lightning/n/' + prefix + 'DocGen_Bulk_Gen';
+    }
+
     public static ManifestPage getManifestPage(Id jobId, String revisionKey, Integer afterOrdinal) {
         DocGen_Job__c job = readyRevision(jobId, revisionKey);
         Integer total = count(job.Total_Records__c);
