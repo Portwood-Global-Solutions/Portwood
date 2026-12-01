@@ -4737,7 +4737,9 @@
                                                     position under Signer): only that signer sees and fills it, and its
                                                     tag shows their answer. A Mapped Field pre-fills the input with the
                                                     record's current value; turn on Write Back to save the signer's
-                                                    answer to that field.
+                                                    answer to that field. An input whose tag isn't placed in the
+                                                    template isn't shown to signers, unless Write Back or On Certificate
+                                                    is on.
                                                 </p>
                                                 <template if:true={signerFieldsAssignmentHint}>
                                                     <p

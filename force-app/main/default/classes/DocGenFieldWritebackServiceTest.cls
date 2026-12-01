@@ -496,6 +496,67 @@ private class DocGenFieldWritebackServiceTest {
         );
     }
 
+    // =========================================================================
+    // Unplaced inputs — an input whose {?key} tag is not in the document is hidden
+    // =========================================================================
+
+    @IsTest
+    static void tagKeysIn_findsPlainFallbackAndSpacedTags() {
+        Set<String> keys = DocGenFieldWritebackService.tagKeysIn(
+            '<p>{?a}</p><p>{? b |N/A}</p><p>{?c d}</p><p>{?}</p><p>{?e</p>'
+        );
+        System.assertEquals(new Set<String>{ 'a', 'b' }, keys, 'only well-formed {?key} / {?key|x} tags count');
+        System.assertEquals(0, DocGenFieldWritebackService.tagKeysIn(null).size());
+    }
+
+    @IsTest
+    static void placedKeys_readsFrozenDocument_nullWithoutOne() {
+        Account acc = new Account(Name = 'Placement Acct');
+        insert acc;
+        String cfg = '{"formFields":[{"key":"placed","type":"text"},{"key":"missing","type":"text"}]}';
+        Id reqId = buildRequest(cfg, acc.Id, null);
+        List<DocGenFieldWritebackService.FormFieldDef> defs = DocGenFieldWritebackService.parseConfig(cfg);
+        Test.startTest();
+        Set<String> noFrozen = DocGenFieldWritebackService.placedKeys(reqId, defs);
+        update new DocGen_Signature_Request__c(
+            Id = reqId,
+            Frozen_Document__c = '{"v":1,"docs":[{"combinedDocumentXml":"<p>PO: {?placed}</p>"}]}'
+        );
+        Set<String> withFrozen = DocGenFieldWritebackService.placedKeys(reqId, defs);
+        Test.stopTest();
+        System.assertEquals(null, noFrozen, 'no frozen document → placement unknown, nothing filtered');
+        System.assertEquals(new Set<String>{ 'placed' }, withFrozen, 'only the tag present in the document');
+    }
+
+    @IsTest
+    static void shownDefs_hidesUnplacedUnlessWritebackOrCertificate() {
+        String cfg =
+            '{"formFields":[' +
+            '{"key":"placed","type":"text"},' +
+            '{"key":"plain","type":"text","required":true},' +
+            '{"key":"wb","type":"text","writeback":true,"fieldApiName":"Description"},' +
+            '{"key":"wbNoField","type":"text","writeback":true},' +
+            '{"key":"cert","type":"text","listOnCertificate":true}]}';
+        List<DocGenFieldWritebackService.FormFieldDef> defs = DocGenFieldWritebackService.parseConfig(cfg);
+        Test.startTest();
+        List<DocGenFieldWritebackService.FormFieldDef> shown = DocGenFieldWritebackService.shownDefs(
+            defs,
+            new Set<String>{ 'placed' }
+        );
+        List<DocGenFieldWritebackService.FormFieldDef> unknown = DocGenFieldWritebackService.shownDefs(
+            defs,
+            new Set<String>{ DocGenFieldWritebackService.PLACEMENT_UNKNOWN }
+        );
+        Test.stopTest();
+        Set<String> shownKeys = new Set<String>();
+        for (DocGenFieldWritebackService.FormFieldDef d : shown) {
+            shownKeys.add(d.key);
+        }
+        System.assertEquals(new Set<String>{ 'placed', 'wb', 'cert' }, shownKeys, 'unplaced plain inputs hidden');
+        System.assertEquals(defs.size(), unknown.size(), 'unknown placement keeps every input');
+        System.assertEquals(defs.size(), DocGenFieldWritebackService.shownDefs(defs, null).size());
+    }
+
     @IsTest
     static void shapeForInput_coercesPerType() {
         System.assertEquals(true, DocGenFieldWritebackService.shapeForInput(true, 'checkbox'));

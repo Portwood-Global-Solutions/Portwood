@@ -327,6 +327,171 @@ global without sharing class DocGenFieldWritebackService { // NOPMD AvoidGlobalM
     }
 
     /**
+     * Keys whose {?key} tag is actually placed in the document this request is being
+     * signed on. Read from the send-time frozen document (Frozen_Document_CV_Id__c,
+     * else the legacy inline Frozen_Document__c), which keeps {?key} verbatim for the
+     * finalize re-render, plus the template header/footer HTML. Returns null when the
+     * request has no frozen document (e.g. the {#Signatures} snapshot path): nothing is
+     * filtered and every input is shown. Returns a set holding only PLACEMENT_UNKNOWN
+     * when a frozen document exists but could not be read (too large for the remaining
+     * heap, or an error).
+     */
+    public static Set<String> placedKeys(Id requestId, List<FormFieldDef> defs) {
+        if (requestId == null || defs == null || defs.isEmpty()) {
+            return null;
+        }
+        try {
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Signature_Request__c.sObjectType,
+                new Set<String>{ 'Frozen_Document__c', 'Frozen_Document_CV_Id__c', 'Template__c' }
+            );
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Template__c.sObjectType,
+                new Set<String>{ 'Header_Html__c', 'Footer_Html__c' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            List<DocGen_Signature_Request__c> reqs = [
+                SELECT
+                    Frozen_Document__c,
+                    Frozen_Document_CV_Id__c,
+                    Template__r.Header_Html__c,
+                    Template__r.Footer_Html__c
+                FROM DocGen_Signature_Request__c
+                WHERE Id = :requestId
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ]; // NOPMD ApexCRUDViolation - package-internal custom object; CRUD controlled by Portwood permission sets
+            if (reqs.isEmpty()) {
+                return null;
+            }
+            Boolean hasFrozen =
+                String.isNotBlank(reqs[0].Frozen_Document_CV_Id__c) || String.isNotBlank(reqs[0].Frozen_Document__c);
+            if (!hasFrozen) {
+                return null;
+            }
+            String body = frozenBodyText(reqs[0]);
+            if (body == null) {
+                return new Set<String>{ PLACEMENT_UNKNOWN };
+            }
+            if (reqs[0].Template__r != null) {
+                body += ' ' + (reqs[0].Template__r.Header_Html__c == null ? '' : reqs[0].Template__r.Header_Html__c);
+                body += ' ' + (reqs[0].Template__r.Footer_Html__c == null ? '' : reqs[0].Template__r.Footer_Html__c);
+            }
+            Set<String> found = tagKeysIn(body);
+            Set<String> placed = new Set<String>();
+            for (FormFieldDef def : defs) {
+                if (found.contains(def.key)) {
+                    placed.add(def.key);
+                }
+            }
+            return placed;
+        } catch (Exception e) {
+            System.debug(LoggingLevel.WARN, 'Portwood: form-field placement scan skipped: ' + e.getMessage());
+            return new Set<String>{ PLACEMENT_UNKNOWN };
+        }
+    }
+
+    /**
+     * Every key used in a {?key} or {?key|fallback} tag in text. One indexOf pass, no
+     * regex (Apex regex can fail on multi-megabyte input). The send-time merge keeps
+     * the raw tag, so spaces around the key ({? key }) are allowed.
+     */
+    @TestVisible
+    private static Set<String> tagKeysIn(String text) {
+        Set<String> keys = new Set<String>();
+        if (String.isBlank(text)) {
+            return keys;
+        }
+        Integer n = text.length();
+        Integer at = text.indexOf('{?');
+        while (at != -1) {
+            Integer i = at + 2;
+            while (i < n && text.substring(i, i + 1) == ' ') {
+                i++;
+            }
+            Integer start = i;
+            while (i < n && isKeyChar(text.charAt(i))) {
+                i++;
+            }
+            String key = text.substring(start, i);
+            while (i < n && text.substring(i, i + 1) == ' ') {
+                i++;
+            }
+            if (key.length() > 0 && i < n && (text.substring(i, i + 1) == '}' || text.substring(i, i + 1) == '|')) {
+                keys.add(key);
+            }
+            at = text.indexOf('{?', at + 2);
+        }
+        return keys;
+    }
+
+    // [A-Za-z0-9_] by char code.
+    private static Boolean isKeyChar(Integer c) {
+        return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+    }
+
+    // Marker in a placedKeys result: a frozen document exists but could not be read.
+    // Not a valid input key ([A-Za-z0-9_]+), so it can never collide with one.
+    public static final String PLACEMENT_UNKNOWN = '*';
+
+    // The frozen document text, or null when there is none or it will not fit the heap.
+    private static String frozenBodyText(DocGen_Signature_Request__c req) {
+        if (String.isNotBlank(req.Frozen_Document_CV_Id__c)) {
+            Id cvId = (Id) req.Frozen_Document_CV_Id__c;
+            DocGenFlsGuard.guestAssertAccessible(
+                ContentVersion.sObjectType,
+                new Set<String>{ 'ContentSize', 'VersionData' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            List<ContentVersion> sized = [
+                SELECT ContentSize
+                FROM ContentVersion
+                WHERE Id = :cvId
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ];
+            if (sized.isEmpty()) {
+                return req.Frozen_Document__c;
+            }
+            // The blob and its String copy both sit on the heap; keep a margin for the caller.
+            Integer headroom = Limits.getLimitHeapSize() - Limits.getHeapSize();
+            if (sized[0].ContentSize == null || sized[0].ContentSize * 3 > headroom) {
+                return null;
+            }
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            List<ContentVersion> cvs = [
+                SELECT VersionData
+                FROM ContentVersion
+                WHERE Id = :cvId
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ];
+            return cvs.isEmpty() || cvs[0].VersionData == null ? null : cvs[0].VersionData.toString();
+        }
+        return String.isBlank(req.Frozen_Document__c) ? null : req.Frozen_Document__c;
+    }
+
+    /**
+     * The inputs to show the signer. An input whose {?key} tag is not placed in the
+     * document is hidden, unless it still has a purpose without a tag: Write Back to a
+     * mapped field, or On Certificate. A null placed set (no frozen document) or an
+     * unknown placement keeps all.
+     */
+    public static List<FormFieldDef> shownDefs(List<FormFieldDef> defs, Set<String> placed) {
+        if (defs == null || placed == null || placed.contains(PLACEMENT_UNKNOWN)) {
+            return defs;
+        }
+        List<FormFieldDef> shown = new List<FormFieldDef>();
+        for (FormFieldDef def : defs) {
+            Boolean writesBack = def.writeback && String.isNotBlank(def.fieldApiName);
+            if (placed.contains(def.key) || writesBack || def.listOnCertificate) {
+                shown.add(def);
+            }
+        }
+        return shown;
+    }
+
+    /**
      * Validates the guest-supplied {key:value} JSON against the template config:
      *   • enforces `required` (throws AuraHandledException naming the field),
      *   • coerces each value by `type`,

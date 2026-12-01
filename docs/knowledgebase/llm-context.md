@@ -5305,6 +5305,10 @@ Each input belongs to exactly one signer. Only that signer sees it, only that si
 
 To collect the same kind of answer from several signers, add one input per signer, assign each to its signer, and place each tag near that signer's signature. Placing the same tag twice shows the same answer in both places.
 
+#### Inputs that are not placed
+
+An input whose tag is not in the document is not shown to the signer, so an input you added but never placed does not appear. The exception is an input with **Write Back** to a mapped field or **On Certificate** turned on: it has a purpose without a tag, so the signer still sees it. Requests sent with a template that uses only the `{#Signatures}` loop show every input.
+
 If an input's assigned role or position is not on a request, the input goes to the first signer.
 
 #### Pre-fill from the record

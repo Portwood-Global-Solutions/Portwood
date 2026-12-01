@@ -270,11 +270,23 @@ public without sharing class DocGenSignatureController {
         // keys in the payload are dropped by validateAndClean, so answers can never
         // overwrite each other. Required-ness is likewise enforced only on own inputs.
         if (!defs.isEmpty()) {
+            Set<String> placed = DocGenFieldWritebackService.placedKeys(requestId, defs);
             defs = DocGenFieldWritebackService.defsForSigner(
                 defs,
                 DocGenFieldWritebackService.loadSignersInOrder(requestId),
                 signerId
             );
+            if (placed != null && placed.contains(DocGenFieldWritebackService.PLACEMENT_UNKNOWN)) {
+                // The frozen document exists but could not be read here (e.g. not enough
+                // heap alongside the signed PDF). Never block signing on an input the page
+                // may have hidden: skip required inputs absent from the payload.
+                defs = keepSubmittedOrOptional(defs, formFieldJson);
+            } else {
+                // Same rule the signing page was served by: unplaced inputs were hidden,
+                // so they are neither required nor saved. Null (no frozen document)
+                // keeps every input, exactly as the page showed them.
+                defs = DocGenFieldWritebackService.shownDefs(defs, placed);
+            }
         }
         // validateAndClean enforces required + coerces + drops unknown keys, and
         // returns null when there are no configured form fields.
@@ -293,6 +305,33 @@ public without sharing class DocGenSignatureController {
             'Save signer form fields',
             signerId
         );
+    }
+
+    // Inputs that are optional, or whose key the signing page submitted. Used only when
+    // placement is unknown, so a required input the page hid can never block signing.
+    @TestVisible
+    private static List<DocGenFieldWritebackService.FormFieldDef> keepSubmittedOrOptional(
+        List<DocGenFieldWritebackService.FormFieldDef> defs,
+        String formFieldJson
+    ) {
+        Set<String> submitted = new Set<String>();
+        if (String.isNotBlank(formFieldJson)) {
+            try {
+                Object parsed = JSON.deserializeUntyped(formFieldJson);
+                if (parsed instanceof Map<String, Object>) {
+                    submitted = ((Map<String, Object>) parsed).keySet();
+                }
+            } catch (Exception e) {
+                return defs; // validateAndClean reports the malformed payload
+            }
+        }
+        List<DocGenFieldWritebackService.FormFieldDef> kept = new List<DocGenFieldWritebackService.FormFieldDef>();
+        for (DocGenFieldWritebackService.FormFieldDef def : defs) {
+            if (!def.required || submitted.contains(def.key)) {
+                kept.add(def);
+            }
+        }
+        return kept;
     }
 
     /**
@@ -897,12 +936,17 @@ public without sharing class DocGenSignatureController {
             List<DocGenFieldWritebackService.FormFieldDef> allDefs = DocGenFieldWritebackService.parseConfig(
                 parentReq.Template__r.Form_Fields_Config__c
             );
+            // Inputs whose {?key} tag is not placed in the document are hidden too
+            // (unless they Write Back or go On Certificate — see shownDefs).
             List<DocGenFieldWritebackService.FormFieldDef> myDefs = allDefs.isEmpty()
                 ? allDefs
-                : DocGenFieldWritebackService.defsForSigner(
-                      allDefs,
-                      DocGenFieldWritebackService.loadSignersInOrder(parentReq.Id),
-                      signer.Id
+                : DocGenFieldWritebackService.shownDefs(
+                      DocGenFieldWritebackService.defsForSigner(
+                          allDefs,
+                          DocGenFieldWritebackService.loadSignersInOrder(parentReq.Id),
+                          signer.Id
+                      ),
+                      DocGenFieldWritebackService.placedKeys(parentReq.Id, allDefs)
                   );
             res.formFields = DocGenFieldWritebackService.publicFormFields(
                 myDefs,

@@ -6652,6 +6652,77 @@ private class DocGenSignatureTests {
         System.assert(!f.containsKey('fieldApiName'), 'mapped field API name never sent to the signer');
     }
 
+    // An input whose {?key} tag is not placed in the frozen document is not shown and
+    // not required — unless it Writes Back or goes On Certificate.
+    private static final String PLACEMENT_CFG =
+        '{"formFields":[' +
+        '{"key":"shown","type":"text"},' +
+        '{"key":"hidden","type":"text","required":true},' +
+        '{"key":"wb","type":"text","fieldApiName":"Description","writeback":true}]}';
+
+    private static Id setupPlacementRequest() {
+        Id reqId = setupFormFieldRequest(PLACEMENT_CFG);
+        update new DocGen_Signature_Request__c(
+            Id = reqId,
+            Frozen_Document__c = '{"v":1,"docs":[{"combinedDocumentXml":"<p>Title: {?shown}</p>"}]}'
+        );
+        return reqId;
+    }
+
+    @IsTest
+    static void validateToken_hidesInputWhoseTagIsNotPlaced() {
+        setupPlacementRequest();
+        Test.startTest();
+        DocGenSignatureController.SignatureInitResponse res = DocGenSignatureController.validateToken(FF_TOKEN);
+        Test.stopTest();
+        Set<String> keys = new Set<String>();
+        for (Object o : res.formFields) {
+            keys.add((String) ((Map<String, Object>) o).get('key'));
+        }
+        System.assertEquals(
+            new Set<String>{ 'shown', 'wb' },
+            keys,
+            'unplaced plain input hidden; unplaced Write Back input kept'
+        );
+    }
+
+    @IsTest
+    static void captureFormFieldData_unplacedRequiredInput_doesNotBlockSave() {
+        Id reqId = setupPlacementRequest();
+        DocGen_Signer__c s = [SELECT Id FROM DocGen_Signer__c WHERE Secure_Token__c = :FF_TOKEN LIMIT 1];
+        Test.startTest();
+        // "hidden" is required but was never shown, and a value sent for it is dropped.
+        DocGenSignatureController.captureFormFieldData(s.Id, reqId, FF_TOKEN, '{"shown":"A","hidden":"SNEAK"}');
+        Test.stopTest();
+        Map<String, Object> stored = (Map<String, Object>) JSON.deserializeUntyped(
+            [SELECT Field_Data_Json__c FROM DocGen_Signer__c WHERE Id = :s.Id].Field_Data_Json__c
+        );
+        System.assertEquals('A', stored.get('shown'));
+        System.assert(!stored.containsKey('hidden'), 'an unplaced input is neither required nor saved');
+    }
+
+    @IsTest
+    static void keepSubmittedOrOptional_skipsOnlyAbsentRequiredInputs() {
+        List<DocGenFieldWritebackService.FormFieldDef> defs = DocGenFieldWritebackService.parseConfig(PLACEMENT_CFG);
+        Test.startTest();
+        List<DocGenFieldWritebackService.FormFieldDef> kept = DocGenSignatureController.keepSubmittedOrOptional(
+            defs,
+            '{"shown":"A"}'
+        );
+        List<DocGenFieldWritebackService.FormFieldDef> keptWhenSent = DocGenSignatureController.keepSubmittedOrOptional(
+            defs,
+            '{"hidden":""}'
+        );
+        Test.stopTest();
+        Set<String> keys = new Set<String>();
+        for (DocGenFieldWritebackService.FormFieldDef d : kept) {
+            keys.add(d.key);
+        }
+        System.assertEquals(new Set<String>{ 'shown', 'wb' }, keys, 'absent required input skipped');
+        System.assertEquals(3, keptWhenSent.size(), 'a required input that was submitted is still enforced');
+        System.assertEquals(3, DocGenSignatureController.keepSubmittedOrOptional(defs, '{bad').size());
+    }
+
     @IsTest
     static void captureFormFieldData_multiSigner_dropsOtherSignersKeys() {
         String cfg =
