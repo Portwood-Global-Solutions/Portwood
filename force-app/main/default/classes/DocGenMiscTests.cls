@@ -4807,6 +4807,47 @@ private class DocGenMiscTests {
         System.assertNotEquals(null, result.get('blob'), 'Excel document should be generated');
     }
 
+    @IsTest
+    static void testExcelNumericMergeValuesAreNumericCells() {
+        // #639: numbers were written as inline strings, so SUM and COUNT ignored them.
+        String xml =
+            '<worksheet><sheetData><row r="2">' +
+            '<c r="B2" s="3" t="inlineStr"><is><t>{NumberOfEmployees}</t></is></c>' +
+            '<c r="C2" t="inlineStr"><is><t>Staff: {NumberOfEmployees}</t></is></c>' +
+            '<c r="D2" t="inlineStr"><is><t>{AnnualRevenue:#,##0}</t></is></c>' +
+            '<c r="E2" t="inlineStr"><is><t>{AccountNumber}</t></is></c>' +
+            '<c r="F2" t="inlineStr"><is><t xml:space="preserve">{Rate}</t></is></c>' +
+            '<c r="G2" t="inlineStr"><is><t>{AnnualRevenue}</t></is></c>' +
+            '<c r="H2" t="inlineStr"><is><t>{Delta}</t></is></c>' +
+            '</row></sheetData></worksheet>';
+        Map<String, Object> data = new Map<String, Object>{
+            'NumberOfEmployees' => 2,
+            'AnnualRevenue' => 1250000.50,
+            'AccountNumber' => '00123',
+            'Rate' => Double.valueOf('0.125'),
+            'Delta' => -3L
+        };
+
+        String result = DocGenService.processXmlForTest(xml, data, 'Excel');
+
+        System.assertEquals(null, parseXmlError(result), 'Well-formed: ' + result);
+        System.assert(result.contains('<c r="B2" s="3"><v>2</v></c>'), 'Integer is numeric, style kept: ' + result);
+        System.assert(result.contains('<t>Staff: 2</t>'), 'Number inside text stays text: ' + result);
+        System.assert(
+            result.contains('<c r="D2" t="inlineStr"><is><t>1,250,00'),
+            'Formatted number stays text: ' + result
+        );
+        System.assert(result.contains('<t>00123</t>'), 'Numeric-looking string stays text: ' + result);
+        System.assert(result.contains('<c r="F2"><v>0.125</v></c>'), 'Double is numeric: ' + result);
+        System.assert(result.contains('<c r="G2"><v>1250000.50</v></c>'), 'Decimal is numeric: ' + result);
+        System.assert(result.contains('<c r="H2"><v>-3</v></c>'), 'Negative Long is numeric: ' + result);
+        System.assert(
+            !result.contains(String.fromCharArray(new List<Integer>{ 57344 })) &&
+            !result.contains(String.fromCharArray(new List<Integer>{ 57345 })),
+            'No internal markers leak: ' + result
+        );
+    }
+
     /**
      * @description Empty styled cells are self-closing (<c r="B1" s="24"/>). inlineSharedStrings
      * used to detect self-closing by "no </c> anywhere later in the sheet", so an
