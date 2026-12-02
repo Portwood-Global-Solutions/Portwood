@@ -958,6 +958,16 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                     mr.processedXmlEntries.put(sheetName, xml);
                 }
             }
+            // #623: merged values and moved rows invalidate every cached formula
+            // result, so Excel recalculates on open and the stale calc chain goes.
+            Blob workbookPart = mr.passthroughEntries.get('xl/workbook.xml');
+            if (workbookPart != null) {
+                mr.passthroughEntries.put(
+                    'xl/workbook.xml',
+                    Blob.valueOf(ensureExcelFullCalcOnLoad(workbookPart.toString()))
+                );
+            }
+            dropExcelCalcChain(mr);
             // Cells are now inline, but workbook.xml.rels and [Content_Types].xml
             // still reference the sharedStrings part — removing it outright leaves a
             // dangling reference that strict readers (openpyxl, POI) reject and Excel
@@ -6039,6 +6049,10 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
      * subsequent row down. Cell refs inside each row are rewritten to
      * <column letters><new row number>, and the <dimension> end row is
      * extended to the last assigned row.
+     *
+     * #623: when rows were cloned, formula references are then remapped to the
+     * new layout (see remapExcelFormula) — otherwise every clone keeps the
+     * template row's formula and totals never include the inserted rows.
      */
     @TestVisible
     private static String renumberExcelRows(String xml) {
@@ -6046,7 +6060,15 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         if (sheetDataStart == -1) {
             return xml;
         }
-        String result = xml.substring(0, sheetDataStart);
+        // Pieces are joined once at the end; rows are kept as separate entries so
+        // the formula pass can revisit them after every row position is known.
+        List<String> pieces = new List<String>{ xml.substring(0, sheetDataStart) };
+        List<Integer> rowPieceIndex = new List<Integer>();
+        List<Integer> rowDeclared = new List<Integer>();
+        List<Integer> rowAssigned = new List<Integer>();
+        ExcelRowMap rowMap = new ExcelRowMap();
+        Map<String, ExcelSharedFormula> sharedMasters = new Map<String, ExcelSharedFormula>();
+        Boolean hasFormulas = false;
         Integer cursor = sheetDataStart;
         Integer lastAssigned = 0;
         Integer delta = 0;
@@ -6056,7 +6078,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         while (cursor < xml.length()) {
             Integer rowStart = xml.indexOf('<row', cursor);
             if (rowStart == -1) {
-                result += xml.substring(cursor);
+                pieces.add(xml.substring(cursor));
                 break;
             }
             Integer rowEnd = xml.indexOf('</row>', rowStart);
@@ -6065,17 +6087,25 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             Boolean isSelfClosing = rowSelfClose != -1 && rowSelfClose + 1 == rowOpenEnd;
             Integer rowFullEnd = isSelfClosing ? rowOpenEnd + 1 : (rowEnd == -1 ? -1 : rowEnd + 6);
             if (rowFullEnd == -1) {
-                result += xml.substring(cursor);
+                pieces.add(xml.substring(cursor));
                 break;
             }
-            result += xml.substring(cursor, rowStart);
+            pieces.add(xml.substring(cursor, rowStart));
             String rowXml = xml.substring(rowStart, rowFullEnd);
+            Boolean rowHasFormula = rowXml.contains('<f');
+            if (rowHasFormula) {
+                hasFormulas = true;
+                if (rowXml.contains('t="shared"')) {
+                    collectSharedFormulaMasters(rowXml, sharedMasters);
+                }
+            }
 
             // Declared row index (r attribute is optional per OOXML spec)
             Matcher rowMatcher = rowRefPattern.matcher(rowXml);
             Integer newRow;
+            Integer declaredRow = null;
             if (rowMatcher.find()) {
-                Integer declaredRow = Integer.valueOf(rowMatcher.group(2));
+                declaredRow = Integer.valueOf(rowMatcher.group(2));
                 newRow = declaredRow + delta;
                 if (newRow <= lastAssigned) {
                     // Duplicate/overlap from loop expansion — shift down
@@ -6088,6 +6118,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                     newRow +
                     rowMatcher.group(3) +
                     rowXml.substring(rowMatcher.end());
+                rowMap.add(declaredRow, newRow);
             } else {
                 newRow = lastAssigned + 1;
             }
@@ -6104,9 +6135,28 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             }
             rebuilt += rowXml.substring(rowCursor);
 
-            result += rebuilt;
+            if (rowHasFormula && declaredRow != null) {
+                rowPieceIndex.add(pieces.size());
+                rowDeclared.add(declaredRow);
+                rowAssigned.add(newRow);
+            }
+            pieces.add(rebuilt);
             cursor = rowFullEnd;
         }
+
+        // #623: only a sheet whose rows actually moved needs its formulas touched.
+        if (hasFormulas && rowMap.moved) {
+            for (Integer i = 0; i < rowPieceIndex.size(); i++) {
+                pieces[rowPieceIndex[i]] = remapExcelRowFormulas(
+                    pieces[rowPieceIndex[i]],
+                    rowDeclared[i],
+                    rowAssigned[i],
+                    rowMap,
+                    sharedMasters
+                );
+            }
+        }
+        String result = String.join(pieces, '');
 
         // Extend the <dimension> end row to the last assigned row so readers
         // that trust the hint see the expanded extent.
@@ -6124,6 +6174,599 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         }
 
         return result;
+    }
+
+    /**
+     * Where each authored (template) row landed after loop expansion. A loop row
+     * appears once per record, so one declared row can own several output rows.
+     */
+    private class ExcelRowMap {
+        Map<Integer, List<Integer>> placed = new Map<Integer, List<Integer>>();
+        List<Integer> declaredRows = new List<Integer>();
+        Boolean moved = false;
+        Boolean sorted = true;
+
+        public void add(Integer declared, Integer assigned) {
+            List<Integer> rows = placed.get(declared);
+            if (rows == null) {
+                rows = new List<Integer>();
+                placed.put(declared, rows);
+                if (!declaredRows.isEmpty() && declared < declaredRows[declaredRows.size() - 1]) {
+                    sorted = false;
+                }
+                declaredRows.add(declared);
+            }
+            rows.add(assigned);
+            if (assigned != declared) {
+                moved = true;
+            }
+        }
+
+        /** Output row of the first copy of a template row. */
+        public Integer first(Integer declared) {
+            List<Integer> rows = placed.get(declared);
+            if (rows != null) {
+                return rows[0];
+            }
+            // Not in sheetData — never written (blank), or a loop that rendered no
+            // records. It keeps its distance from the nearest written row above it.
+            Integer above = nearestDeclaredBelow(declared);
+            return above == null ? declared : last(above) + (declared - above);
+        }
+
+        /** Output row of the last copy of a template row. */
+        public Integer last(Integer declared) {
+            List<Integer> rows = placed.get(declared);
+            return rows == null ? first(declared) : rows[rows.size() - 1];
+        }
+
+        private Integer nearestDeclaredBelow(Integer target) {
+            if (!sorted) {
+                declaredRows.sort();
+                sorted = true;
+            }
+            Integer lo = 0;
+            Integer hi = declaredRows.size() - 1;
+            Integer found = null;
+            while (lo <= hi) {
+                Integer mid = (lo + hi) / 2;
+                if (declaredRows[mid] < target) {
+                    found = declaredRows[mid];
+                    lo = mid + 1;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            return found;
+        }
+    }
+
+    /** The formula text and anchor cell of a shared-formula group (<f t="shared" si="N">text</f>). */
+    private class ExcelSharedFormula {
+        String text;
+        Integer col;
+        Integer row;
+        ExcelSharedFormula(String text, Integer col, Integer row) {
+            this.text = text;
+            this.col = col;
+            this.row = row;
+        }
+    }
+
+    private static final Pattern XL_SHARED_MASTER = Pattern.compile(
+        '<c\\s[^>]*?\\br="([A-Z]+)(\\d+)"[^>]*>\\s*<f\\s([^>]*\\bt="shared"[^>]*)>([^<]+)</f>'
+    );
+
+    /**
+     * Records each shared-formula master in a row, in template coordinates. A
+     * cloned row repeats its masters with identical coordinates, so first wins.
+     */
+    private static void collectSharedFormulaMasters(String rowXml, Map<String, ExcelSharedFormula> masters) {
+        Matcher m = XL_SHARED_MASTER.matcher(rowXml);
+        while (m.find()) {
+            String si = excelAttr(m.group(3), 'si');
+            if (si != null && !masters.containsKey(si)) {
+                masters.put(
+                    si,
+                    new ExcelSharedFormula(m.group(4), excelColumnNumber(m.group(1)), Integer.valueOf(m.group(2)))
+                );
+            }
+        }
+    }
+
+    /**
+     * Rewrites every formula in one output row for the expanded layout.
+     * Shared formulas are expanded to ordinary formulas first: a shared group's
+     * `ref` range and its dependents' positions are both invalid once rows
+     * are cloned. Cached results (<v>) are dropped because they were computed
+     * for the template rows; the workbook is flagged fullCalcOnLoad instead.
+     */
+    private static String remapExcelRowFormulas(
+        String rowXml,
+        Integer declaredRow,
+        Integer assignedRow,
+        ExcelRowMap rowMap,
+        Map<String, ExcelSharedFormula> sharedMasters
+    ) {
+        List<String> out = new List<String>();
+        Integer cursor = 0;
+        while (true) {
+            Integer fStart = rowXml.indexOf('<f', cursor);
+            // '<f' must be the formula element itself, not e.g. a future '<fx…'
+            while (
+                fStart != -1 &&
+                fStart + 2 < rowXml.length() &&
+                rowXml.substring(fStart + 2, fStart + 3) != '>' &&
+                rowXml.substring(fStart + 2, fStart + 3) != ' ' &&
+                rowXml.substring(fStart + 2, fStart + 3) != '/'
+            ) {
+                fStart = rowXml.indexOf('<f', fStart + 2);
+            }
+            if (fStart == -1) {
+                break;
+            }
+            Integer tagEnd = rowXml.indexOf('>', fStart);
+            Integer cellStart = rowXml.lastIndexOf('<c ', fStart);
+            Integer cellEnd = rowXml.indexOf('</c>', fStart);
+            if (tagEnd == -1 || cellStart == -1 || cellEnd == -1) {
+                break;
+            }
+            Boolean selfClosing = rowXml.substring(tagEnd - 1, tagEnd) == '/';
+            String attrs = rowXml.substring(fStart + 2, selfClosing ? tagEnd - 1 : tagEnd);
+            String text = null;
+            Integer fEnd = tagEnd + 1;
+            if (!selfClosing) {
+                Integer close = rowXml.indexOf('</f>', tagEnd);
+                if (close == -1) {
+                    break;
+                }
+                text = rowXml.substring(tagEnd + 1, close);
+                fEnd = close + 4;
+            }
+            String cellCol = excelAttr(rowXml.substring(cellStart, rowXml.indexOf('>', cellStart)), 'r');
+            cellCol = cellCol == null ? 'A' : cellCol.replaceAll('[0-9]', '');
+            String fType = excelAttr(attrs, 't');
+            String replacement = null;
+
+            if (fType == 'shared') {
+                String formula = String.isBlank(text) ? null : text;
+                if (formula == null) {
+                    ExcelSharedFormula master = sharedMasters.get(excelAttr(attrs, 'si'));
+                    if (master != null) {
+                        formula = shiftExcelFormula(
+                            master.text,
+                            declaredRow - master.row,
+                            excelColumnNumber(cellCol) - master.col
+                        );
+                    }
+                }
+                if (formula != null) {
+                    replacement = '<f>' + remapExcelFormula(formula, declaredRow, assignedRow, rowMap) + '</f>';
+                }
+            } else if (fType == 'array' && text != null) {
+                String arrayRef = excelAttr(attrs, 'ref');
+                String newAttrs = attrs;
+                if (arrayRef != null) {
+                    newAttrs = attrs.replace(
+                        'ref="' + arrayRef + '"',
+                        'ref="' + remapExcelFormula(arrayRef, declaredRow, assignedRow, rowMap) + '"'
+                    );
+                }
+                replacement =
+                    '<f' +
+                    newAttrs +
+                    '>' +
+                    remapExcelFormula(text, declaredRow, assignedRow, rowMap) +
+                    '</f>';
+            } else if (fType == null || fType == 'normal') {
+                if (text != null) {
+                    replacement =
+                        '<f' +
+                        attrs +
+                        '>' +
+                        remapExcelFormula(text, declaredRow, assignedRow, rowMap) +
+                        '</f>';
+                }
+            }
+
+            if (replacement == null) {
+                // Data tables and unresolvable shared dependents stay as authored.
+                out.add(rowXml.substring(cursor, fEnd));
+                cursor = fEnd;
+                continue;
+            }
+            out.add(rowXml.substring(cursor, fStart));
+            out.add(replacement);
+            // Drop the stale cached result that follows the formula in this cell.
+            String cellRest = rowXml.substring(fEnd, cellEnd);
+            out.add(cellRest.replaceAll('<v>[^<]*</v>|<v/>', ''));
+            cursor = cellEnd;
+        }
+        out.add(rowXml.substring(cursor));
+        return String.join(out, '');
+    }
+
+    // A1-style reference or range, anchored so it can't start inside a name, a
+    // number, a function name (LOG10) or a sheet-qualified ref (Sheet2!B4).
+    private static final Pattern XL_FORMULA_REF = Pattern.compile(
+        '(?<![A-Za-z0-9_.!$\\\\])(\\$?)([A-Z]{1,3})(\\$?)([0-9]{1,7})' +
+        '(?::(\\$?)([A-Z]{1,3})(\\$?)([0-9]{1,7}))?(?![A-Za-z0-9_(!\\[])'
+    );
+
+    /**
+     * Remaps the row numbers in one formula for a loop-expanded sheet (#623).
+     * Mirrors what an author expects from "fill down" plus "insert rows":
+     *  - a relative reference to the formula's own row follows the cell, so
+     *    every clone of =B2*C2 computes its own row;
+     *  - other relative references keep their offset from the cell, so a
+     *    running total (=E7+D8) chains clone to clone;
+     *  - absolute rows ($B$4) point at the first copy of that template row;
+     *  - a range that ends on a cloned row grows to the last clone, so
+     *    =SUM(D2:D2) under a three-record loop becomes =SUM(D2:D4).
+     *  - a lone cell on a cloned row that is a whole argument of an aggregate
+     *    grows the same way: =SUM(D2) becomes =SUM(D2:D4), but =D2 does not.
+     * Sheet-qualified references, quoted strings and whole-column/row ranges
+     * are left untouched.
+     */
+    private static String remapExcelFormula(
+        String formula,
+        Integer declaredRow,
+        Integer assignedRow,
+        ExcelRowMap rowMap
+    ) {
+        Integer offset = assignedRow - rowMap.first(declaredRow);
+        return rewriteExcelFormulaRefs(formula, new ExcelRefRemapper(rowMap, declaredRow, assignedRow, offset));
+    }
+
+    /** Translates relative references by (rows, cols) — Excel's copy semantics, used to expand shared formulas. */
+    private static String shiftExcelFormula(String formula, Integer rowShift, Integer colShift) {
+        return rewriteExcelFormulaRefs(formula, new ExcelRefShifter(rowShift, colShift));
+    }
+
+    private abstract class ExcelRefRewriter {
+        public abstract Integer mapRow(Integer row, Boolean absolute, String role);
+        public virtual Integer mapCol(Integer col, Boolean absolute) {
+            return col;
+        }
+        /** True when a lone reference to this row should grow to cover its loop copies. */
+        public virtual Boolean expandsToRange(Integer row) {
+            return false;
+        }
+    }
+
+    private class ExcelRefRemapper extends ExcelRefRewriter {
+        ExcelRowMap rowMap;
+        Integer cellDeclared;
+        Integer cellAssigned;
+        Integer offset;
+        ExcelRefRemapper(ExcelRowMap rowMap, Integer cellDeclared, Integer cellAssigned, Integer offset) {
+            this.rowMap = rowMap;
+            this.cellDeclared = cellDeclared;
+            this.cellAssigned = cellAssigned;
+            this.offset = offset;
+        }
+        public override Integer mapRow(Integer row, Boolean absolute, String role) {
+            if (!absolute && row == cellDeclared) {
+                return cellAssigned;
+            }
+            Integer base = role == 'end' ? rowMap.last(row) : rowMap.first(row);
+            return absolute ? base : base + offset;
+        }
+        public override Boolean expandsToRange(Integer row) {
+            return row != cellDeclared && rowMap.first(row) != rowMap.last(row);
+        }
+    }
+
+    private class ExcelRefShifter extends ExcelRefRewriter {
+        Integer rowShift;
+        Integer colShift;
+        ExcelRefShifter(Integer rowShift, Integer colShift) {
+            this.rowShift = rowShift;
+            this.colShift = colShift;
+        }
+        public override Integer mapRow(Integer row, Boolean absolute, String role) {
+            return absolute ? row : row + rowShift;
+        }
+        public override Integer mapCol(Integer col, Boolean absolute) {
+            return absolute ? col : col + colShift;
+        }
+    }
+
+    /**
+     * Applies a reference rewriter to the unquoted parts of a formula. Text in
+     * "string literals" and 'quoted sheet names' is copied verbatim. The
+     * formula is stored XML-escaped, so it's unescaped first and re-escaped after.
+     */
+    private static String rewriteExcelFormulaRefs(String formula, ExcelRefRewriter rewriter) {
+        if (String.isBlank(formula)) {
+            return formula;
+        }
+        String plain = formula.unescapeXml();
+        List<String> out = new List<String>();
+        Integer i = 0;
+        Integer segStart = 0;
+        Integer n = plain.length();
+        while (i < n) {
+            String ch = plain.substring(i, i + 1);
+            if (ch == '"' || ch == '\'') {
+                out.add(rewriteExcelRefSegment(plain.substring(segStart, i), rewriter));
+                Integer j = i + 1;
+                while (j < n) {
+                    if (plain.substring(j, j + 1) == ch) {
+                        // A doubled quote is an escaped quote inside the literal.
+                        if (j + 1 < n && plain.substring(j + 1, j + 2) == ch) {
+                            j += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    j++;
+                }
+                Integer quotedEnd = Math.min(j + 1, n);
+                out.add(plain.substring(i, quotedEnd));
+                i = quotedEnd;
+                segStart = i;
+                continue;
+            }
+            i++;
+        }
+        out.add(rewriteExcelRefSegment(plain.substring(segStart), rewriter));
+        return String.join(out, '').replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;');
+    }
+
+    // Whole-row range (8:8, $1:$7) — digits on both sides of the colon, so it can't
+    // overlap an A1 reference, and not part of a number, name or sheet-qualified ref.
+    private static final Pattern XL_FORMULA_ROW_RANGE = Pattern.compile(
+        '(?<![A-Za-z0-9_.!$\\\\:])(\\$?)([0-9]{1,7}):(\\$?)([0-9]{1,7})(?![A-Za-z0-9_(!\\[:.])'
+    );
+
+    private static String rewriteExcelRefSegment(String segment, ExcelRefRewriter rewriter) {
+        if (String.isEmpty(segment)) {
+            return segment;
+        }
+        if (segment.contains(':')) {
+            Matcher rows = XL_FORMULA_ROW_RANGE.matcher(segment);
+            List<String> rowParts = new List<String>();
+            Integer rowCursor = 0;
+            while (rows.find()) {
+                Integer fromRow = Integer.valueOf(rows.group(2));
+                Integer toRow = Integer.valueOf(rows.group(4));
+                if (fromRow < 1 || toRow < 1 || fromRow > 1048576 || toRow > 1048576) {
+                    continue;
+                }
+                rowParts.add(segment.substring(rowCursor, rows.start()));
+                rowParts.add(
+                    rows.group(1) +
+                        rewriter.mapRow(fromRow, rows.group(1) == '$', 'start') +
+                        ':' +
+                        rows.group(3) +
+                        rewriter.mapRow(toRow, rows.group(3) == '$', 'end')
+                );
+                rowCursor = rows.end();
+            }
+            rowParts.add(segment.substring(rowCursor));
+            segment = String.join(rowParts, '');
+        }
+        Matcher m = XL_FORMULA_REF.matcher(segment);
+        List<String> out = new List<String>();
+        Integer cursor = 0;
+        while (m.find()) {
+            Integer startRow = Integer.valueOf(m.group(4));
+            if (startRow < 1 || startRow > 1048576) {
+                continue;
+            }
+            out.add(segment.substring(cursor, m.start()));
+            Boolean isRange = m.group(6) != null;
+            // =SUM(E18) under a loop on row 18 means "the whole column of lines", the
+            // way templates migrated from other generators are written. Only a lone
+            // cell that is a whole argument of an aggregate grows; =E18 or
+            // ROUND(E18,2) keep pointing at one cell.
+            Boolean grow =
+                !isRange &&
+                rewriter.expandsToRange(startRow) &&
+                isExcelAggregateArgument(segment, m.start(), m.end());
+            String ref = rewriteExcelRefPart(
+                m.group(1),
+                m.group(2),
+                m.group(3),
+                startRow,
+                isRange || grow ? 'start' : 'single',
+                rewriter
+            );
+            if (grow) {
+                ref += ':' + rewriteExcelRefPart(m.group(1), m.group(2), m.group(3), startRow, 'end', rewriter);
+            }
+            if (isRange) {
+                ref +=
+                    ':' +
+                    rewriteExcelRefPart(
+                        m.group(5),
+                        m.group(6),
+                        m.group(7),
+                        Integer.valueOf(m.group(8)),
+                        'end',
+                        rewriter
+                    );
+            }
+            out.add(ref);
+            cursor = m.end();
+        }
+        out.add(segment.substring(cursor));
+        return String.join(out, '');
+    }
+
+    private static final Set<String> XL_AGGREGATE_FUNCTIONS = new Set<String>{
+        'SUM',
+        'SUMSQ',
+        'PRODUCT',
+        'AVERAGE',
+        'AVERAGEA',
+        'MIN',
+        'MINA',
+        'MAX',
+        'MAXA',
+        'COUNT',
+        'COUNTA',
+        'COUNTBLANK',
+        'MEDIAN',
+        'STDEV',
+        'STDEVA',
+        'STDEVP',
+        'STDEV.S',
+        'STDEV.P',
+        'VAR',
+        'VARA',
+        'VARP',
+        'VAR.S',
+        'VAR.P',
+        'SUBTOTAL',
+        'AGGREGATE'
+    };
+
+    /**
+     * True when text[start, end) is a complete argument of an aggregate function:
+     * preceded by '(' or ',' and followed by ')' or ',', with the innermost
+     * enclosing call being SUM/AVERAGE/MIN/MAX/COUNT/… .
+     */
+    private static Boolean isExcelAggregateArgument(String text, Integer start, Integer endExclusive) {
+        Integer after = endExclusive;
+        while (after < text.length() && text.substring(after, after + 1) == ' ') {
+            after++;
+        }
+        if (
+            after >= text.length() ||
+            (text.substring(after, after + 1) != ')' &&
+            text.substring(after, after + 1) != ',')
+        ) {
+            return false;
+        }
+        Integer before = start - 1;
+        while (before >= 0 && text.substring(before, before + 1) == ' ') {
+            before--;
+        }
+        if (before < 0 || (text.substring(before, before + 1) != '(' && text.substring(before, before + 1) != ',')) {
+            return false;
+        }
+        // Walk back to the '(' that opens the innermost enclosing call.
+        Integer depth = 0;
+        Integer i = before;
+        while (i >= 0) {
+            String ch = text.substring(i, i + 1);
+            if (ch == ')') {
+                depth++;
+            } else if (ch == '(') {
+                if (depth == 0) {
+                    break;
+                }
+                depth--;
+            }
+            i--;
+        }
+        if (i < 0) {
+            return false;
+        }
+        Integer nameEnd = i;
+        Integer nameStart = nameEnd;
+        while (nameStart > 0 && Pattern.matches('[A-Za-z0-9_.]', text.substring(nameStart - 1, nameStart))) {
+            nameStart--;
+        }
+        String name = text.substring(nameStart, nameEnd).toUpperCase().removeStart('_XLFN.');
+        return XL_AGGREGATE_FUNCTIONS.contains(name);
+    }
+
+    private static String rewriteExcelRefPart(
+        String colAbs,
+        String col,
+        String rowAbs,
+        Integer row,
+        String role,
+        ExcelRefRewriter rewriter
+    ) {
+        Integer newCol = rewriter.mapCol(excelColumnNumber(col), colAbs == '$');
+        Integer newRow = rewriter.mapRow(row, rowAbs == '$', role);
+        if (newCol < 1 || newRow < 1) {
+            // Shifted off the sheet — Excel writes #REF! for the same copy.
+            return '#REF!';
+        }
+        return colAbs + excelColumnLetters(newCol) + rowAbs + newRow;
+    }
+
+    private static Integer excelColumnNumber(String letters) {
+        Integer n = 0;
+        for (Integer i = 0; i < letters.length(); i++) {
+            n = n * 26 + (letters.charAt(i) - 64);
+        }
+        return n;
+    }
+
+    private static String excelColumnLetters(Integer col) {
+        String letters = '';
+        while (col > 0) {
+            Integer rem = Math.mod(col - 1, 26);
+            letters = String.fromCharArray(new List<Integer>{ 65 + rem }) + letters;
+            col = (col - 1) / 26;
+        }
+        return letters;
+    }
+
+    private static String excelAttr(String tagText, String name) {
+        Matcher m = Pattern.compile('(?:^|\\s)' + name + '="([^"]*)"').matcher(tagText);
+        return m.find() ? m.group(1) : null;
+    }
+
+    /**
+     * Workbook-level companion to the per-sheet formula remap. Cached formula
+     * results were computed for the template, so Excel is told to recalculate on
+     * open, and calcChain.xml (an optional cache of formula cell positions that
+     * Excel rejects as corrupt once cells move) is removed with its references.
+     */
+    @TestVisible
+    private static String ensureExcelFullCalcOnLoad(String workbookXml) {
+        if (String.isBlank(workbookXml)) {
+            return workbookXml;
+        }
+        Matcher calc = Pattern.compile('<calcPr\\b[^>]*?(/?)>').matcher(workbookXml);
+        if (calc.find()) {
+            String tag = calc.group(0);
+            String updated = tag.contains('fullCalcOnLoad=')
+                ? tag.replaceAll('fullCalcOnLoad="[^"]*"', 'fullCalcOnLoad="1"')
+                : tag.replaceFirst('<calcPr', '<calcPr fullCalcOnLoad="1"');
+            return workbookXml.substring(0, calc.start()) + updated + workbookXml.substring(calc.end());
+        }
+        // CT_Workbook order: calcPr follows definedNames and precedes these.
+        for (
+            String successor : new List<String>{
+                '<oleSize',
+                '<customWorkbookViews',
+                '<pivotCaches',
+                '<smartTagPr',
+                '<smartTagTypes',
+                '<webPublishing',
+                '<fileRecoveryPr',
+                '<webPublishObjects',
+                '<extLst',
+                '</workbook>'
+            }
+        ) {
+            Integer at = workbookXml.indexOf(successor);
+            if (at != -1) {
+                return workbookXml.substring(0, at) + '<calcPr fullCalcOnLoad="1"/>' + workbookXml.substring(at);
+            }
+        }
+        return workbookXml;
+    }
+
+    private static void dropExcelCalcChain(MergeResult mr) {
+        mr.passthroughEntries.remove('xl/calcChain.xml');
+        if (mr.relsXml != null) {
+            mr.relsXml = mr.relsXml.replaceAll('<Relationship\\b[^>]*Target="[^"]*calcChain\\.xml"[^>]*/>', '');
+        }
+        if (mr.contentTypesXml != null) {
+            mr.contentTypesXml = mr.contentTypesXml.replaceAll(
+                '<Override\\b[^>]*PartName="/xl/calcChain\\.xml"[^>]*/>',
+                ''
+            );
+        }
     }
 
     // ---------------------------------------------------------------------------
