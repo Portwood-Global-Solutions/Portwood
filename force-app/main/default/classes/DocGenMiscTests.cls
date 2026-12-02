@@ -11219,6 +11219,228 @@ private class DocGenMiscTests {
         System.assert(sheet.contains('<c r="B3"><f>SUM(B1:B2)</f></c>'), 'Total covers both lines: ' + sheet);
     }
 
+    @IsTest
+    static void testExcelSheetRangesFollowLoopRows() {
+        // A loop on row 2 renders three lines. Everything after </sheetData> that
+        // addresses rows must follow, or a merge lands on unrelated rows and hides them.
+        String xml =
+            '<worksheet><sheetData>' +
+            '<row r="1"><c r="A1"><v>5</v></c></row>' +
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>{#Items}{Qty}</t></is></c>' +
+            '<c r="B2" t="inlineStr"><is><t>{Product}{/Items}</t></is></c></row>' +
+            '<row r="4"><c r="A4" t="inlineStr"><is><t>Notes</t></is></c></row>' +
+            '<row r="5"><c r="A5"><v>1</v></c></row>' +
+            '</sheetData>' +
+            '<autoFilter ref="A1:D2"/>' +
+            '<mergeCells count="2"><mergeCell ref="B2:C2"/><mergeCell ref="A4:C5"/></mergeCells>' +
+            '<conditionalFormatting sqref="D2"><cfRule type="expression" priority="1"><formula>D2&gt;10</formula></cfRule></conditionalFormatting>' +
+            '<conditionalFormatting sqref="A5"><cfRule type="expression" priority="2"><formula>A5&gt;$A$1</formula></cfRule></conditionalFormatting>' +
+            '<dataValidations count="1"><dataValidation type="whole" sqref="A2"><formula1>$A$1</formula1></dataValidation></dataValidations>' +
+            '<hyperlinks><hyperlink ref="B4" location="A1"/></hyperlinks>' +
+            '<rowBreaks count="1" manualBreakCount="1"><brk id="3" max="16383" man="1"/></rowBreaks>' +
+            '</worksheet>';
+
+        String result = DocGenService.renumberExcelRows(
+            DocGenService.processXmlForTest(xml, excelItemsData(), 'Excel')
+        );
+
+        System.assertEquals(null, parseXmlError(result), 'Well-formed: ' + result);
+        System.assert(
+            result.contains(
+                '<mergeCells count="4"><mergeCell ref="B2:C2"/><mergeCell ref="B3:C3"/>' +
+                '<mergeCell ref="B4:C4"/><mergeCell ref="A6:C7"/></mergeCells>'
+            ),
+            'Row-local merge repeats per line; the notes merge moves down: ' + result
+        );
+        System.assert(result.contains('<autoFilter ref="A1:D4"/>'), 'Autofilter covers every line: ' + result);
+        System.assert(
+            result.contains(
+                '<conditionalFormatting sqref="D2:D4"><cfRule type="expression" priority="1"><formula>D2&gt;10</formula>'
+            ),
+            'Rule on the loop row applies to every line, anchored on the first: ' + result
+        );
+        System.assert(
+            result.contains(
+                '<conditionalFormatting sqref="A7"><cfRule type="expression" priority="2"><formula>A7&gt;$A$1</formula>'
+            ),
+            'Rule below the loop moves with its row and its formula: ' + result
+        );
+        System.assert(
+            result.contains('sqref="A2:A4"><formula1>$A$1</formula1>'),
+            'Validation covers every line: ' + result
+        );
+        System.assert(result.contains('<hyperlink ref="B6" location="A1"/>'), 'Hyperlink moves: ' + result);
+        System.assert(result.contains('<brk id="5" max="16383" man="1"/>'), 'Page break follows its row: ' + result);
+    }
+
+    @IsTest
+    static void testExcelSheetViewsFollowLoopRows() {
+        // Rows 1-3 are frozen and the loop on row 2 renders three lines: the frozen
+        // area grows with the inserted rows and the saved selection follows its cell.
+        String xml =
+            '<worksheet><sheetViews><sheetView workbookViewId="0">' +
+            '<pane ySplit="3" topLeftCell="A4" activePane="bottomLeft" state="frozen"/>' +
+            '<selection pane="bottomLeft" activeCell="A5" sqref="A5"/></sheetView></sheetViews>' +
+            '<sheetData>' +
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>{#Items}{Qty}</t></is></c>' +
+            '<c r="B2" t="inlineStr"><is><t>{Price}{/Items}</t></is></c></row>' +
+            '<row r="5"><c r="A5" t="inlineStr"><is><t>End</t></is></c></row>' +
+            '</sheetData></worksheet>';
+
+        String result = DocGenService.renumberExcelRows(
+            DocGenService.processXmlForTest(xml, excelItemsData(), 'Excel')
+        );
+
+        System.assert(
+            result.contains('<pane ySplit="5" topLeftCell="A6" activePane="bottomLeft" state="frozen"/>'),
+            'Frozen rows grow with the inserted lines: ' + result
+        );
+        System.assert(result.contains('activeCell="A7" sqref="A7"'), 'Selection follows its cell: ' + result);
+    }
+
+    @IsTest
+    static void testExcelGenerationMovesPrintAreaAndTables() {
+        // The print area (a defined name in workbook.xml) and a table part must
+        // follow a loop-expanded sheet, or rows below the loop stop printing and
+        // the table excludes the generated lines.
+        DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+        tpl.Type__c = 'Excel';
+        tpl.Query_Config__c = 'Name, (SELECT Name, Amount FROM Opportunities)';
+        Database.update(tpl, AccessLevel.SYSTEM_MODE);
+        Account acc = TestDataFactory.getTestAccount();
+        delete [SELECT Id FROM Opportunity WHERE AccountId = :acc.Id];
+        insert new List<Opportunity>{
+            new Opportunity(
+                Name = 'T1',
+                AccountId = acc.Id,
+                Amount = 1,
+                StageName = 'Prospecting',
+                CloseDate = Date.today()
+            ),
+            new Opportunity(
+                Name = 'T2',
+                AccountId = acc.Id,
+                Amount = 2,
+                StageName = 'Prospecting',
+                CloseDate = Date.today()
+            )
+        };
+        String ns = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
+        Compression.ZipWriter zw = new Compression.ZipWriter();
+        zw.addEntry(
+            '[Content_Types].xml',
+            Blob.valueOf('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+        );
+        zw.addEntry(
+            'xl/_rels/workbook.xml.rels',
+            Blob.valueOf(
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+                    '<Relationship Id="rId1" Type="' +
+                    ns +
+                    'worksheet" Target="worksheets/sheet1.xml"/></Relationships>'
+            )
+        );
+        zw.addEntry(
+            'xl/workbook.xml',
+            Blob.valueOf(
+                '<workbook xmlns:r="' +
+                    ns.removeEnd('/') +
+                    '">' +
+                    '<sheets><sheet name="Bob&apos;s Sheet" sheetId="1" r:id="rId1"/></sheets>' +
+                    '<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">\'Bob\'\'s Sheet\'!$A$1:$B$3</definedName>' +
+                    '<definedName name="_xlnm.Print_Titles" localSheetId="0">\'Bob\'\'s Sheet\'!$1:$1</definedName>' +
+                    '<definedName name="LineRows">\'Bob\'\'s Sheet\'!$2:$2</definedName></definedNames>' +
+                    '<calcPr calcId="191029"/></workbook>'
+            )
+        );
+        zw.addEntry(
+            'xl/worksheets/sheet1.xml',
+            Blob.valueOf(
+                '<worksheet><sheetData>' +
+                    '<row r="1"><c r="A1" t="inlineStr"><is><t>Name</t></is></c><c r="B1" t="inlineStr"><is><t>Amount</t></is></c></row>' +
+                    '<row r="2"><c r="A2" t="inlineStr"><is><t>{#Opportunities}{Name}</t></is></c>' +
+                    '<c r="B2" t="inlineStr"><is><t>{Amount}{/Opportunities}</t></is></c></row>' +
+                    '<row r="3"><c r="B3"><f>SUM(B2)</f></c></row>' +
+                    '</sheetData><tableParts count="1"><tablePart r:id="rId1"/></tableParts></worksheet>'
+            )
+        );
+        zw.addEntry(
+            'xl/worksheets/_rels/sheet1.xml.rels',
+            Blob.valueOf(
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+                    '<Relationship Id="rId1" Type="' +
+                    ns +
+                    'table" Target="../tables/table1.xml"/>' +
+                    '<Relationship Id="rId2" Type="' +
+                    ns +
+                    'drawing" Target="../drawings/drawing1.xml"/></Relationships>'
+            )
+        );
+        zw.addEntry(
+            'xl/tables/table1.xml',
+            Blob.valueOf('<table id="1" name="Lines" ref="A1:B2"><autoFilter ref="A1:B2"/></table>')
+        );
+        // Zero-based anchor rows: a chart from the total row (row 3) to row 5, and a
+        // one-cell image at row 4.
+        zw.addEntry(
+            'xl/drawings/drawing1.xml',
+            Blob.valueOf(
+                '<xdr:wsDr xmlns:xdr="x"><xdr:twoCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:row>2</xdr:row></xdr:from>' +
+                    '<xdr:to><xdr:col>3</xdr:col><xdr:row>4</xdr:row></xdr:to></xdr:twoCellAnchor>' +
+                    '<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:row>3</xdr:row></xdr:from></xdr:oneCellAnchor></xdr:wsDr>'
+            )
+        );
+        zw.addEntry(
+            'xl/charts/chart1.xml',
+            Blob.valueOf(
+                '<c:chartSpace xmlns:c="c"><c:val><c:numRef><c:f>\'Bob\'\'s Sheet\'!$B$2</c:f>' +
+                '<c:numCache><c:ptCount val="1"/></c:numCache></c:numRef></c:val></c:chartSpace>'
+            )
+        );
+        ContentVersion cv = new ContentVersion(
+            Title = 'ExcelRanges',
+            PathOnClient = 'ExcelRanges.xlsx',
+            VersionData = zw.getArchive()
+        );
+        insert cv;
+        Id conDocId = [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :cv.Id].ContentDocumentId;
+        insert new ContentDocumentLink(LinkedEntityId = tpl.Id, ContentDocumentId = conDocId, ShareType = 'V');
+
+        Test.startTest();
+        Map<String, Object> result = DocGenService.processDocument(tpl.Id, acc.Id);
+        Test.stopTest();
+
+        Compression.ZipReader out = new Compression.ZipReader((Blob) result.get('blob'));
+        String workbook = out.extract('xl/workbook.xml').toString();
+        System.assert(
+            workbook.contains('>\'Bob\'\'s Sheet\'!$A$1:$B$4</definedName>'),
+            'Print area grows: ' + workbook
+        );
+        System.assert(workbook.contains('>\'Bob\'\'s Sheet\'!$1:$1</definedName>'), 'Print titles stay: ' + workbook);
+        System.assert(
+            workbook.contains('>\'Bob\'\'s Sheet\'!$2:$3</definedName>'),
+            'Row-range name grows: ' + workbook
+        );
+        String drawing = out.extract('xl/drawings/drawing1.xml').toString();
+        System.assert(
+            drawing.contains('<xdr:row>3</xdr:row></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:row>5</xdr:row>'),
+            'Chart anchored below the loop moves down a row: ' + drawing
+        );
+        System.assert(
+            drawing.contains('<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:row>4</xdr:row>'),
+            'One-cell image moves down a row: ' + drawing
+        );
+        String chart = out.extract('xl/charts/chart1.xml').toString();
+        System.assert(
+            chart.contains('<c:f>\'Bob\'\'s Sheet\'!$B$2:$B$3</c:f></c:numRef>'),
+            'Series covers both lines and the stale cache is dropped: ' + chart
+        );
+        String table = out.extract('xl/tables/table1.xml').toString();
+        System.assert(table.contains('ref="A1:B3"><autoFilter ref="A1:B3"/>'), 'Table covers both lines: ' + table);
+        String sheet = out.extract('xl/worksheets/sheet1.xml').toString();
+        System.assert(sheet.contains('<c r="B4"><f>SUM(B2:B3)</f></c>'), 'Total covers both lines: ' + sheet);
+    }
+
     /**
      * Builds a DrawingML slide table with a header row and one loop row whose
      * {#Lines}…{/Lines} span crosses cell boundaries — the shape Portwood's

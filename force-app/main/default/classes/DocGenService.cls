@@ -931,6 +931,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 mr.compactedExcelSheets = new Map<String, Blob>();
             }
             List<String> sharedStrings = parseSharedStrings(excelSharedStringsXml);
+            Map<String, ExcelRowMap> movedSheets = new Map<String, ExcelRowMap>();
             for (String sheetName : pendingExcelSheets.keySet()) {
                 String xml = pendingExcelSheets.get(sheetName);
                 xml = inlineSharedStrings(xml, sharedStrings);
@@ -944,7 +945,11 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 }
                 // Loop expansion clones <row> elements with duplicate indices/refs;
                 // reassign them so Excel doesn't flag the sheet as corrupt.
-                xml = renumberExcelRows(xml);
+                List<ExcelRowMap> sheetRowMap = new List<ExcelRowMap>();
+                xml = renumberExcelRows(xml, sheetRowMap);
+                if (!sheetRowMap.isEmpty()) {
+                    movedSheets.put(sheetName, sheetRowMap[0]);
+                }
                 if (compactAsyncExcel) {
                     checkAsyncExcelMemory();
                     // Keep only the compressed worksheet between merge passes. The
@@ -957,6 +962,10 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 } else {
                     mr.processedXmlEntries.put(sheetName, xml);
                 }
+            }
+            // Defined names (print area) and tables follow loop-expanded sheets.
+            if (!movedSheets.isEmpty()) {
+                remapExcelWorkbookRanges(mr, movedSheets);
             }
             // #623: merged values and moved rows invalidate every cached formula
             // result, so Excel recalculates on open and the stale calc chain goes.
@@ -6056,6 +6065,14 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
      */
     @TestVisible
     private static String renumberExcelRows(String xml) {
+        return renumberExcelRows(xml, null);
+    }
+
+    /**
+     * As renumberExcelRows(xml), also handing back the sheet's row map in
+     * rowMapOut when rows moved, so workbook-level ranges can follow them.
+     */
+    private static String renumberExcelRows(String xml, List<ExcelRowMap> rowMapOut) {
         Integer sheetDataStart = xml.indexOf('<sheetData');
         if (sheetDataStart == -1) {
             return xml;
@@ -6157,6 +6174,21 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             }
         }
         String result = String.join(pieces, '');
+
+        // Ranges after </sheetData> (merges, conditional formatting, data
+        // validation, autofilter, hyperlinks, row breaks) and the sheet views
+        // before it (frozen panes, selection) follow the moved rows.
+        if (rowMap.moved) {
+            Integer tailStart = result.indexOf('</sheetData>');
+            if (tailStart != -1) {
+                result = result.substring(0, tailStart) + remapExcelSheetRanges(result.substring(tailStart), rowMap);
+            }
+            Integer headEnd = result.indexOf('<sheetData');
+            result = remapExcelSheetViews(result.substring(0, headEnd), rowMap) + result.substring(headEnd);
+            if (rowMapOut != null) {
+                rowMapOut.add(rowMap);
+            }
+        }
 
         // Extend the <dimension> end row to the last assigned row so readers
         // that trust the hint see the expanded extent.
@@ -6767,6 +6799,497 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 ''
             );
         }
+    }
+
+    // ---------------------------------------------------------------------------
+    // Sheet- and workbook-level ranges for loop-expanded worksheets
+    // ---------------------------------------------------------------------------
+
+    private static final Pattern XL_RANGE = Pattern.compile(
+        '(\\$?)([A-Z]{1,3})(\\$?)([0-9]{1,7})(?::(\\$?)([A-Z]{1,3})(\\$?)([0-9]{1,7}))?'
+    );
+
+    /**
+     * Remaps one A1 range written outside a formula (a merge, an sqref entry, an
+     * autofilter or table ref) with "insert rows" semantics: the start follows the
+     * first copy of its row and the end the last copy. With grow, a single cell on
+     * a cloned row widens to cover every copy, so a rule on the loop row applies to
+     * every generated line.
+     */
+    private static String remapExcelRange(String range, ExcelRowMap rowMap, Boolean grow) {
+        Matcher m = XL_RANGE.matcher(range.trim());
+        if (!m.matches()) {
+            return range;
+        }
+        ExcelRefRemapper sheetLevel = new ExcelRefRemapper(rowMap, -1, -1, 0);
+        Integer startRow = Integer.valueOf(m.group(4));
+        if (m.group(6) == null) {
+            if (!grow || rowMap.first(startRow) == rowMap.last(startRow)) {
+                return rewriteExcelRefPart(m.group(1), m.group(2), m.group(3), startRow, 'single', sheetLevel);
+            }
+            return rewriteExcelRefPart(m.group(1), m.group(2), m.group(3), startRow, 'start', sheetLevel) +
+                ':' +
+                rewriteExcelRefPart(m.group(1), m.group(2), m.group(3), startRow, 'end', sheetLevel);
+        }
+        return rewriteExcelRefPart(m.group(1), m.group(2), m.group(3), startRow, 'start', sheetLevel) +
+            ':' +
+            rewriteExcelRefPart(m.group(5), m.group(6), m.group(7), Integer.valueOf(m.group(8)), 'end', sheetLevel);
+    }
+
+    /** Remaps a space-separated sqref list ("A2 C4:D6"). */
+    private static String remapExcelSqref(String sqref, ExcelRowMap rowMap) {
+        List<String> out = new List<String>();
+        for (String part : sqref.trim().split('\\s+')) {
+            out.add(remapExcelRange(part, rowMap, true));
+        }
+        return String.join(out, ' ');
+    }
+
+    /** Row of the first cell in an sqref list — the anchor its rule formulas are relative to. */
+    private static Integer excelSqrefAnchorRow(String sqref) {
+        Matcher m = XL_RANGE.matcher(sqref.trim().split('\\s+')[0]);
+        return m.matches() ? Integer.valueOf(m.group(4)) : null;
+    }
+
+    private static final Pattern XL_MERGE_CELL = Pattern.compile('<mergeCell\\s+ref="([^"]+)"\\s*/>');
+    private static final Pattern XL_RULE_BLOCK = Pattern.compile(
+        '(?s)<((?:x14:)?(?:conditionalFormatting|dataValidation))\\b[^>]*?(?:/>|>.*?</\\1>)'
+    );
+    private static final Pattern XL_SQREF = Pattern.compile('(\\bsqref=")([^"]*)(")|(<xm:sqref>)([^<]*)(</xm:sqref>)');
+    private static final Pattern XL_RULE_FORMULA = Pattern.compile(
+        '(<(formula|formula1|formula2|xm:f)>)([^<]*)(</\\2>)'
+    );
+    private static final Pattern XL_REF_ATTR = Pattern.compile(
+        '(<(?:autoFilter|hyperlink)\\b[^>]*?\\bref=")([^"]+)(")'
+    );
+    private static final Pattern XL_ROW_BREAK = Pattern.compile('(<brk\\b[^>]*?\\bid=")(\\d+)(")');
+
+    /**
+     * The worksheet elements after </sheetData> that address rows: merged cells,
+     * conditional formatting and data validation (ranges and rule formulas),
+     * autofilter, hyperlinks and manual row breaks. Without this every one of
+     * them stays on the template rows when a loop pushes content down, and a
+     * merge can land on top of unrelated cells and hide them.
+     */
+    private static String remapExcelSheetRanges(String tail, ExcelRowMap rowMap) {
+        // Merges: a merge inside one cloned row is repeated on every copy; any other
+        // merge moves (and grows) with its rows.
+        if (tail.contains('<mergeCell ')) {
+            Matcher mm = XL_MERGE_CELL.matcher(tail);
+            List<String> out = new List<String>();
+            Integer cursor = 0;
+            Integer count = 0;
+            while (mm.find()) {
+                out.add(tail.substring(cursor, mm.start()));
+                Matcher r = XL_RANGE.matcher(mm.group(1));
+                List<Integer> copies = r.matches() &&
+                    r.group(6) != null &&
+                    r.group(4) == r.group(8)
+                    ? rowMap.placed.get(Integer.valueOf(r.group(4)))
+                    : null;
+                if (copies != null && copies.size() > 1) {
+                    for (Integer copyRow : copies) {
+                        out.add('<mergeCell ref="' + r.group(2) + copyRow + ':' + r.group(6) + copyRow + '"/>');
+                        count++;
+                    }
+                } else {
+                    out.add('<mergeCell ref="' + remapExcelRange(mm.group(1), rowMap, false) + '"/>');
+                    count++;
+                }
+                cursor = mm.end();
+            }
+            out.add(tail.substring(cursor));
+            tail = String.join(out, '').replaceFirst('<mergeCells count="\\d+"', '<mergeCells count="' + count + '"');
+        }
+
+        // Conditional formatting / data validation: rule formulas are relative to
+        // the first cell of the sqref, so they move with that anchor.
+        if (tail.contains('sqref')) {
+            Matcher block = XL_RULE_BLOCK.matcher(tail);
+            List<String> out = new List<String>();
+            Integer cursor = 0;
+            while (block.find()) {
+                out.add(tail.substring(cursor, block.start()));
+                String text = block.group(0);
+                Matcher sq = XL_SQREF.matcher(text);
+                Integer anchor = null;
+                if (sq.find()) {
+                    anchor = excelSqrefAnchorRow(sq.group(2) != null ? sq.group(2) : sq.group(5));
+                }
+                List<String> parts = new List<String>();
+                Integer c = 0;
+                sq.reset();
+                while (sq.find()) {
+                    parts.add(text.substring(c, sq.start()));
+                    parts.add(
+                        sq.group(2) != null
+                            ? sq.group(1) + remapExcelSqref(sq.group(2), rowMap) + sq.group(3)
+                            : sq.group(4) + remapExcelSqref(sq.group(5), rowMap) + sq.group(6)
+                    );
+                    c = sq.end();
+                }
+                parts.add(text.substring(c));
+                text = String.join(parts, '');
+                if (anchor != null) {
+                    Matcher f = XL_RULE_FORMULA.matcher(text);
+                    parts = new List<String>();
+                    c = 0;
+                    while (f.find()) {
+                        parts.add(text.substring(c, f.start()));
+                        parts.add(
+                            f.group(1) +
+                                remapExcelFormula(f.group(3), anchor, rowMap.first(anchor), rowMap) +
+                                f.group(4)
+                        );
+                        c = f.end();
+                    }
+                    parts.add(text.substring(c));
+                    text = String.join(parts, '');
+                }
+                out.add(text);
+                cursor = block.end();
+            }
+            out.add(tail.substring(cursor));
+            tail = String.join(out, '');
+        }
+
+        // Autofilter and hyperlink ranges grow with the rows they cover.
+        Matcher refAttr = XL_REF_ATTR.matcher(tail);
+        List<String> out = new List<String>();
+        Integer cursor = 0;
+        while (refAttr.find()) {
+            out.add(tail.substring(cursor, refAttr.start()));
+            out.add(refAttr.group(1) + remapExcelSqref(refAttr.group(2), rowMap) + refAttr.group(3));
+            cursor = refAttr.end();
+        }
+        out.add(tail.substring(cursor));
+        tail = String.join(out, '');
+
+        // A manual page break after a row follows that row's last copy.
+        Integer rowBreaksStart = tail.indexOf('<rowBreaks');
+        if (rowBreaksStart != -1) {
+            Integer rowBreaksEnd = tail.indexOf('</rowBreaks>', rowBreaksStart);
+            if (rowBreaksEnd != -1) {
+                String breaks = tail.substring(rowBreaksStart, rowBreaksEnd);
+                Matcher brk = XL_ROW_BREAK.matcher(breaks);
+                List<String> parts = new List<String>();
+                Integer c = 0;
+                while (brk.find()) {
+                    parts.add(breaks.substring(c, brk.start()));
+                    parts.add(brk.group(1) + rowMap.last(Integer.valueOf(brk.group(2))) + brk.group(3));
+                    c = brk.end();
+                }
+                parts.add(breaks.substring(c));
+                tail = tail.substring(0, rowBreaksStart) + String.join(parts, '') + tail.substring(rowBreaksEnd);
+            }
+        }
+        return tail;
+    }
+
+    private static final Pattern XL_SHEET_QUALIFIED_RANGE = Pattern.compile(
+        '((?:\'(?:[^\']|\'\')+\')|[^\\s!,()=\'"+*/&<>:-]+)!' +
+            '(\\$?[A-Z]{1,3}\\$?[0-9]{1,7}(?::\\$?[A-Z]{1,3}\\$?[0-9]{1,7})?|\\$?[0-9]{1,7}:\\$?[0-9]{1,7})' +
+            '(?![0-9A-Za-z_(])'
+    );
+    private static final Pattern XL_ROW_ONLY_RANGE = Pattern.compile('(\\$?)([0-9]{1,7}):(\\$?)([0-9]{1,7})');
+
+    /**
+     * Remaps every sheet-qualified range ('My Sheet'!$A$1:$B$4, Sheet1!$1:$7) in a
+     * workbook-level formula whose sheet was loop-expanded. Used for defined names
+     * (print area, print titles) and chart series.
+     */
+    private static String remapExcelQualifiedRefs(String text, Map<String, ExcelRowMap> bySheetName, Boolean grow) {
+        Matcher q = XL_SHEET_QUALIFIED_RANGE.matcher(text);
+        List<String> parts = new List<String>();
+        Integer c = 0;
+        while (q.find()) {
+            String sheetName = q.group(1);
+            if (sheetName.startsWith('\'')) {
+                sheetName = sheetName.substring(1, sheetName.length() - 1).replace('\'\'', '\'');
+            }
+            ExcelRowMap rowMap = bySheetName.get(sheetName);
+            if (rowMap == null) {
+                continue;
+            }
+            parts.add(text.substring(c, q.start()));
+            Matcher rows = XL_ROW_ONLY_RANGE.matcher(q.group(2));
+            String range = rows.matches()
+                ? rows.group(1) +
+                  rowMap.first(Integer.valueOf(rows.group(2))) +
+                  ':' +
+                  rows.group(3) +
+                  rowMap.last(Integer.valueOf(rows.group(4)))
+                : remapExcelRange(q.group(2), rowMap, grow);
+            parts.add(q.group(1) + '!' + range);
+            c = q.end();
+        }
+        parts.add(text.substring(c));
+        return String.join(parts, '');
+    }
+
+    private static String escapeExcelText(String text) {
+        return text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;');
+    }
+
+    /** Resolves a relationship Target against the folder of the part that owns the .rels. */
+    private static String resolveExcelPartPath(String ownerPath, String target) {
+        if (target.startsWith('/')) {
+            return target.substring(1);
+        }
+        String folder = ownerPath.substringBeforeLast('/');
+        while (target.startsWith('../')) {
+            folder = folder.substringBeforeLast('/');
+            target = target.substring(3);
+        }
+        return folder + '/' + target;
+    }
+
+    /** Targets of a part's relationships whose Type ends with typeSuffix (e.g. '/table'). */
+    private static List<String> excelRelatedParts(MergeResult mr, String ownerPath, String typeSuffix) {
+        List<String> parts = new List<String>();
+        Blob rels = mr.passthroughEntries.get(
+            ownerPath.substringBeforeLast('/') + '/_rels/' + ownerPath.substringAfterLast('/') + '.rels'
+        );
+        if (rels == null) {
+            return parts;
+        }
+        Matcher rel = Pattern.compile('<Relationship\\b[^>]*>').matcher(rels.toString());
+        while (rel.find()) {
+            String type = excelAttr(rel.group(0), 'Type');
+            String target = excelAttr(rel.group(0), 'Target');
+            if (type != null && target != null && type.endsWith(typeSuffix)) {
+                parts.add(resolveExcelPartPath(ownerPath, target));
+            }
+        }
+        return parts;
+    }
+
+    /** Replaces each group(2) of `pattern` in text via remapExcelRange; groups 1 and 3 are kept. */
+    private static String remapExcelRangeAttrs(String text, Pattern pattern, ExcelRowMap rowMap, Boolean grow) {
+        Matcher m = pattern.matcher(text);
+        List<String> parts = new List<String>();
+        Integer c = 0;
+        while (m.find()) {
+            parts.add(text.substring(c, m.start()));
+            parts.add(m.group(1) + remapExcelRange(m.group(2), rowMap, grow) + m.group(3));
+            c = m.end();
+        }
+        parts.add(text.substring(c));
+        return String.join(parts, '');
+    }
+
+    private static final Pattern XL_TABLE_REF = Pattern.compile('(<(?:table|autoFilter)\\b[^>]*?\\bref=")([^"]+)(")');
+    private static final Pattern XL_ANCHOR = Pattern.compile(
+        '(?s)<xdr:(twoCellAnchor|oneCellAnchor)\\b([^>]*)>(.*?)</xdr:\\1>'
+    );
+    private static final Pattern XL_ANCHOR_ROW = Pattern.compile('(?s)(<xdr:(from|to)>.*?<xdr:row>)(\\d+)(</xdr:row>)');
+    private static final Pattern XL_CHART_REF = Pattern.compile(
+        '(?s)(<c:f>)([^<]*)(</c:f>)(\\s*<c:(?:num|str|multiLvlStr)Cache>.*?</c:(?:num|str|multiLvlStr)Cache>)?'
+    );
+
+    /**
+     * Workbook-level companion to remapExcelSheetRanges, for everything that
+     * addresses a loop-expanded sheet from outside its own XML: defined names
+     * (print area, print titles, user names), Excel tables, the position of
+     * images and charts drawn on the sheet, and chart series that read its cells.
+     */
+    private static void remapExcelWorkbookRanges(MergeResult mr, Map<String, ExcelRowMap> movedSheets) {
+        Blob workbookPart = mr.passthroughEntries.get('xl/workbook.xml');
+        if (workbookPart == null || mr.relsXml == null) {
+            return;
+        }
+        String workbookXml = workbookPart.toString();
+
+        // Sheet name -> worksheet part, through the workbook relationships.
+        Map<String, String> targetById = new Map<String, String>();
+        Matcher rel = Pattern.compile('<Relationship\\b[^>]*>').matcher(mr.relsXml);
+        while (rel.find()) {
+            String id = excelAttr(rel.group(0), 'Id');
+            String target = excelAttr(rel.group(0), 'Target');
+            if (id != null && target != null) {
+                targetById.put(id, resolveExcelPartPath('xl/workbook.xml', target));
+            }
+        }
+        Map<String, ExcelRowMap> mapBySheetName = new Map<String, ExcelRowMap>();
+        Matcher sheet = Pattern.compile('<sheet\\b[^>]*>').matcher(workbookXml);
+        while (sheet.find()) {
+            String name = excelAttr(sheet.group(0), 'name');
+            String path = targetById.get(excelAttr(sheet.group(0), 'r:id'));
+            if (name != null && path != null && movedSheets.containsKey(path)) {
+                mapBySheetName.put(name.unescapeXml(), movedSheets.get(path));
+            }
+        }
+
+        if (!mapBySheetName.isEmpty() && workbookXml.contains('<definedName')) {
+            Matcher dn = Pattern.compile('(<definedName\\b[^>]*>)([^<]*)(</definedName>)').matcher(workbookXml);
+            List<String> out = new List<String>();
+            Integer cursor = 0;
+            while (dn.find()) {
+                out.add(workbookXml.substring(cursor, dn.start()));
+                String remapped = remapExcelQualifiedRefs(dn.group(2).unescapeXml(), mapBySheetName, false);
+                out.add(dn.group(1) + escapeExcelText(remapped) + dn.group(3));
+                cursor = dn.end();
+            }
+            out.add(workbookXml.substring(cursor));
+            mr.passthroughEntries.put('xl/workbook.xml', Blob.valueOf(String.join(out, '')));
+        }
+
+        for (String sheetPath : movedSheets.keySet()) {
+            ExcelRowMap rowMap = movedSheets.get(sheetPath);
+            // Tables on the sheet: the table range and its autofilter.
+            for (String tablePath : excelRelatedParts(mr, sheetPath, '/table')) {
+                Blob tablePart = mr.passthroughEntries.get(tablePath);
+                if (tablePart != null) {
+                    mr.passthroughEntries.put(
+                        tablePath,
+                        Blob.valueOf(remapExcelRangeAttrs(tablePart.toString(), XL_TABLE_REF, rowMap, true))
+                    );
+                }
+            }
+            // Images and charts drawn on the sheet keep their place relative to the cells.
+            for (String drawingPath : excelRelatedParts(mr, sheetPath, '/drawing')) {
+                Blob drawingPart = mr.passthroughEntries.get(drawingPath);
+                if (drawingPart != null) {
+                    mr.passthroughEntries.put(
+                        drawingPath,
+                        Blob.valueOf(remapExcelDrawingAnchors(drawingPart.toString(), rowMap))
+                    );
+                }
+            }
+        }
+
+        // Chart series read cells by sheet-qualified range, from any sheet's drawing.
+        if (!mapBySheetName.isEmpty()) {
+            for (String path : new List<String>(mr.passthroughEntries.keySet())) {
+                if (!Pattern.matches('xl/charts/chart[^/]*\\.xml', path)) {
+                    continue;
+                }
+                String chartXml = mr.passthroughEntries.get(path).toString();
+                Matcher f = XL_CHART_REF.matcher(chartXml);
+                List<String> out = new List<String>();
+                Integer cursor = 0;
+                Boolean changed = false;
+                while (f.find()) {
+                    out.add(chartXml.substring(cursor, f.start()));
+                    String original = f.group(2).unescapeXml();
+                    String remapped = remapExcelQualifiedRefs(original, mapBySheetName, true);
+                    if (remapped == original) {
+                        out.add(f.group(0));
+                    } else {
+                        // The cached points describe the template rows; drop them so
+                        // the chart redraws from the remapped range on open.
+                        out.add(f.group(1) + escapeExcelText(remapped) + f.group(3));
+                        changed = true;
+                    }
+                    cursor = f.end();
+                }
+                out.add(chartXml.substring(cursor));
+                if (changed) {
+                    mr.passthroughEntries.put(path, Blob.valueOf(String.join(out, '')));
+                }
+            }
+        }
+    }
+
+    /**
+     * Moves drawing anchors (rows are zero-based) the way Excel does when rows are
+     * inserted: a two-cell anchor moves and stretches with its rows, a one-cell
+     * anchor (or editAs="oneCell") moves without resizing, editAs="absolute" stays.
+     */
+    private static String remapExcelDrawingAnchors(String drawingXml, ExcelRowMap rowMap) {
+        Matcher a = XL_ANCHOR.matcher(drawingXml);
+        List<String> out = new List<String>();
+        Integer cursor = 0;
+        while (a.find()) {
+            out.add(drawingXml.substring(cursor, a.start()));
+            String editAs = excelAttr(a.group(2), 'editAs');
+            String body = a.group(3);
+            if (editAs == 'absolute') {
+                out.add(a.group(0));
+                cursor = a.end();
+                continue;
+            }
+            Matcher r = XL_ANCHOR_ROW.matcher(body);
+            Integer fromRow = null;
+            Integer toRow = null;
+            while (r.find()) {
+                if (r.group(2) == 'from') {
+                    fromRow = Integer.valueOf(r.group(3));
+                } else {
+                    toRow = Integer.valueOf(r.group(3));
+                }
+            }
+            Boolean moveOnly = a.group(1) == 'oneCellAnchor' || editAs == 'oneCell';
+            Integer newFrom = fromRow == null ? null : rowMap.first(fromRow + 1) - 1;
+            Integer newTo = null;
+            if (toRow != null) {
+                newTo = moveOnly || toRow == fromRow ? toRow + (newFrom - fromRow) : rowMap.last(toRow + 1) - 1;
+            }
+            r.reset();
+            List<String> parts = new List<String>();
+            Integer c = 0;
+            while (r.find()) {
+                parts.add(body.substring(c, r.start()));
+                parts.add(r.group(1) + (r.group(2) == 'from' ? newFrom : newTo) + r.group(4));
+                c = r.end();
+            }
+            parts.add(body.substring(c));
+            out.add('<xdr:' + a.group(1) + a.group(2) + '>' + String.join(parts, '') + '</xdr:' + a.group(1) + '>');
+            cursor = a.end();
+        }
+        out.add(drawingXml.substring(cursor));
+        return String.join(out, '');
+    }
+
+    private static final Pattern XL_PANE = Pattern.compile('<pane\\b[^>]*>');
+    private static final Pattern XL_VIEW_CELL_ATTR = Pattern.compile('(\\b(?:topLeftCell|activeCell)=")([^"]+)(")');
+    private static final Pattern XL_SELECTION_SQREF = Pattern.compile('(<selection\\b[^>]*?\\bsqref=")([^"]+)(")');
+
+    /**
+     * Sheet views, before <sheetData>: a frozen pane keeps freezing the same
+     * template rows (rows inserted inside the frozen area freeze with them), and
+     * the saved scroll position and selection point at the moved cells.
+     */
+    private static String remapExcelSheetViews(String head, ExcelRowMap rowMap) {
+        Integer start = head.indexOf('<sheetViews');
+        Integer stop = head.indexOf('</sheetViews>');
+        if (start == -1 || stop == -1) {
+            return head;
+        }
+        String views = head.substring(start, stop);
+        Matcher pane = XL_PANE.matcher(views);
+        List<String> parts = new List<String>();
+        Integer c = 0;
+        while (pane.find()) {
+            parts.add(views.substring(c, pane.start()));
+            String tag = pane.group(0);
+            String state = excelAttr(tag, 'state');
+            String ySplit = excelAttr(tag, 'ySplit');
+            if (ySplit != null && (state == 'frozen' || state == 'frozenSplit')) {
+                Integer frozenRows = Decimal.valueOf(ySplit).intValue();
+                if (frozenRows > 0) {
+                    tag = tag.replace('ySplit="' + ySplit + '"', 'ySplit="' + (rowMap.first(frozenRows + 1) - 1) + '"');
+                }
+            }
+            parts.add(tag);
+            c = pane.end();
+        }
+        parts.add(views.substring(c));
+        views = remapExcelRangeAttrs(String.join(parts, ''), XL_VIEW_CELL_ATTR, rowMap, false);
+        Matcher sel = XL_SELECTION_SQREF.matcher(views);
+        parts = new List<String>();
+        c = 0;
+        while (sel.find()) {
+            parts.add(views.substring(c, sel.start()));
+            List<String> refs = new List<String>();
+            for (String part : sel.group(2).trim().split('\\s+')) {
+                refs.add(remapExcelRange(part, rowMap, false));
+            }
+            parts.add(sel.group(1) + String.join(refs, ' ') + sel.group(3));
+            c = sel.end();
+        }
+        parts.add(views.substring(c));
+        return head.substring(0, start) + String.join(parts, '') + head.substring(stop);
     }
 
     // ---------------------------------------------------------------------------
