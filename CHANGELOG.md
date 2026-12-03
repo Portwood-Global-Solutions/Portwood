@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Format Time fields and choose the time zone in merge tags (#530).** Time fields now
+  honor format patterns like dates do: `{Start_Time__c:h:mm a}` prints `2:30 PM` and
+  `{Start_Time__c:HH:mm}` prints `14:30`, where both used to print the raw value
+  `14:30:00.000Z`. A new `:tz=` suffix sets the time zone a Date/Time field prints in, so a
+  document no longer depends on the zone of the person who generates it.
+  `{Event_Start__c:h:mm a z:tz=America/New_York}` prints `9:30 AM EST` for everyone. The
+  zone can also come from the record with `tz=@Time_Zone__c`, from a related record with
+  `tz=@Owner.TimeZoneSidKey`, and can name a fallback with `tz=@Time_Zone__c|UTC`. Inside a
+  loop, each row reads its own zone. Use IANA zone IDs such as `Europe/Berlin` or
+  `Asia/Kolkata`; an unknown or blank zone with no fallback stops with an error that names
+  it, instead of printing GMT. `:tz=` works in document titles and in Giant Query
+  templates, and the tag menu in the template editor offers the new time and time-zone
+  formats. `:tz=` is refused on Time and Date fields, which have no fixed offset to
+  convert. A bare `{Start_Time__c}` now prints the user's locale clock (`2:30 PM`, or
+  `14:30` in a 24-hour locale) instead of `14:30:00.000Z`; existing Date and Date/Time
+  formats are unchanged.
+  [Issue #530](https://github.com/Portwood-Global-Solutions/Portwood/issues/530) ·
+  [PR #615](https://github.com/Portwood-Global-Solutions/Portwood/pull/615)
+
 ## v3.65.0 — iPhone signing in Screen Flows
 
 Released 2026-11-21 · `04tVx000001FJD3IAO` (build 3.65.0-1) · ancestor 3.64.0-1 · 79% package coverage
