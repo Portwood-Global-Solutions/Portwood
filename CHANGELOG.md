@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Added
+
+- **Attach standard PDFs to a template (#405, PR #555).** Edit Template now has a **PDF
+  Attachments** tab. Find a Salesforce File by name, choose its exact PDF version, and add it
+  before or after the generated document. Use the arrows to set the order on each side, then
+  select **Save PDF Attachments**. Up to 20 PDFs can be attached to one template.
+- Standard PDF generation in Runner (download and **Save to Record**) and the **Generate
+  Document** Flow action now includes every configured attachment automatically, merged with
+  the native PDF engine in the order **before → generated document → after**. A later upload
+  to the same Salesforce File does not change the pinned version.
+- The generating user needs access to each attached file. Generation stops with an error that
+  names the file when an attachment is missing, inaccessible, or cannot be merged, instead of
+  producing an incomplete packet. The native merger's existing size and file-format limits
+  apply to the complete packet.
+- Giant Query PDF output rejects templates with attachments before it starts, rather than
+  silently leaving the files out. Word, PowerPoint, and Excel output are unchanged.
+- The attachment list is stored on the template and stays in place when another version is
+  activated. Reconfigure the files after moving a template to another org. For one-off
+  additions, keep using the **Portwood: Merge PDFs** Flow action.
+- New field `DocGen_Template__c.Pdf_Attachments__c` (long text area), readable in
+  **DocGen_User** and editable in **DocGen_Admin**.
+
 ## v3.62.0 — Resend and revoke signatures, reusable terms and snippets, PDF merge Flow action, and version-activation fixes
 
 Released 2026-11-05 · `04tVx000001CeFdIAK` (build 3.62.0-1) · ancestor 3.61.0 · 2,292 tests,
