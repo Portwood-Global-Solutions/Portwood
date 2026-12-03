@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Word templates keep every floating text box in a paragraph (#378).** When a Word
+  template's body, header, or footer held two or more floating text boxes in the same
+  paragraph, the PDF showed only the first one and silently dropped the rest, along with any
+  merge tags inside them. This was common in documents exported from LibreOffice, where a
+  footer is often built from one text box per line. Every text box now renders once, in its
+  original order, with its merge tags resolved. Pictures that sit in their own drawing render
+  once instead of twice, and a text box placed inside another text box flows inside its
+  outer box. Single-text-box and text-box-free templates render exactly as before, and Word
+  (.docx) output is unchanged. A picture that shares a paragraph with a floating text box is
+  still dropped; that case is tracked separately.
+
 ## v3.62.0 — Resend and revoke signatures, reusable terms and snippets, PDF merge Flow action, and version-activation fixes
 
 Released 2026-11-05 · `04tVx000001CeFdIAK` (build 3.62.0-1) · ancestor 3.61.0 · 2,292 tests,
