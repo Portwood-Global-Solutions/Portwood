@@ -819,6 +819,111 @@ private class DocGenSignatureControllerCoverageTest {
         System.assertEquals(true, roster[1].get('isMe'));
     }
 
+    // #601 — the drawn certificate lists every signer's "On Certificate" answers, so the
+    // completing signer's roster carries the other signers' saved answers.
+    private static Id insertFormFieldTemplate() {
+        DocGen_Template__c tmpl = new DocGen_Template__c(
+            Name = 'Cert Answers Template',
+            Base_Object_API__c = 'Account',
+            Form_Fields_Config__c = '{"formFields":[' +
+                '{"key":"po1","label":"Buyer PO","type":"text","listOnCertificate":true,"signerRole":"Role 1"},' +
+                '{"key":"ok2","label":"Seller Agrees","type":"checkbox","listOnCertificate":true,"signerRole":"Role 2"},' +
+                '{"key":"note1","label":"Internal Note","type":"text","listOnCertificate":false,"signerRole":"Role 1"},' +
+                '{"key":"po3","label":"Witness PO","type":"text","listOnCertificate":true,"signerRole":"Role 3"}' +
+                ']}'
+        );
+        Database.insert(tmpl, AccessLevel.SYSTEM_MODE);
+        return tmpl.Id;
+    }
+
+    private static void setAnswers(Id signerId, String status, String json) {
+        Database.update(
+            new DocGen_Signer__c(Id = signerId, Status__c = status, Field_Data_Json__c = json),
+            AccessLevel.SYSTEM_MODE
+        );
+    }
+
+    @IsTest
+    static void certificateRosterCarriesOtherSignersAnswers() {
+        DocGen_Signature_Request__c req = buildRequest(null, System.now().addDays(2));
+        req.Template__c = insertFormFieldTemplate();
+        insertRequest(req);
+        DocGen_Signer__c first = insertSigner(req.Id, tok('ans-1'), 'Viewed', 1, true);
+        DocGen_Signer__c second = insertSigner(req.Id, tok('ans-2'), 'Viewed', 2, true);
+        String thirdTok = tok('ans-3');
+        insertSigner(req.Id, thirdTok, 'Viewed', 3, true);
+        setAnswers(first.Id, 'Signed', '{"po1":"PO-111","note1":"private"}');
+        setAnswers(second.Id, 'Signed', '{"ok2":true}');
+
+        Test.startTest();
+        Map<String, Object> cert = DocGenSignatureController.getSignatureCertificate(thirdTok);
+        Test.stopTest();
+
+        System.assertEquals(true, cert.get('othersAllSigned'), 'Third signer completes the request');
+        List<Map<String, Object>> roster = (List<Map<String, Object>>) cert.get('signers');
+        List<Map<String, Object>> firstRows = (List<Map<String, Object>>) roster[0].get('formFields');
+        System.assertEquals(1, firstRows.size(), 'Only the On Certificate answer is listed, not the internal note');
+        System.assertEquals('Buyer PO', firstRows[0].get('label'));
+        System.assertEquals('PO-111', firstRows[0].get('value'));
+        List<Map<String, Object>> secondRows = (List<Map<String, Object>>) roster[1].get('formFields');
+        System.assertEquals(1, secondRows.size(), 'Second signer lists only the input they own');
+        System.assertEquals('Seller Agrees', secondRows[0].get('label'));
+        System.assertEquals('Yes', secondRows[0].get('value'), 'Checkbox answers read Yes/No');
+        System.assertEquals(
+            false,
+            roster[2].containsKey('formFields'),
+            'The completing signer adds its own answers in the browser'
+        );
+    }
+
+    @IsTest
+    static void certificateRosterOmitsAnswersWhileOthersArePending() {
+        DocGen_Signature_Request__c req = buildRequest(null, System.now().addDays(2));
+        req.Template__c = insertFormFieldTemplate();
+        insertRequest(req);
+        DocGen_Signer__c first = insertSigner(req.Id, tok('pend-1'), 'Viewed', 1, true);
+        insertSigner(req.Id, tok('pend-2'), 'Viewed', 2, true);
+        String thirdTok = tok('pend-3');
+        insertSigner(req.Id, thirdTok, 'Viewed', 3, true);
+        setAnswers(first.Id, 'Signed', '{"po1":"PO-111"}');
+
+        Test.startTest();
+        Map<String, Object> cert = DocGenSignatureController.getSignatureCertificate(thirdTok);
+        Test.stopTest();
+
+        System.assertEquals(false, cert.get('othersAllSigned'), 'Second signer has not signed');
+        for (Map<String, Object> row : (List<Map<String, Object>>) cert.get('signers')) {
+            System.assertEquals(false, row.containsKey('formFields'), 'No answers before the certificate is drawn');
+        }
+    }
+
+    @IsTest
+    static void certificateAnswersHandlesMissingAndMalformedPayloads() {
+        List<DocGenFieldWritebackService.FormFieldDef> defs = DocGenFieldWritebackService.parseConfig(
+            '{"formFields":[{"key":"a","label":"","type":"checkbox","listOnCertificate":true},' +
+            '{"key":"b","label":"B","type":"text","listOnCertificate":true}]}'
+        );
+        System.assertEquals(0, DocGenSignatureController.certificateAnswers(null, defs).size());
+        System.assertEquals(
+            0,
+            DocGenSignatureController.certificateAnswers(new DocGen_Signer__c(Field_Data_Json__c = 'not json'), defs)
+                .size()
+        );
+        System.assertEquals(
+            0,
+            DocGenSignatureController.certificateAnswers(new DocGen_Signer__c(Field_Data_Json__c = '[1,2]'), defs)
+                .size()
+        );
+        List<Map<String, Object>> rows = DocGenSignatureController.certificateAnswers(
+            new DocGen_Signer__c(Field_Data_Json__c = '{"a":"false","b":null}'),
+            defs
+        );
+        System.assertEquals(2, rows.size());
+        System.assertEquals('a', rows[0].get('label'), 'Blank label falls back to the key');
+        System.assertEquals('No', rows[0].get('value'));
+        System.assertEquals('', rows[1].get('value'), 'A null answer lists as empty');
+    }
+
     // =========================================================================
     // Client IP resolution + defensive helpers
     // =========================================================================

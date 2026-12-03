@@ -639,29 +639,49 @@ export function addCertificatePage(PDFLib, doc, fonts, cert, meStamp, ip, userAg
         }
         y -= 22;
     });
-    // Form Field Responses: the fields flagged "On Certificate", with what this signer entered
-    // (mirrors the server certificate's section, so the drawn path matches the typed path).
-    const listed = ((ff && ff.defs) || []).filter((d) => d.listOnCertificate);
-    if (listed.length) {
+    // Form Field Responses: the fields flagged "On Certificate" (mirrors the server certificate's
+    // section, so the drawn path matches the typed path). #601: each input is owned by one signer,
+    // so on a multi-signer request the answers are listed PER SIGNER — this signer's from what they
+    // just entered, every other signer's from their saved answers (getSignatureCertificate adds
+    // them to each roster entry as formFields). A single-signer certificate keeps its flat list.
+    const mine = ((ff && ff.defs) || [])
+        .filter((d) => d.listOnCertificate)
+        .map((d) => {
+            const raw = ff.values ? ff.values[d.key] : undefined;
+            return { label: d.label || d.key, value: formFieldDisplay(d, raw) };
+        });
+    const roster = cert.signers || [];
+    const groups = [];
+    if (roster.length > 1) {
+        roster.forEach((s) => {
+            const rows = s.isMe ? mine : s.formFields || [];
+            if (!rows.length) return;
+            groups.push({ heading: (s.name || 'Signer') + (s.role ? '  (' + s.role + ')' : ''), rows });
+        });
+    } else if (mine.length) {
+        groups.push({ heading: null, rows: mine });
+    }
+    if (groups.length) {
         y -= 6;
         page.drawText('Form Field Responses', { x: 54, y, size: 12, font: helvBold });
         y -= 18;
-        for (const d of listed) {
-            const raw = ff.values ? ff.values[d.key] : undefined;
-            const shown =
-                d.type === 'checkbox'
-                    ? formFieldDisplay(d, raw)
-                    : raw === undefined || raw === null || raw === ''
-                      ? '—'
-                      : String(raw);
-            page.drawText(captionSafe((d.label || d.key) + ': ' + shown), {
-                x: 60,
-                y,
-                size: 9,
-                font: helv,
-                color: gray
-            });
-            y -= 13;
+        for (const g of groups) {
+            if (g.heading) {
+                page.drawText(captionSafe(g.heading), { x: 60, y, size: 9, font: helvBold });
+                y -= 13;
+            }
+            for (const r of g.rows) {
+                const shown = r.value === undefined || r.value === null || r.value === '' ? '—' : String(r.value);
+                page.drawText(captionSafe(r.label + ': ' + shown), {
+                    x: g.heading ? 66 : 60,
+                    y,
+                    size: 9,
+                    font: helv,
+                    color: gray
+                });
+                y -= 13;
+            }
+            if (g.heading) y -= 4;
         }
         y -= 9;
     }

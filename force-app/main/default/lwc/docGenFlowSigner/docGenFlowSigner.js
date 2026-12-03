@@ -29,6 +29,8 @@ import {
     formatPickedDate,
     validateFormValues,
     formFieldNeedles,
+    formFieldDisplay,
+    hitToPdfRect,
     restoreLostMarks,
     initialsOf,
     safeColor,
@@ -802,9 +804,49 @@ export default class DocGenFlowSigner extends LightningElement {
         if (!res.valid) return;
         this._formValues = res.values;
         this._formFieldJson = JSON.stringify(res.values);
+        this._showAnswersOnDocument();
         this.formStep = false;
         // Fields are collected up front, before any signing; carry straight on into signing.
         if (!this.legacy && this._firstPending()) this.handleStart();
+    }
+
+    // #601 — show the signer's answers on the document as soon as they are entered, like a signature
+    // or date preview: at the same @@FF-key@@ anchors and text size compositeSignedPdf stamps them
+    // with, so the preview matches the finished PDF. Display only; the submitted values are unchanged.
+    _showAnswersOnDocument() {
+        (this._ffAnswerEls || []).forEach((el) => el.remove());
+        this._ffAnswerEls = [];
+        const byKey = {};
+        this._formDefs.forEach((d) => {
+            byKey[d.key] = d;
+        });
+        for (const h of this._ffHits || []) {
+            const key = h.needle.substring(5, h.needle.length - 2); // strip "@@FF-" and "@@"
+            const def = byKey[key];
+            const pg = this._pagesByNum[h.page];
+            if (!def || !pg) continue;
+            const text = formFieldDisplay(def, this._formValues ? this._formValues[key] : undefined);
+            if (!text) continue;
+            const r = hitToPdfRect(h, this._pagesByNum);
+            if (!r) continue;
+            const scale = pg.viewport.scale; // screen px per PDF point
+            const fontPx = (r.h >= 6 ? Math.max(Math.min(r.h, 12), 8) : 10) * scale;
+            // The PDF draws the text's baseline 1pt above the anchor's bottom.
+            const baseline = h.box.y + h.box.h - scale;
+            const el = document.createElement('div');
+            el.textContent = text;
+            el.style.cssText =
+                'position:absolute;white-space:nowrap;font-family:Helvetica,Arial,sans-serif;line-height:1;' +
+                'color:#000;pointer-events:none;z-index:4;left:' +
+                h.box.x +
+                'px;top:' +
+                (baseline - fontPx * 0.8) +
+                'px;font-size:' +
+                fontPx +
+                'px;';
+            pg.wrap.appendChild(el);
+            this._ffAnswerEls.push(el);
+        }
     }
 
     // ---------------------------------------------------------------- spots (the on-document fields)

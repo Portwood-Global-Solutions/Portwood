@@ -3485,7 +3485,8 @@ public without sharing class DocGenSignatureController {
                 Signature_Request__c,
                 Signature_Request__r.Template__r.Name,
                 Signature_Request__r.Original_Document_CV_Id__c,
-                Signature_Request__r.Document_Title_Format__c
+                Signature_Request__r.Document_Title_Format__c,
+                Signature_Request__r.Template__r.Form_Fields_Config__c
             FROM DocGen_Signer__c
             WHERE Secure_Token__c = :token
             WITH SYSTEM_MODE
@@ -3512,12 +3513,13 @@ public without sharing class DocGenSignatureController {
                 'Status__c',
                 'PIN_Verified_At__c',
                 'Sort_Order__c',
-                'Signature_Request__c'
+                'Signature_Request__c',
+                'Field_Data_Json__c'
             }
         );
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signer__c> allSigners = [
-            SELECT Id, Signer_Name__c, Role_Name__c, Signer_Email__c, Status__c, PIN_Verified_At__c
+            SELECT Id, Signer_Name__c, Role_Name__c, Signer_Email__c, Status__c, PIN_Verified_At__c, Field_Data_Json__c
             FROM DocGen_Signer__c
             WHERE Signature_Request__c = :reqId
             WITH SYSTEM_MODE
@@ -3577,6 +3579,38 @@ public without sharing class DocGenSignatureController {
             );
         }
 
+        // #601 — Form Field Responses for the drawn certificate. Each signer input is owned
+        // by one signer, so the completing signer's browser only holds its OWN answers; the
+        // other signers' saved answers (Field_Data_Json__c) are attached to their roster
+        // entries here so the certificate can list every signer's responses, as the server
+        // certificate does (DocGenSignatureService). Only fields flagged "On Certificate", and
+        // only once every other signer has signed: the certificate is drawn only then, and
+        // these are exactly the values that certificate shows to every party.
+        if (othersUnsigned == 0) {
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Template__c.sObjectType,
+                new Set<String>{ 'Form_Fields_Config__c' }
+            );
+            String formConfig = (me[0].Signature_Request__r != null &&
+                me[0].Signature_Request__r.Template__r != null)
+                ? me[0].Signature_Request__r.Template__r.Form_Fields_Config__c
+                : null;
+            List<DocGenFieldWritebackService.FormFieldDef> certDefs = new List<DocGenFieldWritebackService.FormFieldDef>();
+            for (DocGenFieldWritebackService.FormFieldDef def : DocGenFieldWritebackService.parseConfig(formConfig)) {
+                if (def.listOnCertificate == true) {
+                    certDefs.add(def);
+                }
+            }
+            if (!certDefs.isEmpty()) {
+                for (Integer i = 0; i < allSigners.size(); i++) {
+                    // The completing signer's answers are not saved yet; its browser adds them.
+                    if (allSigners[i].Id != myId) {
+                        roster[i].put('formFields', certificateAnswers(allSigners[i], certDefs));
+                    }
+                }
+            }
+        }
+
         return new Map<String, Object>{
             'documentTitle' => docTitle,
             'requestId' => reqId,
@@ -3588,5 +3622,54 @@ public without sharing class DocGenSignatureController {
             // cert then omits the link (file-drop verification still works).
             'verifyUrl' => DocGenSignatureService.buildVerifyUrl(reqId)
         };
+    }
+
+    /**
+     * #601 — one signer's "On Certificate" answers as [{label, value}] rows for the drawn
+     * certificate. Mirrors the server certificate (DocGenSignatureService): only the inputs
+     * this signer answered (their saved payload carries exactly the keys they own), with
+     * checkboxes shown as Yes/No.
+     */
+    @TestVisible
+    private static List<Map<String, Object>> certificateAnswers(
+        DocGen_Signer__c signer,
+        List<DocGenFieldWritebackService.FormFieldDef> certDefs
+    ) {
+        List<Map<String, Object>> rows = new List<Map<String, Object>>();
+        if (signer == null || String.isBlank(signer.Field_Data_Json__c) || certDefs == null) {
+            return rows;
+        }
+        Map<String, Object> vals;
+        try {
+            Object parsed = JSON.deserializeUntyped(signer.Field_Data_Json__c);
+            if (!(parsed instanceof Map<String, Object>)) {
+                return rows;
+            }
+            vals = (Map<String, Object>) parsed;
+        } catch (Exception e) {
+            return rows; // unparseable payload: list no answers for this signer
+        }
+        for (DocGenFieldWritebackService.FormFieldDef def : certDefs) {
+            if (!vals.containsKey(def.key)) {
+                continue;
+            }
+            Object raw = vals.get(def.key);
+            String display;
+            if (def.type == 'checkbox') {
+                Boolean checked = raw instanceof Boolean
+                    ? (Boolean) raw
+                    : (raw != null && String.valueOf(raw).equalsIgnoreCase('true'));
+                display = checked ? 'Yes' : 'No';
+            } else {
+                display = raw == null ? '' : String.valueOf(raw);
+            }
+            rows.add(
+                new Map<String, Object>{
+                    'label' => String.isNotBlank(def.label) ? def.label : def.key,
+                    'value' => display
+                }
+            );
+        }
+        return rows;
     }
 }

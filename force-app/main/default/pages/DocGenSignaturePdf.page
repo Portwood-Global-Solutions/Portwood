@@ -547,6 +547,18 @@
                     inset: 0;
                 }
 
+                /* #601 — a signer input's answer, previewed on the document where the
+                   finished PDF will stamp it (same Helvetica face, black, no box). */
+                .ff-live-answer {
+                    position: absolute;
+                    white-space: nowrap;
+                    font-family: Helvetica, Arial, sans-serif;
+                    line-height: 1;
+                    color: #000;
+                    pointer-events: none;
+                    z-index: 4;
+                }
+
                 /* ===== SIGN-SPOT OVERLAY CHIPS ===== */
                 .spot-chip {
                     position: absolute;
@@ -2690,40 +2702,70 @@
                             y -= 22;
                         });
                         // Form Field Responses — list configured fields flagged
-                        // listOnCertificate with the value this signer entered (mirrors the
-                        // server certificate's section so the drawn path matches the typed path).
+                        // listOnCertificate (mirrors the server certificate's section so the
+                        // drawn path matches the typed path). #601: each input is owned by one
+                        // signer, so on a multi-signer request the answers are listed PER
+                        // SIGNER — this signer's from what they just entered, every other
+                        // signer's from their saved answers (getSignatureCertificate adds them
+                        // to each roster entry as formFields). A single-signer certificate
+                        // keeps the flat list it always had.
                         var ffCertDefs = signerData && signerData.formFields ? signerData.formFields : [];
-                        var ffCertShown = [];
-                        for (var ci = 0; ci < ffCertDefs.length; ci++) {
-                            if (ffCertDefs[ci].listOnCertificate) ffCertShown.push(ffCertDefs[ci]);
+                        var ffCertVals = {};
+                        try {
+                            ffCertVals = JSON.parse(collectedFormFieldJson || '{}') || {};
+                        } catch (e) {
+                            ffCertVals = {};
                         }
-                        if (ffCertShown.length) {
-                            var ffCertVals = {};
-                            try {
-                                ffCertVals = JSON.parse(collectedFormFieldJson || '{}') || {};
-                            } catch (e) {
-                                ffCertVals = {};
+                        var ffMine = [];
+                        for (var ci = 0; ci < ffCertDefs.length; ci++) {
+                            var fdef = ffCertDefs[ci];
+                            if (!fdef.listOnCertificate) continue;
+                            var frawv = ffCertVals[fdef.key];
+                            var fdisp;
+                            if (fdef.type === 'checkbox') {
+                                fdisp = frawv === true || frawv === 'true' ? 'Yes' : 'No';
+                            } else {
+                                fdisp = frawv == null || frawv === '' ? '—' : String(frawv);
                             }
+                            ffMine.push({ label: fdef.label || fdef.key, value: fdisp });
+                        }
+                        var ffRoster = cert.signers || [];
+                        var ffGroups = [];
+                        if (ffRoster.length > 1) {
+                            ffRoster.forEach(function (s) {
+                                var rows = s.isMe ? ffMine : s.formFields || [];
+                                if (!rows.length) return;
+                                ffGroups.push({
+                                    heading: (s.name || 'Signer') + (s.role ? '  (' + s.role + ')' : ''),
+                                    rows: rows
+                                });
+                            });
+                        } else if (ffMine.length) {
+                            ffGroups.push({ heading: null, rows: ffMine });
+                        }
+                        if (ffGroups.length) {
                             y -= 6;
                             page.drawText('Form Field Responses', { x: 54, y: y, size: 12, font: helvBold });
                             y -= 18;
-                            for (var cj = 0; cj < ffCertShown.length; cj++) {
-                                var fdef = ffCertShown[cj];
-                                var frawv = ffCertVals[fdef.key];
-                                var fdisp;
-                                if (fdef.type === 'checkbox') {
-                                    fdisp = frawv === true || frawv === 'true' ? 'Yes' : 'No';
-                                } else {
-                                    fdisp = frawv == null || frawv === '' ? '—' : String(frawv);
+                            for (var cg = 0; cg < ffGroups.length; cg++) {
+                                var grp = ffGroups[cg];
+                                if (grp.heading) {
+                                    page.drawText(grp.heading, { x: 60, y: y, size: 9, font: helvBold });
+                                    y -= 13;
                                 }
-                                page.drawText((fdef.label || fdef.key) + ': ' + fdisp, {
-                                    x: 60,
-                                    y: y,
-                                    size: 9,
-                                    font: helv,
-                                    color: gray
-                                });
-                                y -= 13;
+                                for (var cj = 0; cj < grp.rows.length; cj++) {
+                                    var frow = grp.rows[cj];
+                                    var fval = frow.value == null || frow.value === '' ? '—' : String(frow.value);
+                                    page.drawText(frow.label + ': ' + fval, {
+                                        x: grp.heading ? 66 : 60,
+                                        y: y,
+                                        size: 9,
+                                        font: helv,
+                                        color: gray
+                                    });
+                                    y -= 13;
+                                }
+                                if (grp.heading) y -= 4;
                             }
                             y -= 9;
                         }
@@ -3697,6 +3739,53 @@
                         document.getElementById('sign-modal').style.display = '';
                     }
 
+                    // #601 — show the signer's answers on the document as soon as they are
+                    // entered, like a signature or date preview. Placed at the same hidden
+                    // @@FF-key@@ anchors, and at the same text size, the finished PDF stamps
+                    // them with (compositeAndFinalize), so the preview matches the result.
+                    // Display only: the values that are submitted are unchanged.
+                    function showFormFieldAnswersOnDocument(values) {
+                        if (!DocGenPdfViewer.isReady()) return;
+                        var defs = signerData && signerData.formFields ? signerData.formFields : [];
+                        if (!defs.length) return;
+                        var old = document.querySelectorAll('.ff-live-answer');
+                        for (var o = 0; o < old.length; o++) old[o].parentNode.removeChild(old[o]);
+                        var needles = [];
+                        var defByKey = {};
+                        for (var d = 0; d < defs.length; d++) {
+                            needles.push('@@FF-' + defs[d].key + '@@');
+                            defByKey[defs[d].key] = defs[d];
+                        }
+                        var hits = DocGenPdfViewer.locateAnchors(needles);
+                        for (var h = 0; h < hits.length; h++) {
+                            var hit = hits[h];
+                            var key = hit.needle.substring(5, hit.needle.length - 2);
+                            var def = defByKey[key];
+                            var raw = values ? values[key] : null;
+                            var text;
+                            if (def && def.type === 'checkbox') {
+                                text = raw === true || raw === 'true' ? 'Yes' : 'No';
+                            } else {
+                                text = raw == null ? '' : String(raw);
+                            }
+                            if (!text) continue;
+                            var rect = DocGenPdfViewer.hitToPdfRect(hit);
+                            if (!rect || !rect.w) continue;
+                            var scale = hit.box.w / rect.w; // screen px per PDF point
+                            var sizePt = rect.h >= 6 ? Math.max(Math.min(rect.h, 12), 8) : 10;
+                            var fontPx = sizePt * scale;
+                            // The PDF draws the text's baseline 1pt above the anchor's bottom.
+                            var baseline = hit.box.y + hit.box.h - scale;
+                            var el = document.createElement('div');
+                            el.className = 'ff-live-answer';
+                            el.textContent = text;
+                            el.style.left = hit.box.x + 'px';
+                            el.style.top = baseline - fontPx * 0.8 + 'px';
+                            el.style.fontSize = fontPx + 'px';
+                            hit.wrapEl.appendChild(el);
+                        }
+                    }
+
                     function handleFieldsContinue() {
                         var ff = validateFormFields();
                         if (!ff.valid) {
@@ -3705,6 +3794,7 @@
                         }
                         collectedFormFieldJson = JSON.stringify(ff.values);
                         formFieldsCollected = true;
+                        showFormFieldAnswersOnDocument(ff.values);
                         document.getElementById('btn-sign-submit').textContent = 'Sign';
                         closeSignModal();
                         var fn = afterFieldsAction;

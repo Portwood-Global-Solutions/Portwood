@@ -11,17 +11,19 @@ Signer inputs now work on documents with more than one signer. Each input belong
 - **No highlighted bar under a stamped answer (#601).** The hidden placeholder that marks where an answer goes is now drawn at 1px. At full size it showed as a bar behind the value when the PDF text was selected or searched.
 - **Inputs that aren't placed are no longer shown (#601).** An input whose `{?key}` tag isn't in the document is hidden and not required, unless **Write Back** or **On Certificate** is on. Requests from templates that use only the `{#Signatures}` loop still show every input.
 - Turning on **Write Back** no longer clears a mapped field that can be written to.
+- **The certificate lists every signer's answers (#601).** On a multi-signer request, the Certificate of Completion now shows each signer's **On Certificate** answers under that signer's name and role. Before, it listed only the answers of the last signer, the one whose browser finished the document. A request with one signer shows the same flat list as before.
+- **Answers appear on the document right after Continue (#601).** When a signer fills in **Your information** and selects **Continue**, each answer now shows on the document at once, in its `{?key}` spot. Before, the spot stayed blank until the next signer opened the document or the signed PDF was generated. The answer that is saved and stamped into the PDF is unchanged. This works on the signing page and in **Portwood: Sign in Flow**.
 
 ### Added
 
 - **Pre-fill from the mapped field (#601).** An input with a **Mapped Field** opens with the related record's current value. The signer can change it, and **Write Back** saves the change. A blank field is left for the signer to fill, and clearing a pre-filled value does not blank the record. Only the value is sent to the signing page, never the field name.
 - The template editor warns when a template has two or more signer roles and inputs are still assigned to Signer 1.
 - New end-to-end script `scripts/e2e-06e-signer-inputs.apex` in the QA sequence. It checks per-signer inputs, hidden unplaced inputs, pre-fill, answers from the right signer, and multi-signer write back.
-- More test coverage for the signing classes: signature controller 94%, sender controller 97%, writeback service over 99%.
+- More test coverage for the signing classes: signature controller 94%, sender controller 97%, writeback service over 99%. New tests check that the certificate gets the other signers' answers only once everyone else has signed, and that missing or malformed saved answers are skipped.
 
 ### Changed
 
-- On multi-signer requests, the signing certificate lists each signer's own inputs only.
+- On multi-signer requests, the signing certificate groups answers by signer. Each signer's answers come only from the inputs assigned to that signer.
 - **Existing templates:** an input with no signer chosen now goes to the first signer only. Before, every signer saw it. Open **Signer Inputs** and choose a signer for any input meant for someone else.
 
 ## v3.65.0 — iPhone signing in Screen Flows
