@@ -399,6 +399,9 @@
         <members>DocGen_Template__c.Category__c</members>
         <members>DocGen_Template__c.Custom_Margins__c</members>
         <members>DocGen_Template__c.Default_Email_Message__c</members>
+        <members>DocGen_Template__c.Default_Signature_Expiry_Days__c</members>
+        <members>DocGen_Template__c.Default_Signed_Title__c</members>
+        <members>DocGen_Template__c.Default_Signing_Order__c</members>
         <members>DocGen_Template__c.Description__c</members>
         <members>DocGen_Template__c.Document_Title_Format__c</members>
         <members>DocGen_Template__c.Draft_Body__c</members>
