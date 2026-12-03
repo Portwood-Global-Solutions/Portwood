@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Repeating table rows survive editing in the HTML Designer (#481, PR #566).** A loop or
+  condition tag placed between table rows or cells, such as `{#Contacts}` before a `<tr>` or
+  `{#IF …}`/`{:else}` between two `<td>` cells, was moved above the table as soon as the
+  template opened in the Visual view. The PDF then printed an empty table or one blank row
+  with no error, so the output looked complete when it was missing every child record. The
+  Designer now keeps these tags in place by storing them as HTML comments
+  (`<!--{#Contacts}-->`), which the merge engine still reads, so each row and conditional cell
+  repeats correctly after any number of Visual and Code round trips. In the Visual view these
+  tags are hidden rather than shown as pills. A template that was saved while broken keeps its
+  misplaced tags: paste the original HTML back in and save it again. Templates with a running
+  header or footer are not covered yet, and the custom font and slow PDF preview parts of
+  #481 are tracked separately.
+
 ## v3.62.0 — Resend and revoke signatures, reusable terms and snippets, PDF merge Flow action, and version-activation fixes
 
 Released 2026-11-05 · `04tVx000001CeFdIAK` (build 3.62.0-1) · ancestor 3.61.0 · 2,292 tests,
