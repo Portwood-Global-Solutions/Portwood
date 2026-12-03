@@ -1799,6 +1799,20 @@ Drawing and typing are alternative ways to fill a signature. Clear the current v
 
 ![The signer can type or draw in the signature dialog before moving to the next field](docs/images/userguide/v3.60/signer-enter-signature.png)
 
+#### Zoom the document
+
+Zoom changes only the document. The **Decline** and signing buttons stay the same size and remain on screen, so you can act without zooming back out.
+
+| To                         | On a phone or tablet      | On a computer                                             |
+| -------------------------- | ------------------------- | --------------------------------------------------------- |
+| Zoom in or out             | Pinch inside the document | Choose **+** or **−**, or hold Ctrl/Command and wheel     |
+| Return to the page's width | Choose **Fit width**      | Choose **Fit width**, or click the document and press `0` |
+| Move around a zoomed page  | Drag with one finger      | Scroll inside the document                                |
+
+The zoom level appears beside the buttons. The document can zoom up to 500%. Zooming does not move your signature fields: each one still lands at the same spot on the signed document.
+
+If you need everything on the page larger, including the buttons, your browser's own zoom still works.
+
 #### After signing
 
 If other people still need to sign, you may see a waiting confirmation. When everyone finishes, Portwood creates the completed file on the related Salesforce record. Depending on the request's delivery settings, completion emails can also carry the finished file.
