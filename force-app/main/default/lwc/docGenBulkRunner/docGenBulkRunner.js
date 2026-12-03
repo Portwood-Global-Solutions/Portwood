@@ -99,6 +99,7 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
 
     @track templateSearchTerm = '';
     @track showTemplateDropdown = false;
+    _templatePickerClicked = false;
     @track selectedTemplateName = '';
 
     // Sample record + Preview state
@@ -199,6 +200,22 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
         this.showTemplateDropdown = true;
     }
 
+    // Marks clicks inside the template picker so the document listener below
+    // can tell them apart from clicks elsewhere on the page.
+    handleTemplatePickerClick() {
+        this._templatePickerClicked = true;
+    }
+
+    // Closes the template list when the user clicks anywhere outside the picker
+    // without choosing a template.
+    _closeTemplateDropdownOnOutsideClick = () => {
+        if (this._templatePickerClicked) {
+            this._templatePickerClicked = false;
+            return;
+        }
+        this.showTemplateDropdown = false;
+    };
+
     handleTemplateSelect(event) {
         const templateId = event.currentTarget.dataset.id;
         this.selectedTemplateId = templateId;
@@ -259,10 +276,12 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
 
     connectedCallback() {
         this.loadRecentJobs();
+        document.addEventListener('click', this._closeTemplateDropdownOnOutsideClick);
     }
 
     disconnectedCallback() {
         this.stopPolling();
+        document.removeEventListener('click', this._closeTemplateDropdownOnOutsideClick);
     }
 
     loadRecentJobs() {

@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Merge large bulk runs into one PDF in the browser (#541).** Bulk Generation has a new
+  **Merge PDFs in Browser** output mode for HTML, Canvas, and Word templates with PDF
+  output. A Print-Ready Packet is built on the server and fails once the combined document
+  is too large. This mode creates a private PDF for each record in the background, and the
+  browser joins them into one download. A job can include up to 100,000 records, and each
+  generated PDF can be up to 1 MiB. The records are locked in order when the job starts, so
+  records edited or added during the run do not change the output. Open the finished job
+  from its notification or Recent Jobs and choose **Download merged PDF**. If the
+  connection drops or the tab closes, reopen the same job in the same browser profile to
+  resume. If some records fail, **Retry missing PDFs** creates only the missing ones. The
+  **Portwood: Bulk Generate** Flow action gains a **Merge PDFs in Browser** input and
+  returns a **Merged PDF Download URL** for the running user. Before starting the job, the
+  Bulk Generation screen still blocks every mode above 50,000 records, so split larger runs
+  into two filters or start them from Flow. Use a Batch Size of about 20 for faster jobs.
+
+### Fixed
+
+- **Bulk filters accept record types and subqueries (#535).** A bulk filter such as
+  `RecordType.DeveloperName = 'HH_Account' AND Id IN (SELECT AccountId FROM Contact WHERE MailingState = 'CA')`
+  was rejected before the job could start. Bulk filters now accept relationship fields such
+  as `RecordType.DeveloperName` and up to two `IN` or `NOT IN` subqueries joined by `AND`.
+  Fields the user cannot read are still refused, and the record count also applies the
+  template's saved Record Filter.
+- **The Bulk Generation template list closes when you click away.** After the template
+  search box was clicked, the list of templates stayed open until a template was chosen,
+  covering the Recent Jobs below it. The list now closes when you click anywhere outside
+  it. Clicking the search box, the list, or the refresh button keeps it open, and choosing
+  a template works as before.
+
 ## v3.65.0 — iPhone signing in Screen Flows
 
 Released 2026-11-21 · `04tVx000001FJD3IAO` (build 3.65.0-1) · ancestor 3.64.0-1 · 79% package coverage
