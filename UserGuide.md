@@ -1418,6 +1418,8 @@ Give people a short action such as **Generate Quote**, **Preview Brief**, or **E
 1. Open **Portwood → Buttons → New Button**.
 2. Choose the object and template.
 3. Choose the label, active setting, optional record types, title, and save-to-record behavior.
+    - **Record Types** lists every active record type of the object, including ones not assigned to your profile, because button rules apply to everyone in the org. Move the record types the button should appear for into **Show button for**. Leave it empty to show the button on every record type. Inactive record types are not listed.
+
 4. Choose **Delivery mode**:
 
 | Mode                   | The user gets                       |
