@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Use a saved Salesforce report for Bulk Generation (#609).** Bulk Generation can now
+  pick its records from a saved report as well as from a SOQL filter. Choose **Salesforce
+  Report**, search for the report by name, and select **Preview Report Records** to see how
+  many records will be generated. The report must be tabular and include the record ID
+  column of the template's object, for example **Account ID** for an Account template. The
+  preview counts each record once, skips records you cannot access, and applies the
+  template's own filter. Salesforce returns at most 2,000 report rows, so a larger report
+  asks you to confirm **Generate from the first 2,000 report rows** before it runs. If the
+  report's results change between the preview and the run, Portwood asks you to preview
+  again rather than generate a different set. A report works with every output: individual
+  files, Print-Ready Packet, and Merge PDFs in Browser.
+  [Issue #609](https://github.com/Portwood-Global-Solutions/Portwood/issues/609) ·
+  [PR #610](https://github.com/Portwood-Global-Solutions/Portwood/pull/610)
+- **Merge PDFs in Browser for Bulk Generation (#542).** A new **Merge PDFs in Browser**
+  output builds one combined PDF in your browser rather than on the Salesforce server.
+  Portwood saves each record's PDF, fixes their order, and streams them into the download.
+  If the download is interrupted, it resumes with the same records in the same order.
+  **Duplex Padding** works with this output: it adds a blank page after each document with
+  an odd page count, so every document starts on a new sheet when printed double-sided.
+  The saved PDFs keep their original pages. Flows can request the same output through
+  **Portwood: Bulk Generate** by setting **Merge PDFs in Browser** to True.
+  [PR #542](https://github.com/Portwood-Global-Solutions/Portwood/pull/542)
+
+### Fixed
+
+- **Bulk filters accept more conditions.** Bulk filters now accept record type conditions
+  and up to two `IN (SELECT …)` / `NOT IN (SELECT …)` subqueries, alongside the template's
+  own filter.
+- **Large report-based Print-Ready Packets finish.** If a batch hits the Salesforce query
+  limit, the job retries it with fewer records instead of failing. Incomplete runs now show
+  which batches failed and how many records were generated.
+  [PR #610](https://github.com/Portwood-Global-Solutions/Portwood/pull/610)
+
 ## v3.65.0 — iPhone signing in Screen Flows
 
 Released 2026-11-21 · `04tVx000001FJD3IAO` (build 3.65.0-1) · ancestor 3.64.0-1 · 79% package coverage
