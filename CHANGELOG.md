@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+
+- **Template defaults for signature requests (#373).** Edit Template now has optional
+  **Default Signing Order**, **Default Signed Document Title**, and **Default Link
+  Expiration in Days** settings. When a sender picks a single template in Send for
+  Signature, these values are filled in automatically, so the same settings no longer
+  have to be typed for every request. The sender can still change or clear any of them
+  before sending. A blank title uses the template name, and a blank expiration uses the
+  organization setting. Requests that combine several templates into one packet keep
+  the sender's usual settings. The defaults carry over when a template is exported,
+  imported, or cloned.
+
 ## v3.62.0 — Resend and revoke signatures, reusable terms and snippets, PDF merge Flow action, and version-activation fixes
 
 Released 2026-11-05 · `04tVx000001CeFdIAK` (build 3.62.0-1) · ancestor 3.61.0 · 2,292 tests,
