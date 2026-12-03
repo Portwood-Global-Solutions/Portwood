@@ -181,6 +181,7 @@
         <members>DocGenSignatureContentVersionTrigger</members>
         <members>DocGenSignaturePdfTrigger</members>
         <members>DocGenSignatureRequestTrigger</members>
+        <members>DocGenTemplateSignerFieldsTrigger</members>
         <name>ApexTrigger</name>
     </types>
     <types>
@@ -334,6 +335,7 @@
         <members>DocGen_Signature_Request__c.Document_Title_Format__c</members>
         <members>DocGen_Signature_Request__c.Email_Status__c</members>
         <members>DocGen_Signature_Request__c.Expires_At__c</members>
+        <members>DocGen_Signature_Request__c.Form_Fields_Snapshot__c</members>
         <members>DocGen_Signature_Request__c.Frozen_Document_CV_Id__c</members>
         <members>DocGen_Signature_Request__c.Frozen_Document__c</members>
         <members>DocGen_Signature_Request__c.Original_Content_Document_Id__c</members>

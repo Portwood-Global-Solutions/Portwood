@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Rename signer input merge tags (#539).** Edit Template → **Signer Inputs** now shows an
+  editable **Merge Tag Key** beside each field, separate from the label the signer sees, so
+  a tag such as `{?New_Field_x7k2}` can become `{?PO_Number}`. Keys use letters, numbers,
+  and underscores and must be unique, ignoring case. Renaming a key requires **Save as New
+  Version**, which updates every matching tag in HTML and Canvas templates, including the
+  header, footer, and fallback text. For uploaded Word, PowerPoint, and PDF templates, update
+  the tag in the source file and upload the replacement before saving the new key.
+- **Signing requests keep their signer inputs (#539).** A request now captures its signer
+  input configuration when it is sent. Renaming or editing fields on the template no longer
+  changes the inputs, merge tags, record writeback, or Certificate of Completion of requests
+  that are already out for signature. Requests that were open before this release keep their
+  previous configuration the first time the template's signer inputs change.
+  [Issue #539](https://github.com/Portwood-Global-Solutions/Portwood/issues/539) ·
+  [PR #575](https://github.com/Portwood-Global-Solutions/Portwood/pull/575)
+
 ## v3.65.0 — iPhone signing in Screen Flows
 
 Released 2026-11-21 · `04tVx000001FJD3IAO` (build 3.65.0-1) · ancestor 3.64.0-1 · 79% package coverage
@@ -204,23 +223,6 @@ Seventeen PRs land together. People who are already signed in can now review and
 ## v3.63.0 — Upgrade hotfix
 
 Released 2026-11-05 · `04tVx000001CfejIAC`. Upgrades from an earlier package could roll back during the 3.62 post-install script. The hotfix allows the upgrade to complete. See [the release notes](https://github.com/Portwood-Global-Solutions/Portwood/releases/tag/v3.63.0).
-
-### Added
-
-- **Rename signer input merge tags (#539).** Edit Template → **Signer Inputs** now shows an
-  editable **Merge Tag Key** beside each field, separate from the label the signer sees, so
-  a tag such as `{?New_Field_x7k2}` can become `{?PO_Number}`. Keys use letters, numbers,
-  and underscores and must be unique, ignoring case. Renaming a key requires **Save as New
-  Version**, which updates every matching tag in HTML and Canvas templates, including the
-  header, footer, and fallback text. For uploaded Word, PowerPoint, and PDF templates, update
-  the tag in the source file and upload the replacement before saving the new key.
-- **Signing requests keep their signer inputs (#539).** A request now captures its signer
-  input configuration when it is sent. Renaming or editing fields on the template no longer
-  changes the inputs, merge tags, record writeback, or Certificate of Completion of requests
-  that are already out for signature. Requests that were open before this release keep their
-  previous configuration the first time the template's signer inputs change.
-  [Issue #539](https://github.com/Portwood-Global-Solutions/Portwood/issues/539) ·
-  [PR #575](https://github.com/Portwood-Global-Solutions/Portwood/pull/575)
 
 ## v3.62.0 — Resend and revoke signatures, reusable terms and snippets, PDF merge Flow action, and version-activation fixes
 
