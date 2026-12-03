@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Rich text in Word templates keeps the template's styling (#375).** When a Word template
+  merged a Rich Text field, the value ignored the font, size, and color set on its merge tag
+  and came out in a plain default style, while a plain-text field in the same spot looked
+  right. Text after the tag on the same line could also lose its styling. Rich text values
+  now take the merge tag's font, size, and color on every line they produce, and the text
+  after the tag keeps its original look. Formatting written inside the rich text itself,
+  such as bold or a custom color, still takes priority, and links stay blue and underlined.
+  Paragraph layout such as indentation and spacing is not copied from the tag's paragraph.
+  Plain-text fields, Excel, and PowerPoint output are unchanged.
+
 ## v3.62.0 — Resend and revoke signatures, reusable terms and snippets, PDF merge Flow action, and version-activation fixes
 
 Released 2026-11-05 · `04tVx000001CeFdIAK` (build 3.62.0-1) · ancestor 3.61.0 · 2,292 tests,
