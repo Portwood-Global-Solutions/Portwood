@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **Simpler forms for reporting a problem, suggesting an idea or asking for help on GitHub.**
+  The three long Markdown issue templates are replaced with short guided forms. **Report a
+  problem** asks one required question, "What happened?", and an optional "What did you
+  expect?". **Suggest an idea** asks what you would like to do and how you do it today, and
+  **Ask for help** asks where you are stuck and what you have tried. Each form opens with a
+  reminder that issues are public, so use made-up examples and leave out names, customer
+  documents and Salesforce links. The existing `bug`, `enhancement` and `question` labels are
+  still applied, and the contributor guide links to the new forms. This changes GitHub only;
+  nothing in the Salesforce package changes.
+  [PR #594](https://github.com/Portwood-Global-Solutions/Portwood/pull/594)
+
 ## v3.65.0 — iPhone signing in Screen Flows
 
 Released 2026-11-21 · `04tVx000001FJD3IAO` (build 3.65.0-1) · ancestor 3.64.0-1 · 79% package coverage
