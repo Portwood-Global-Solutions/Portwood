@@ -31,6 +31,8 @@ Packets and PDF combines are download workflows. If the result also belongs on t
 
 For a packet that needs signatures, use the [template signing workflow](#sign-template) instead of treating a combined unsigned download as a completed signing request.
 
+Use [Merge PDFs in Flow](#merge-pdfs-flow) to create a Salesforce File from existing file versions and return its IDs to an automation.
+
 #### Automatically include PDFs from a template
 
 Open an existing template and select **PDF Attachments**. Find a Salesforce File
