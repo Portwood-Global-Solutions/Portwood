@@ -21,11 +21,13 @@
  */
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { check, skip, suiteResult, SEVERITY } from '../lib/report.mjs';
 // Shared with record-pages — see lib/field-policy.mjs for why.
 import { visibilityWaiver, isForbidden, LAYOUT_FORBIDDEN as SHARED_FORBIDDEN } from '../lib/field-policy.mjs';
 
-const ROOT = new URL('../../../force-app/main/default/', import.meta.url).pathname;
+// fileURLToPath, not .pathname: on Windows .pathname is /c:/... and the folder is never found.
+const ROOT = fileURLToPath(new URL('../../../force-app/main/default/', import.meta.url));
 
 /**
  * Fields deliberately absent from a page layout, with the reason. Keyed
@@ -39,6 +41,7 @@ const LAYOUT_WAIVERS = {
     'DocGen_Template__c.Footer_Html__c': 'edited in the Designer footer band',
     'DocGen_Template__c.Query_Config__c': 'edited by the visual query builder',
     'DocGen_Template__c.Form_Fields_Config__c': 'edited by the Signer Inputs tab',
+    'DocGen_Template__c.Pdf_Attachments__c': 'edited by the PDF Attachments tab',
     'DocGen_Template__c.Specific_Record_Ids__c': 'set by the sharing panel',
     'DocGen_Template__c.Record_Filter__c': 'set by the filter builder',
     'DocGen_Job__c.Browser_Merge__c': 'set by bulk submission and displayed by the bulk runner',
@@ -83,10 +86,11 @@ const CUSTOM_SETTINGS = new Set();
 
 /** The ordered index and async identifiers are writable only through the browser PDF job. */
 function isPrivateBrowserPdfField(object, field) {
-    return object === 'DocGen_Browser_Pdf_Block__c' ||
-        (object === 'DocGen_Job__c' && ['Browser_Batch_Id__c', 'Browser_Revision__c'].includes(field));
+    return (
+        object === 'DocGen_Browser_Pdf_Block__c' ||
+        (object === 'DocGen_Job__c' && ['Browser_Batch_Id__c', 'Browser_Revision__c'].includes(field))
+    );
 }
-
 
 function xmlValues(xml, tag) {
     const out = [];
@@ -231,7 +235,8 @@ export async function run() {
             }
 
             // --- described? ---
-            const described = /<description>/.test(fieldXml) || /<inlineHelpText>/.test(fieldXml);
+            // Prettier may wrap the closing ">" onto the next line (<description\n    >text).
+            const described = /<description\s*>/.test(fieldXml) || /<inlineHelpText\s*>/.test(fieldXml);
             checks.push(
                 check(
                     `${obj}.${field} has a description or help text`,
