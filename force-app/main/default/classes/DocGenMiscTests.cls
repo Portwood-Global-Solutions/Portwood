@@ -11104,7 +11104,11 @@ private class DocGenMiscTests {
         System.assertEquals(null, DocGenService.toExcelNumberLiteral(1234567890123456L), '16 digits stay text');
         System.assertEquals('1.50', DocGenService.toExcelNumberLiteral(Decimal.valueOf('1.50')));
         System.assertEquals(null, DocGenService.toExcelNumberLiteral(Decimal.valueOf('0.1234567890123456')));
-        System.assertEquals(3, DocGenService.excelSignificantDigits('-0.00120'));
+        System.assertEquals(
+            2,
+            DocGenService.excelSignificantDigits('-0.00120'),
+            'leading and trailing zeros do not count'
+        );
     }
 
     @IsTest
