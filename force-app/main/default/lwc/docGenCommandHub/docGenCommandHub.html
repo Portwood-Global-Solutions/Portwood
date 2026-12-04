@@ -103,7 +103,11 @@
                         <p>Manage your document designs and create new ones.</p>
                     </div>
                     <div class="panel-body">
-                        <c-doc-gen-admin initial-tab="list" onmanagebrands={handleShowBrands}></c-doc-gen-admin>
+                        <c-doc-gen-admin
+                            initial-tab="list"
+                            template-id={deepLinkTemplateId}
+                            onmanagebrands={handleShowBrands}
+                        ></c-doc-gen-admin>
                     </div>
                 </template>
 

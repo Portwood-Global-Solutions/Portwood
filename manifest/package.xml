@@ -151,6 +151,8 @@
         <members>DocGenTemplateLinter</members>
         <members>DocGenTemplateLinterTest</members>
         <members>DocGenTemplateManager</members>
+        <members>DocGenTemplateRecordController</members>
+        <members>DocGenTemplateRecordControllerTest</members>
         <members>DocGenTests</members>
         <members>DocGenTimeFormatTest</members>
         <members>DocGenUploadedPdfFeatureTest</members>
@@ -191,6 +193,7 @@
     <types>
         <members>DocGenSignOut</members>
         <members>DocGenVerifyApp</members>
+        <members>docGenTemplateRecordEditor</members>
         <name>AuraDefinitionBundle</name>
     </types>
     <types>

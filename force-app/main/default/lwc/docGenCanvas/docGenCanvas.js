@@ -2448,7 +2448,11 @@ export default class DocGenCanvas extends LightningElement {
      * Compared by serializing rather than by tracking a dirty flag through every
      * mutation — a flag has to be set at each of the a dozen places that change the
      * document, and the one that gets missed is the one that loses someone's work.
+     *
+     * Public (#596) so the template record page can warn before leaving with unsaved
+     * canvas edits. The component is not exposed, so this adds no packaged API.
      */
+    @api
     get hasUnsavedChanges() {
         if (this._savedHtml == null) {
             return this.boxCount > 0;

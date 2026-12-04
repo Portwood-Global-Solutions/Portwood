@@ -1,7 +1,10 @@
 import { LightningElement, track, wire } from 'lwc';
+import { CurrentPageReference } from 'lightning/navigation';
 import getOrgId from '@salesforce/apex/DocGenController.getOrgId';
 import canManageButtons from '@salesforce/apex/DocGenButtonAdminController.canManageButtons';
 import DOCGEN_LOGO from '@salesforce/resourceUrl/DocGenLogo';
+
+const HUB_SECTIONS = ['templates', 'bulk', 'signatures', 'assets', 'buttons', 'sendEmail', 'email', 'brands', 'help'];
 
 export default class DocGenCommandHub extends LightningElement {
     logoUrl = DOCGEN_LOGO;
@@ -13,6 +16,29 @@ export default class DocGenCommandHub extends LightningElement {
     // user without class access gets a rejected promise → tab stays hidden.
     @track showButtonsTab = false;
     buttonAccessPending = true;
+    // #596 — a link from a template record page: open that template's editor.
+    deepLinkTemplateId;
+
+    // #596 — ?c__templateId=… opens a template; ?c__section=… picks a sidebar section.
+    // A subscriber org namespaces the keys (portwoodglobal__templateId), so match on
+    // the suffix rather than one literal key.
+    @wire(CurrentPageReference)
+    wiredPageRef(pageRef) {
+        const state = (pageRef && pageRef.state) || {};
+        const pick = (name) => {
+            const key = Object.keys(state).find((k) => k === 'c__' + name || k.endsWith('__' + name));
+            return key ? state[key] : undefined;
+        };
+        const section = pick('section');
+        if (section && HUB_SECTIONS.includes(section)) {
+            this.activeSection = section;
+        }
+        const templateId = pick('templateId');
+        if (templateId) {
+            this.activeSection = 'templates';
+            this.deepLinkTemplateId = templateId;
+        }
+    }
 
     connectedCallback() {
         canManageButtons()

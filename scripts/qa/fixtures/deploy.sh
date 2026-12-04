@@ -46,5 +46,31 @@ with open(path, 'w', encoding='utf-8') as fh:
 PY
 done
 
+# Portwood's own objects carry the namespace too (#596: the template record page).
+# In a namespaced org, DocGen_Template__c is portwoodglobal__DocGen_Template__c — in
+# the page's sobjectType, the object file's name and package.xml.
+if [[ -n "$NS" ]]; then
+    python3 - "$STAGE" "$NS" <<'PY'
+import os, re, sys
+stage, ns = sys.argv[1], sys.argv[2]
+for root, _, files in os.walk(stage):
+    for name in files:
+        path = os.path.join(root, name)
+        if name.endswith(('.flexipage', 'package.xml')):
+            with open(path, encoding='utf-8') as fh:
+                xml = fh.read()
+            if name.endswith('.flexipage'):
+                xml = re.sub(r'<sobjectType>(DocGen_\w+__c)</sobjectType>',
+                             lambda m: f'<sobjectType>{ns}__{m.group(1)}</sobjectType>', xml)
+            else:
+                xml = re.sub(r'<members>(DocGen_\w+__c)</members>',
+                             lambda m: f'<members>{ns}__{m.group(1)}</members>', xml)
+            with open(path, 'w', encoding='utf-8') as fh:
+                fh.write(xml)
+        if root.endswith('objects') and name.startswith('DocGen_') and name.endswith('__c.object'):
+            os.rename(path, os.path.join(root, f'{ns}__{name}'))
+PY
+fi
+
 echo "Deploying QA UI fixtures to $ORG (component prefix: $PREFIX:) …"
 sf project deploy start --target-org "$ORG" --metadata-dir "$STAGE" --wait 20
