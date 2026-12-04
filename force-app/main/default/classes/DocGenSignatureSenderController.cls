@@ -117,6 +117,11 @@ public with sharing class DocGenSignatureSenderController {
         // label. Set from an `:inline` style suffix on the tag (e.g. {@Signature_Buyer:1:Full:inline}).
         @AuraEnabled
         public Boolean renderInline = false;
+        // Date placements only: 'local' (each signer's browser locale) or a locale code such as
+        // 'en-GB' (that format for every signer). Null keeps the default "November 13, 2026".
+        // Set from a suffix on the tag, e.g. {@Signature_Buyer:1:Date:local}. See DocGenSignatureDateFormatter.
+        @AuraEnabled
+        public String dateFormat;
 
         public PlacementInfo(String role, Integer sequence, String placementType, String tagText) {
             this.role = role;
@@ -333,10 +338,10 @@ public with sharing class DocGenSignatureSenderController {
             String roleName = sigMatch.group(1).replaceAll('_', ' ');
             Integer seq = sigMatch.group(2) != null ? Integer.valueOf(sigMatch.group(2)) : 1;
 
-            // The type segment (group 3) may carry a colon-joined render-style suffix,
-            // e.g. "Full:inline" or "Date:inline" (the regex's [^}]+ keeps the inner
-            // colons). First token = the placement type; an "inline" token anywhere
-            // after it forces the compact in-place mark.
+            // The type segment (group 3) may carry colon-joined suffixes, e.g. "Full:inline",
+            // "Date:local" or "Date:en-GB:inline" (the regex's [^}]+ keeps the inner colons).
+            // First token = the placement type; an "inline" token anywhere after it forces the
+            // compact in-place mark; on a Date, a "local" or locale-code token sets the date format.
             String typeRaw = sigMatch.group(3) != null ? sigMatch.group(3) : 'Full';
             Boolean renderInline = false;
             String pType = 'Full';
@@ -344,19 +349,25 @@ public with sharing class DocGenSignatureSenderController {
             if (!typeParts.isEmpty() && String.isNotBlank(typeParts[0])) {
                 pType = typeParts[0].trim();
             }
-            for (Integer ti = 1; ti < typeParts.size(); ti++) {
-                if (typeParts[ti].trim().equalsIgnoreCase('inline')) {
-                    renderInline = true;
-                }
-            }
 
             // Normalize type
             if (pType != 'Full' && pType != 'Initials' && pType != 'Date' && pType != 'DatePick') {
                 pType = 'Full';
             }
 
+            String dateFormat = null;
+            for (Integer ti = 1; ti < typeParts.size(); ti++) {
+                String token = typeParts[ti].trim();
+                if (token.equalsIgnoreCase('inline')) {
+                    renderInline = true;
+                } else if (pType == 'Date' && dateFormat == null) {
+                    dateFormat = DocGenSignatureDateFormatter.normalizeDateFormat(token);
+                }
+            }
+
             PlacementInfo pi = new PlacementInfo(roleName, seq, pType, sigMatch.group(0));
             pi.renderInline = renderInline;
+            pi.dateFormat = dateFormat;
             placements.add(pi);
         }
 
@@ -1743,6 +1754,7 @@ public with sharing class DocGenSignatureSenderController {
                     Sequence_Order__c = p.sequence,
                     Placement_Type__c = p.placementType,
                     Render_Inline__c = p.renderInline,
+                    Date_Format__c = p.dateFormat,
                     Status__c = 'Pending',
                     Tag_Text__c = sentinels[i]
                 )
@@ -1758,6 +1770,7 @@ public with sharing class DocGenSignatureSenderController {
                     'Sequence_Order__c',
                     'Placement_Type__c',
                     'Render_Inline__c',
+                    'Date_Format__c',
                     'Status__c',
                     'Tag_Text__c'
                 }
@@ -2005,6 +2018,7 @@ public with sharing class DocGenSignatureSenderController {
                     Sequence_Order__c = p.sequence,
                     Placement_Type__c = p.placementType,
                     Render_Inline__c = p.renderInline,
+                    Date_Format__c = p.dateFormat,
                     Status__c = 'Pending',
                     Tag_Text__c = allSentinels[i]
                 )
@@ -2020,6 +2034,7 @@ public with sharing class DocGenSignatureSenderController {
                     'Sequence_Order__c',
                     'Placement_Type__c',
                     'Render_Inline__c',
+                    'Date_Format__c',
                     'Status__c',
                     'Tag_Text__c'
                 }
@@ -2456,6 +2471,8 @@ public with sharing class DocGenSignatureSenderController {
             plc.Sequence_Order__c = p.sequence;
             plc.Placement_Type__c = p.placementType;
             plc.Render_Inline__c = p.renderInline;
+
+            plc.Date_Format__c = p.dateFormat;
             plc.Status__c = 'Pending';
             plc.Tag_Text__c = p.tagText;
             placementRecords.add(plc);
@@ -2472,6 +2489,7 @@ public with sharing class DocGenSignatureSenderController {
                     'Sequence_Order__c',
                     'Placement_Type__c',
                     'Render_Inline__c',
+                    'Date_Format__c',
                     'Status__c',
                     'Tag_Text__c'
                 }

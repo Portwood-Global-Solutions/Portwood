@@ -587,7 +587,7 @@ export function buildAiPrompt(shape, options) {
         '- Page numbers: {PageNumber} and {TotalPages} work ONLY in the template’s Header HTML / Footer HTML fields, never in the body — do not put them in the document you write; mention them to the user instead if they ask for page numbering.'
     );
     lines.push(
-        '- E-signature placeholders (only if asked for a signable document): {@Signature_RoleName:1:Full}, {@Signature_RoleName:1:Initials}, {@Signature_RoleName:1:Date}, {@Signature_RoleName:1:DatePick}. Role is any string (underscores become spaces), then the signing order, then the type. Add :inline as a final suffix for a compact in-place mark instead of a stamp card. When the number of signers varies, use the {#Signatures} ... {/Signatures} loop instead of fixed role tags.'
+        '- E-signature placeholders (only if asked for a signable document): {@Signature_RoleName:1:Full}, {@Signature_RoleName:1:Initials}, {@Signature_RoleName:1:Date}, {@Signature_RoleName:1:DatePick}. Role is any string (underscores become spaces), then the signing order, then the type. Add :inline as a final suffix for a compact in-place mark instead of a stamp card. On a Date tag, add :local to print the date in the format of each signer browser language (e.g. 13 November 2026 for a UK browser), or a locale code such as :en-GB to use one format for every signer. When the number of signers varies, use the {#Signatures} ... {/Signatures} loop instead of fixed role tags.'
     );
     lines.push(
         '- Signature, initials and date tags work in the main template body or inside a shared snippet. Portwood expands snippets before it finds signing fields. A tag that appears in both the snippet and the template becomes two signing fields, so place each tag once.'
@@ -1467,7 +1467,19 @@ export function buildTagPalette(shape) {
                 key: 'sig_date',
                 label: 'Signed date (Customer)',
                 snippet: '{@Signature_Customer:1:Date}',
-                title: 'Auto-filled when signed'
+                title: 'Auto-filled when signed — November 13, 2026'
+            },
+            {
+                key: 'sig_date_local',
+                label: "Signed date (signer's format)",
+                snippet: '{@Signature_Customer:1:Date:local}',
+                title: "Auto-filled in each signer's browser language — 13 November 2026 (UK), November 13, 2026 (US)"
+            },
+            {
+                key: 'sig_date_fixed',
+                label: 'Signed date (UK format)',
+                snippet: '{@Signature_Customer:1:Date:en-GB}',
+                title: 'Auto-filled in one fixed format for every signer — 13 November 2026. Change en-GB to en-US, fr, de, es, it, pt or nl.'
             },
             {
                 key: 'sig_init',

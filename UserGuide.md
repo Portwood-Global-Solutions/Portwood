@@ -5879,7 +5879,9 @@ See [§10](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/UserG
 {@Signature_Buyer}                  v2 — typed full signature (default)
 {@Signature_Buyer:1:Full}           v3 — role=Buyer, order=1, type=Full signature
 {@Signature_Buyer:1:Initials}       v3 — initials
-{@Signature_Buyer:1:Date}           v3 — auto-filled signed date
+{@Signature_Buyer:1:Date}           v3 — auto-filled signed date ("November 13, 2026")
+{@Signature_Buyer:1:Date:local}     v3 — signed date in each signer's own format ("13 November 2026" in the UK)
+{@Signature_Buyer:1:Date:en-GB}     v3 — signed date in one fixed format for every signer
 {@Signature_Buyer:1:DatePick}       v3 — user-chosen date
 {@Signature_Loan_Officer:2:Full}    Role names with underscores for multi-word
 {@Signature_Buyer:1:Full:inline}    v3 — compact in-place mark, no stamp card (tight layouts)
@@ -5889,6 +5891,21 @@ See [§10](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/UserG
 - **Order**: sequence number per-role (optional, defaults to 1). Used for sequential signing and multi-placement per signer.
 - **Type**: `Full` | `Initials` | `Date` | `DatePick` (optional, defaults to `Full`).
 - **Style** (optional): add `:inline` as a final suffix (e.g. `{@Signature_Buyer:1:Full:inline}`, `{@Signature_Buyer:1:Date:inline}`) to render a **compact in-place mark** instead of the stamp card. See [§10.7.2](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/UserGuide.md#1072-stamp-card-vs-inline--how-a-signature-renders).
+- **Date format** (optional, `Date` only): the signed date is always the signer's own calendar day, in their time zone. A suffix chooses how it is written:
+
+    | Tag                               | Signer's browser | Prints            |
+    | --------------------------------- | ---------------- | ----------------- |
+    | `{@Signature_Buyer:1:Date}`       | any              | November 13, 2026 |
+    | `{@Signature_Buyer:1:Date:local}` | English (US)     | November 13, 2026 |
+    | `{@Signature_Buyer:1:Date:local}` | English (UK)     | 13 November 2026  |
+    | `{@Signature_Buyer:1:Date:local}` | German           | 13. November 2026 |
+    | `{@Signature_Buyer:1:Date:en-GB}` | any              | 13 November 2026  |
+    - `:local` follows the signer's **browser language setting**, not the country they are in. A UK signer whose browser is set to US English gets the US format.
+    - Dates are always written in **long form** with the month spelled out, so readers in other countries can't misread 03/04 as 3 April or March 4.
+    - Supported languages: English, French, German, Spanish, Italian, Portuguese and Dutch. Month names are built in, so they don't depend on the signing site's language. Other browser languages fall back to US English.
+    - **Several signers on one document:** with `:local`, each signer's date uses their own format, so one document can show two styles. To keep one style, use a fixed locale such as `:en-GB` or `:en-US` on every Date tag.
+    - Combine with `:inline` in any order, e.g. `{@Signature_Buyer:1:Date:local:inline}`.
+    - Date fields that a sender places on an uploaded PDF use the default format.
 
 Pre-signing, tags are preserved in the output (not replaced). Post-signing, each tag position carries the signer's mark as a **stamp card** — drawn ink or typed name in a signature font, with a "Signed by X · date" caption (see §10.10). Date tags stamp the signed date as text.
 

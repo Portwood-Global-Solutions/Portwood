@@ -121,6 +121,8 @@
         <members>DocGenSetupControllerTest</members>
         <members>DocGenSharingTests</members>
         <members>DocGenSignatureController</members>
+        <members>DocGenSignatureDateFormatter</members>
+        <members>DocGenSignatureDateFormatterTest</members>
         <members>DocGenSignatureEmailService</members>
         <members>DocGenSignatureExpiry</members>
         <members>DocGenSignatureFinalizer</members>
@@ -315,6 +317,7 @@
         <members>DocGen_Signature_Audit__c.Verification_Method__c</members>
         <members>DocGen_Signature_PDF__e.Request_Id__c</members>
         <members>DocGen_Signature_PDF__e.Signer_Id__c</members>
+        <members>DocGen_Signature_Placement__c.Date_Format__c</members>
         <members>DocGen_Signature_Placement__c.Document_Index__c</members>
         <members>DocGen_Signature_Placement__c.PDF_Height__c</members>
         <members>DocGen_Signature_Placement__c.PDF_Page__c</members>

@@ -34,6 +34,7 @@ import {
     safeColor,
     hexToRgba,
     safeUrl,
+    signerDateContext,
     MAX_COMPOSITE_BASE64_CHARS
 } from './signerCore';
 import { createDrawPad } from './drawPad';
@@ -971,7 +972,13 @@ export default class DocGenFlowSigner extends LightningElement {
 
     async _autoDate(spot, openNext) {
         try {
-            const placements = await signPlacement({ token: this._token, placementId: spot.placement.id, value: '' });
+            // A Date carries no typed value — send the signer's time zone and locale so the server
+            // stamps their local date (#549) in their format when the tag asks for it.
+            const placements = await signPlacement({
+                token: this._token,
+                placementId: spot.placement.id,
+                value: signerDateContext()
+            });
             this._syncPlacements(placements);
             spot.signed = true;
             spot.imageData = null;
