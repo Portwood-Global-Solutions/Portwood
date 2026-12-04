@@ -2,6 +2,10 @@
 
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
+Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage
+
+Large documents can now be opened and signed, and every signature send path refuses a document over 8 MB with a clear reason. Bulk Generation can merge a large run into one PDF in the browser and can run from a saved Salesforce report. A template can attach standard PDFs before or after the generated document, the **Generate Document** Flow action can save its output as a new version of an existing file, and Excel formulas, merges and print areas follow the rows a loop adds.
+
 The automatic signed date now shows the day it was where the signer was, not the next day in GMT. Template authors can also print that date in each signer's own format, such as "13 November 2026" in the UK and "November 13, 2026" in the US, or choose one format for everyone. [Issue #549](https://github.com/Portwood-Global-Solutions/Portwood/issues/549)
 
 ### Added
