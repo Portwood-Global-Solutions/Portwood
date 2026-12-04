@@ -418,6 +418,16 @@ Seventeen PRs land together. People who are already signed in can now review and
 
 Released 2026-11-05 · `04tVx000001CfejIAC`. Upgrades from an earlier package could roll back during the 3.62 post-install script. The hotfix allows the upgrade to complete. See [the release notes](https://github.com/Portwood-Global-Solutions/Portwood/releases/tag/v3.63.0).
 
+- **Custom fonts from Static Resources now load in the Designer preview (part of #481, PR #567).**
+  A template's `@font-face` rule can point at a Static Resource with a full
+  `https://<org>.my.salesforce.com/resource/...` URL. The Designer runs on the
+  `lightning.force.com` domain, so the browser blocked that request (a CORS or 404 error),
+  and the preview showed a fallback font such as Arial. The preview now loads those fonts
+  from the Lightning domain. URLs that point at another org or an outside website are
+  blocked in the preview. Embedded `data:` fonts and relative `/resource/...` URLs are
+  unchanged. The saved template keeps its original URLs; only the live preview is
+  rewritten. Generated documents are not affected.
+
 ## v3.62.0 — Resend and revoke signatures, reusable terms and snippets, PDF merge Flow action, and version-activation fixes
 
 Released 2026-11-05 · `04tVx000001CeFdIAK` (build 3.62.0-1) · ancestor 3.61.0 · 2,292 tests,

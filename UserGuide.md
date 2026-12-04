@@ -1485,6 +1485,16 @@ Only approved faces become available for new selections. Upload regular, bold, a
 - **HTML source:** Copy the face's verified font tag from its detail panel and use it in a quoted inline `style` attribute. API-name tags such as `{%font:poppins-bold}` remain portable across environments.
 - **Imported Word/HTML:** Portwood can match an approved face to the declared family, weight, and style. Check the generated PDF to confirm the match.
 
+#### Fonts from a Static Resource in the Designer preview
+
+An imported HTML template can load a font from your org's Static Resources with an `@font-face` rule. The Designer preview loads that font from the Lightning domain, so it shows correctly even when the rule uses the full `https://<your-domain>.my.salesforce.com/resource/...` address.
+
+- The saved template keeps the address exactly as you wrote it. Only the preview changes it.
+- The preview does not load font addresses that point at another org or an outside website. It shows a fallback font for those instead.
+- Embedded `data:` fonts and relative `/resource/...` addresses load as before.
+
+The preview only shows how the page looks. Check the generated PDF too, and use an approved face when the PDF must use the font.
+
 #### Replace or stop using a face
 
 Retire a face to remove it from new selections while preserving existing template revisions. Retired faces can be deleted when they are no longer needed. Do not delete one until you have checked the templates that depend on it.
