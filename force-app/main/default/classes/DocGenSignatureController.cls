@@ -328,7 +328,7 @@ public without sharing class DocGenSignatureController {
         );
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signature_Request__c> reqs = [
-            SELECT Template__c, Template__r.Form_Fields_Config__c
+            SELECT Template__c, Form_Fields_Snapshot__c, Template__r.Form_Fields_Config__c
             FROM DocGen_Signature_Request__c
             WHERE Id = :requestId
             WITH SYSTEM_MODE
@@ -339,7 +339,7 @@ public without sharing class DocGenSignatureController {
         }
 
         List<DocGenFieldWritebackService.FormFieldDef> defs = DocGenFieldWritebackService.parseConfig(
-            reqs[0].Template__r.Form_Fields_Config__c
+            DocGenFieldWritebackService.requestConfig(reqs[0])
         );
         // #601 — a signer may only answer the inputs they own; any other signer's
         // keys in the payload are dropped by validateAndClean, so answers can never
@@ -527,6 +527,7 @@ public without sharing class DocGenSignatureController {
                 Signature_Request__r.Template__c,
                 Signature_Request__r.Template__r.Name,
                 Signature_Request__r.Template__r.Form_Fields_Config__c,
+                Signature_Request__r.Form_Fields_Snapshot__c,
                 Signature_Request__r.Template__r.Hide_Signer_Decline__c,
                 Signature_Request__r.Template__r.Signature_Type_Only__c
             FROM DocGen_Signer__c
@@ -1008,8 +1009,11 @@ public without sharing class DocGenSignatureController {
         // first signer), each pre-filled with the related record's current value of its
         // Mapped Field so the signer can confirm or edit it.
         if (parentReq.Template__c != null && parentReq.Template__r != null) {
+            // #539 — read the configuration captured at send time (falls back to the live
+            // template for requests sent before snapshots), so a key renamed or an input
+            // reassigned after sending cannot change what this signer is served.
             List<DocGenFieldWritebackService.FormFieldDef> allDefs = DocGenFieldWritebackService.parseConfig(
-                parentReq.Template__r.Form_Fields_Config__c
+                DocGenFieldWritebackService.requestConfig(parentReq)
             );
             // Inputs whose {?key} tag is not placed in the document are hidden too
             // (unless they Write Back or go On Certificate — see shownDefs).
