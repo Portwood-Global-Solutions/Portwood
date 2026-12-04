@@ -166,6 +166,23 @@ The automatic signed date now shows the day it was where the signer was, not the
   The saved PDFs keep their original pages. Flows can request the same output through
   **Portwood: Bulk Generate** by setting **Merge PDFs in Browser** to True.
   [PR #542](https://github.com/Portwood-Global-Solutions/Portwood/pull/542)
+- V3 query trees can join a child through a lookup on its parent using `parentKeyField`, and
+  merge one matching record as an object with `single: true`. The visual query builder preserves
+  these settings when saving. Child queries now select their lookup field only once (#452).
+- **Document zoom controls on the signing page (#424).** Zoom out, zoom in and **Fit width**
+  buttons sit above the document and show the current zoom level, giving a one-tap alternative
+  to pinching. On a computer, Ctrl/Command + mouse wheel zooms around the pointer, and `+`, `-`
+  and `0` zoom in, out and back to fit while the document has focus. Signature fields scale
+  with the page and still stamp at exactly the same spot on the signed PDF. Your browser's own
+  zoom remains available for accessibility.
+- **Show the currency code instead of the symbol (#296).** Add `:iso` to the end of a
+  currency tag to print the ISO code where the symbol would appear, so currencies that share
+  a symbol can be told apart. `{Amount:currency:SEK:iso}` prints `SEK 1,000.00`, where
+  `{Amount:currency:SEK}` prints `kr 1,000.00` — the same symbol Norwegian (NOK) and Danish
+  (DKK) krone use. Works with a locale (`{Amount:currency:SEK:sv_SE:iso}`), with the
+  record's own currency (`{Amount:currency:auto:iso}`), with `:convert`, and with aggregate
+  tags such as `{SUM:Items.Price:currency:auto:iso}`. Opt-in per tag; existing templates are
+  unchanged.
 
 ### Changed
 
@@ -290,6 +307,60 @@ The automatic signed date now shows the day it was where the signer was, not the
   positions, and chart data ranges.
   [Issue #669](https://github.com/Portwood-Global-Solutions/Portwood/issues/669) ·
   [PR #673](https://github.com/Portwood-Global-Solutions/Portwood/pull/673)
+- **Custom fonts from Static Resources now load in the Designer preview (part of #481, PR #567).**
+  A template's `@font-face` rule can point at a Static Resource with a full
+  `https://<org>.my.salesforce.com/resource/...` URL. The Designer runs on the
+  `lightning.force.com` domain, so the browser blocked that request (a CORS or 404 error),
+  and the preview showed a fallback font such as Arial. The preview now loads those fonts
+  from the Lightning domain. URLs that point at another org or an outside website are
+  blocked in the preview. Embedded `data:` fonts and relative `/resource/...` URLs are
+  unchanged. The saved template keeps its original URLs; only the live preview is
+  rewritten. Generated documents are not affected.
+- **Repeating table rows survive editing in the HTML Designer (#481, PR #566).** A loop or
+  condition tag placed between table rows or cells, such as `{#Contacts}` before a `<tr>` or
+  `{#IF …}`/`{:else}` between two `<td>` cells, was moved above the table as soon as the
+  template opened in the Visual view. The PDF then printed an empty table or one blank row
+  with no error, so the output looked complete when it was missing every child record. The
+  Designer now keeps these tags in place by storing them as HTML comments
+  (`<!--{#Contacts}-->`), which the merge engine still reads, so each row and conditional cell
+  repeats correctly after any number of Visual and Code round trips. In the Visual view these
+  tags are hidden rather than shown as pills. A template that was saved while broken keeps its
+  misplaced tags: paste the original HTML back in and save it again. Templates with a running
+  header or footer are not covered yet, and the custom font and slow PDF preview parts of
+  #481 are tracked separately.
+- **Button Builder lists every active record type (#459).** The record type picker in
+  **Portwood → Buttons** now shows all active record types for the selected object, not only
+  the ones assigned to the administrator's own profile. Button rules apply to the whole
+  organization, so an administrator can now limit a button to any active record type without
+  typing its developer name into the button's custom metadata record. Inactive and Master
+  record types are still hidden.
+- **Signing actions stay on screen when you zoom the document on a phone (#424).** Pinching
+  the PDF on the signing page used to zoom the whole page, so the Decline, Next field and Sign
+  bar grew with it and slid off the screen; signers had to zoom back out to act. Pinching now
+  zooms only the document, around your fingers, while the action bar stays its normal size and
+  in place, in portrait and landscape. The document area scrolls on its own, and on a narrow
+  phone the "Signing as" line now sits above the buttons instead of wrapping one word per line.
+  [Issue #424](https://github.com/Portwood-Global-Solutions/Portwood/issues/424) ·
+  [PR #558](https://github.com/Portwood-Global-Solutions/Portwood/pull/558)
+- **Word templates keep every floating text box in a paragraph (#378).** When a Word
+  template's body, header, or footer held two or more floating text boxes in the same
+  paragraph, the PDF showed only the first one and silently dropped the rest, along with any
+  merge tags inside them. This was common in documents exported from LibreOffice, where a
+  footer is often built from one text box per line. Every text box now renders once, in its
+  original order, with its merge tags resolved. Pictures that sit in their own drawing render
+  once instead of twice, and a text box placed inside another text box flows inside its
+  outer box. Single-text-box and text-box-free templates render exactly as before, and Word
+  (.docx) output is unchanged. A picture that shares a paragraph with a floating text box is
+  still dropped; that case is tracked separately.
+- **Rich text in Word templates keeps the template's styling (#375).** When a Word template
+  merged a Rich Text field, the value ignored the font, size, and color set on its merge tag
+  and came out in a plain default style, while a plain-text field in the same spot looked
+  right. Text after the tag on the same line could also lose its styling. Rich text values
+  now take the merge tag's font, size, and color on every line they produce, and the text
+  after the tag keeps its original look. Formatting written inside the rich text itself,
+  such as bold or a custom color, still takes priority, and links stay blue and underlined.
+  Paragraph layout such as indentation and spacing is not copied from the tag's paragraph.
+  Plain-text fields, Excel, and PowerPoint output are unchanged.
 
 ## v3.65.0 — iPhone signing in Screen Flows
 
@@ -495,83 +566,6 @@ Seventeen PRs land together. People who are already signed in can now review and
 ## v3.63.0 — Upgrade hotfix
 
 Released 2026-11-05 · `04tVx000001CfejIAC`. Upgrades from an earlier package could roll back during the 3.62 post-install script. The hotfix allows the upgrade to complete. See [the release notes](https://github.com/Portwood-Global-Solutions/Portwood/releases/tag/v3.63.0).
-
-- **Custom fonts from Static Resources now load in the Designer preview (part of #481, PR #567).**
-  A template's `@font-face` rule can point at a Static Resource with a full
-  `https://<org>.my.salesforce.com/resource/...` URL. The Designer runs on the
-  `lightning.force.com` domain, so the browser blocked that request (a CORS or 404 error),
-  and the preview showed a fallback font such as Arial. The preview now loads those fonts
-  from the Lightning domain. URLs that point at another org or an outside website are
-  blocked in the preview. Embedded `data:` fonts and relative `/resource/...` URLs are
-  unchanged. The saved template keeps its original URLs; only the live preview is
-  rewritten. Generated documents are not affected.
-- **Repeating table rows survive editing in the HTML Designer (#481, PR #566).** A loop or
-  condition tag placed between table rows or cells, such as `{#Contacts}` before a `<tr>` or
-  `{#IF …}`/`{:else}` between two `<td>` cells, was moved above the table as soon as the
-  template opened in the Visual view. The PDF then printed an empty table or one blank row
-  with no error, so the output looked complete when it was missing every child record. The
-  Designer now keeps these tags in place by storing them as HTML comments
-  (`<!--{#Contacts}-->`), which the merge engine still reads, so each row and conditional cell
-  repeats correctly after any number of Visual and Code round trips. In the Visual view these
-  tags are hidden rather than shown as pills. A template that was saved while broken keeps its
-  misplaced tags: paste the original HTML back in and save it again. Templates with a running
-  header or footer are not covered yet, and the custom font and slow PDF preview parts of
-  #481 are tracked separately.
-- **Button Builder lists every active record type (#459).** The record type picker in
-  **Portwood → Buttons** now shows all active record types for the selected object, not only
-  the ones assigned to the administrator's own profile. Button rules apply to the whole
-  organization, so an administrator can now limit a button to any active record type without
-  typing its developer name into the button's custom metadata record. Inactive and Master
-  record types are still hidden.
-- V3 query trees can join a child through a lookup on its parent using `parentKeyField`, and
-  merge one matching record as an object with `single: true`. The visual query builder preserves
-  these settings when saving. Child queries now select their lookup field only once (#452).
-
-- **Signing actions stay on screen when you zoom the document on a phone (#424).** Pinching
-  the PDF on the signing page used to zoom the whole page, so the Decline, Next field and Sign
-  bar grew with it and slid off the screen; signers had to zoom back out to act. Pinching now
-  zooms only the document, around your fingers, while the action bar stays its normal size and
-  in place, in portrait and landscape. The document area scrolls on its own, and on a narrow
-  phone the "Signing as" line now sits above the buttons instead of wrapping one word per line.
-  [Issue #424](https://github.com/Portwood-Global-Solutions/Portwood/issues/424) ·
-  [PR #558](https://github.com/Portwood-Global-Solutions/Portwood/pull/558)
-
-- **Document zoom controls on the signing page (#424).** Zoom out, zoom in and **Fit width**
-  buttons sit above the document and show the current zoom level, giving a one-tap alternative
-  to pinching. On a computer, Ctrl/Command + mouse wheel zooms around the pointer, and `+`, `-`
-  and `0` zoom in, out and back to fit while the document has focus. Signature fields scale
-  with the page and still stamp at exactly the same spot on the signed PDF. Your browser's own
-  zoom remains available for accessibility.
-- **Word templates keep every floating text box in a paragraph (#378).** When a Word
-  template's body, header, or footer held two or more floating text boxes in the same
-  paragraph, the PDF showed only the first one and silently dropped the rest, along with any
-  merge tags inside them. This was common in documents exported from LibreOffice, where a
-  footer is often built from one text box per line. Every text box now renders once, in its
-  original order, with its merge tags resolved. Pictures that sit in their own drawing render
-  once instead of twice, and a text box placed inside another text box flows inside its
-  outer box. Single-text-box and text-box-free templates render exactly as before, and Word
-  (.docx) output is unchanged. A picture that shares a paragraph with a floating text box is
-  still dropped; that case is tracked separately.
-- **Rich text in Word templates keeps the template's styling (#375).** When a Word template
-  merged a Rich Text field, the value ignored the font, size, and color set on its merge tag
-  and came out in a plain default style, while a plain-text field in the same spot looked
-  right. Text after the tag on the same line could also lose its styling. Rich text values
-  now take the merge tag's font, size, and color on every line they produce, and the text
-  after the tag keeps its original look. Formatting written inside the rich text itself,
-  such as bold or a custom color, still takes priority, and links stay blue and underlined.
-  Paragraph layout such as indentation and spacing is not copied from the tag's paragraph.
-  Plain-text fields, Excel, and PowerPoint output are unchanged.
-
-### Added
-
-- **Show the currency code instead of the symbol (#296).** Add `:iso` to the end of a
-  currency tag to print the ISO code where the symbol would appear, so currencies that share
-  a symbol can be told apart. `{Amount:currency:SEK:iso}` prints `SEK 1,000.00`, where
-  `{Amount:currency:SEK}` prints `kr 1,000.00` — the same symbol Norwegian (NOK) and Danish
-  (DKK) krone use. Works with a locale (`{Amount:currency:SEK:sv_SE:iso}`), with the
-  record's own currency (`{Amount:currency:auto:iso}`), with `:convert`, and with aggregate
-  tags such as `{SUM:Items.Price:currency:auto:iso}`. Opt-in per tag; existing templates are
-  unchanged.
 
 ## v3.62.0 — Resend and revoke signatures, reusable terms and snippets, PDF merge Flow action, and version-activation fixes
 
