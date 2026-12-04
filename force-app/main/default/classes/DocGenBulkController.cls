@@ -19,6 +19,7 @@ public with sharing class DocGenBulkController {
                 'Base_Object_API__c',
                 'Description__c',
                 'Output_Format__c',
+                'Type__c',
                 'Query_Config__c',
                 'Test_Record_Id__c',
                 'Category__c',
@@ -47,6 +48,7 @@ public with sharing class DocGenBulkController {
                 Base_Object_API__c,
                 Description__c,
                 Output_Format__c,
+                Type__c,
                 Query_Config__c,
                 Test_Record_Id__c,
                 Category__c,
@@ -76,30 +78,7 @@ public with sharing class DocGenBulkController {
         if (String.isBlank(objectName)) {
             return 0;
         }
-        // Allowlist validation: object verified against Schema.getGlobalDescribe()
-        SObjectType objType = Schema.getGlobalDescribe().get(objectName);
-        if (objType == null) {
-            throw DocGenService.ahe('Invalid or inaccessible object.');
-        }
-        String sanitizedCondition = validatedJobCondition(objectName, condition);
-        // Allowlist validation: WHERE clause field names verified against Schema.describeSObjects() field map
-        // (a semi-join condition was already parsed field-by-field against Schema above)
-        if (String.isNotBlank(sanitizedCondition) && !DocGenBulkCondition.hasSubquery(condition)) {
-            Map<String, Schema.SObjectField> fieldMap = objType.getDescribe().fields.getMap();
-            validateWhereClauseFields(sanitizedCondition, fieldMap);
-        }
-        String query = 'SELECT Count() FROM ' + String.escapeSingleQuotes(objectName);
-        if (String.isNotBlank(sanitizedCondition)) {
-            query += ' WHERE ' + sanitizedCondition;
-        }
-        try {
-            // CxSAST: SOQL injection mitigated by Schema allowlist validation on object + WHERE field names verified against Schema.describeSObjects() field map + keyword blocklist + USER_MODE
-            return Database.countQuery(query, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection — object allowlist-validated against Schema.getGlobalDescribe(); condition fields allowlist-validated against Schema field map; USER_MODE enforced
-        } catch (QueryException e) {
-            // #535: a malformed value (e.g. RecordTypeId = '012XXXXXXXXXXXX') passes the field
-            // allowlist but fails in SOQL. Surface the platform's reason instead of a generic error.
-            throw DocGenService.ahe(e, 'The filter condition could not be run');
-        }
+        return countMatchingRecords(objectName, condition, null);
     }
 
     /**
@@ -232,45 +211,80 @@ public with sharing class DocGenBulkController {
         }
     }
 
-    /**
-     * A bulk job's own condition, made safe to append after WHERE.
-     *
-     * A condition with a semi-join/anti-join (`Id IN (SELECT AccountId FROM Contact …)`)
-     * goes through DocGenBulkCondition's parser, which validates every field path on both
-     * objects and returns the canonical fragment (#600). Every other condition keeps the
-     * keyword blocklist below, which rejects any SELECT and therefore every semi-join.
-     *
-     * Throws AuraHandledException — for @AuraEnabled callers only.
-     */
-    @TestVisible
-    private static String validatedJobCondition(String objectName, String condition) {
-        if (!DocGenBulkCondition.hasSubquery(condition)) {
-            return sanitizeCondition(condition);
+    /** Validates the selection the Bulk Generation screen will submit. */
+    @AuraEnabled
+    public static Integer validateTemplateFilter(Id templateId, String condition) {
+        try {
+            DocGenFlsGuard.assertAccessible(
+                DocGen_Template__c.sObjectType,
+                new Set<String>{ 'Base_Object_API__c', 'Record_Filter__c' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation */
+            List<DocGen_Template__c> templates = [
+                SELECT Base_Object_API__c, Record_Filter__c
+                FROM DocGen_Template__c
+                WHERE Id = :templateId
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ];
+            if (templates.isEmpty()) {
+                throw new DocGenException('Template not found.');
+            }
+            DocGen_Template__c template = templates[0];
+            return countMatchingRecords(template.Base_Object_API__c, condition, template.Record_Filter__c);
+        } catch (DocGenException e) {
+            throw DocGenService.ahe(e);
+        }
+    }
+
+    private static Integer countMatchingRecords(String objectName, String condition, String templateFilter) {
+        SObjectType objectType = String.isBlank(objectName) ? null : Schema.getGlobalDescribe().get(objectName);
+        if (objectType == null) {
+            throw DocGenService.ahe('Invalid or inaccessible object.');
         }
         try {
-            return DocGenBulkCondition.validate(objectName, condition);
+            String whereClause = DocGenBulkCondition.combineRouted(objectName, condition, templateFilter);
+            // Filters without a sub-select keep the field allowlist they have always had;
+            // sub-select filters were validated field by field by the parser (#600).
+            if (
+                String.isNotBlank(condition) &&
+                !DocGenBulkCondition.hasSubquery(condition) &&
+                !DocGenBulkCondition.hasSubquery(templateFilter)
+            ) {
+                validateWhereClauseFields(condition, objectType.getDescribe().fields.getMap());
+            }
+            String query = 'SELECT Count() FROM ' + objectType.getDescribe().getName();
+            if (String.isNotBlank(whereClause)) {
+                query += ' WHERE ' + whereClause;
+            }
+            return Database.countQuery(query, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection - Schema object name, parsed filter, user-mode query
+        } catch (QueryException e) {
+            throw DocGenService.ahe(e, 'The filter condition could not be run');
         } catch (DocGenException e) {
-            throw DocGenService.ahe(e.getMessage());
+            throw DocGenService.ahe(e);
         }
     }
 
     /**
      * Sanitization of dynamic WHERE conditions to prevent SOQL injection.
      * Two layers: (1) keyword blocklist rejects structural SOQL/DML keywords,
-     * (2) caller performs allowlist validation of field names against Schema describe.
-     *
-     * Rejects every sub-select. Bulk job conditions that legitimately carry a
-     * semi-join go through validatedJobCondition() instead; this method stays strict
-     * because the related-record picker (DocGenController) nests its filter inside
-     * parentheses, where SOQL does not allow a semi-join anyway.
+     * (2) the related-record picker validates field names against Schema describe.
      */
     public static String sanitizeCondition(String condition) {
+        try {
+            return sanitizeConditionInternal(condition);
+        } catch (DocGenException e) {
+            throw DocGenService.ahe(e);
+        }
+    }
+
+    public static String sanitizeConditionInternal(String condition) {
         if (String.isBlank(condition)) {
             return condition;
         }
         // Reject dangerous characters (statement termination, comments)
         if (condition.contains(';') || condition.contains('--') || condition.contains('/*')) {
-            throw DocGenService.ahe('Invalid filter condition.');
+            throw new DocGenException('Invalid filter condition.');
         }
         // Normalize whitespace for keyword matching (tabs, newlines, multiple spaces -> single space)
         String normalized = condition.replaceAll('\\s+', ' ').toUpperCase().trim();
@@ -293,7 +307,7 @@ public with sharing class DocGenBulkController {
         };
         for (String keyword : disallowed) {
             if (normalized.contains(keyword)) {
-                throw DocGenService.ahe('Invalid filter condition.');
+                throw new DocGenException('Invalid filter condition.');
             }
         }
         return condition;
@@ -329,13 +343,9 @@ public with sharing class DocGenBulkController {
      * sortable, and check what follows a relationship hop rather than only the
      * token before the dot.
      *
-     * Injection defense is an ALLOWLIST OF CHARACTERS, not a keyword blocklist like
-     * sanitizeCondition(). An ORDER BY clause needs only field paths, commas,
-     * spaces and the ASC/DESC/NULLS/FIRST/LAST keywords — quotes, parentheses,
-     * semicolons and comment markers have no legitimate use here, so rejecting
-     * every character outside that alphabet leaves nothing to keep ahead of. Every
-     * field path is then resolved through Schema describe, so an unknown field is
-     * an error at submit time rather than a batch that dies in start().
+     * Accepts only characters used by field paths, commas, spaces, and sort
+     * keywords. Each path is resolved against Schema describe so an unknown
+     * field fails at submit time.
      *
      * @param objectName The base SObject the bulk query runs against
      * @param sortOrder Author-supplied clause, with or without a leading "ORDER BY"
@@ -1122,6 +1132,51 @@ public with sharing class DocGenBulkController {
         }
     }
 
+    /** Generates private PDF sources whose exact versions are combined in the browser. */
+    @AuraEnabled
+    public static Id submitBrowserMergeJob(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder
+    ) {
+        try {
+            return submitBrowserMergeJobInternal(templateId, condition, jobLabel, batchSize, sortOrder);
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error starting browser PDF generation.');
+        }
+    }
+
+    /** Catchable entry point for Flow and other package-internal callers. */
+    public static Id submitBrowserMergeJobInternal(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder
+    ) {
+        return DocGenBrowserPdf.submit(templateId, condition, jobLabel, batchSize, sortOrder);
+    }
+
+    @AuraEnabled
+    public static Id retryBrowserMergeJob(Id jobId) {
+        try {
+            return DocGenBrowserPdf.retry(jobId);
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error retrying browser PDF generation.');
+        }
+    }
+
+    @AuraEnabled
+    public static String getBrowserMergeDownloadUrl(Id jobId) {
+        try {
+            return DocGenBrowserPdf.downloadUrl(jobId);
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error opening the bulk PDF download.');
+        }
+    }
+
     /**
      * The same work, throwing a CATCHABLE exception.
      *
@@ -1210,18 +1265,15 @@ public with sharing class DocGenBulkController {
                 ? null
                 : normalizeSortOrder(templateBaseObject(templateId), sortOrder);
 
-            // Same reasoning for a semi-join condition (#600): the parser rejects
-            // OR around a semi-join, more than two of them, and mismatched ID types.
-            // Catch those now, not as a job stuck in Processing. Conditions without
-            // a sub-select keep their existing path and are checked in start().
-            if (DocGenBulkCondition.hasSubquery(condition)) {
-                DocGenBulkCondition.validate(templateBaseObject(templateId), condition);
-            }
-
             // Duplex padding (#382) only applies to a Combined PDF; it is
             // meaningless on an Individual-Files job, so it's dropped there
             // rather than errored.
             Boolean safeDuplex = isMergeMode && duplexPadding == true;
+
+            // #542/#600 — check the selection DocGenBatch.start() will run (job condition and
+            // the template's Record Filter together) here, so a filter it would reject fails
+            // at submit instead of leaving a job that never leaves Processing.
+            assertBulkSelectionValid(templateId, condition);
 
             // 1. Create Job Record
             DocGen_Job__c job = new DocGen_Job__c(
@@ -1270,10 +1322,34 @@ public with sharing class DocGenBulkController {
     }
 
     /**
-     * The SObject a template runs against — the schema a sort clause or a semi-join
-     * condition is validated against. Queried only when one was actually supplied,
-     * so the common job pays nothing for it. Public for DocGenBulkFlowAction.
+     * The SObject a template runs against — the schema a sort clause is validated
+     * against and Flow uses to combine a condition with explicit record IDs.
      */
+    private static void assertBulkSelectionValid(Id templateId, String condition) {
+        if (templateId == null) {
+            return;
+        }
+        DocGenFlsGuard.assertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{ 'Base_Object_API__c', 'Record_Filter__c' }
+        );
+        /* code-analyzer-suppress ApexFlsViolation */
+        List<DocGen_Template__c> templates = [
+            SELECT Base_Object_API__c, Record_Filter__c
+            FROM DocGen_Template__c
+            WHERE Id = :templateId
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        if (!templates.isEmpty()) {
+            DocGenBulkCondition.combineRouted(
+                templates[0].Base_Object_API__c,
+                condition,
+                templates[0].Record_Filter__c
+            );
+        }
+    }
+
     public static String templateBaseObject(Id templateId) {
         if (templateId == null) {
             return null;
@@ -1348,11 +1424,29 @@ public with sharing class DocGenBulkController {
     public static DocGen_Job__c getJobStatus(Id jobId) {
         DocGenFlsGuard.assertAccessible(
             DocGen_Job__c.sObjectType,
-            new Set<String>{ 'Name', 'Status__c', 'Success_Count__c', 'Error_Count__c', 'Total_Records__c' }
+            new Set<String>{
+                'Name',
+                'OwnerId',
+                'CreatedById',
+                'Status__c',
+                'Success_Count__c',
+                'Error_Count__c',
+                'Total_Records__c',
+                'Browser_Merge__c'
+            }
         );
         /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Job__c> jsRecords = [
-            SELECT Id, Name, Status__c, Success_Count__c, Error_Count__c, Total_Records__c
+            SELECT
+                Id,
+                Name,
+                OwnerId,
+                CreatedById,
+                Status__c,
+                Success_Count__c,
+                Error_Count__c,
+                Total_Records__c,
+                Browser_Merge__c
             FROM DocGen_Job__c
             WHERE Id = :jobId
             WITH SYSTEM_MODE
@@ -1370,6 +1464,9 @@ public with sharing class DocGenBulkController {
             DocGen_Job__c.sObjectType,
             new Set<String>{
                 'Name',
+                'OwnerId',
+                'CreatedById',
+                'Browser_Merge__c',
                 'Label__c',
                 'Status__c',
                 'Success_Count__c',
@@ -1384,6 +1481,9 @@ public with sharing class DocGenBulkController {
             SELECT
                 Id,
                 Name,
+                OwnerId,
+                CreatedById,
+                Browser_Merge__c,
                 Label__c,
                 Status__c,
                 Success_Count__c,
@@ -1427,7 +1527,12 @@ public with sharing class DocGenBulkController {
 
         // Query the same records the batch processed
         String recQuery = 'SELECT Id FROM ' + String.escapeSingleQuotes(baseObject);
-        String condition = validatedJobCondition(baseObject, job.Query_Condition__c);
+        String condition;
+        try {
+            condition = DocGenBulkCondition.validate(baseObject, job.Query_Condition__c);
+        } catch (DocGenException e) {
+            throw DocGenService.ahe(e);
+        }
         if (String.isNotBlank(condition)) {
             recQuery += ' WHERE ' + condition;
         }

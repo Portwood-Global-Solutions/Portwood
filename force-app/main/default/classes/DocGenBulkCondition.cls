@@ -89,6 +89,30 @@ public with sharing class DocGenBulkCondition {
         return SUB_SELECT.matcher(unquoted).find();
     }
 
+    /**
+     * The one routing rule every bulk path shares (#542, #600). Filters with a sub-select
+     * are parsed by combine(), which keeps semi-joins at the top level. Every other filter
+     * keeps the keyword blocklist it has always used and is parenthesised before joining,
+     * so shipped filters with date functions (CALENDAR_YEAR) or currency literals
+     * (USD5000) keep working.
+     */
+    public static String combineRouted(String objectName, String jobCondition, String templateCondition) {
+        if (hasSubquery(jobCondition) || hasSubquery(templateCondition)) {
+            return combine(objectName, jobCondition, templateCondition);
+        }
+        String job = String.isBlank(jobCondition) ? null : DocGenBulkController.sanitizeConditionInternal(jobCondition);
+        String tf = String.isBlank(templateCondition)
+            ? null
+            : DocGenBulkController.sanitizeConditionInternal(templateCondition);
+        if (String.isBlank(tf)) {
+            return job;
+        }
+        if (String.isBlank(job)) {
+            return '(' + tf + ')';
+        }
+        return '(' + job + ') AND (' + tf + ')';
+    }
+
     public static String validate(String objectName, String condition) {
         return combine(objectName, condition, null);
     }
@@ -409,7 +433,13 @@ public with sharing class DocGenBulkCondition {
     private static String validateFieldPath(SObjectType root, String path) {
         List<String> parts = path.split('\\.');
         if (parts.size() > MAX_RELATIONSHIP_HOPS + 1) {
-            throw new DocGenException('Invalid field in filter condition: ' + path);
+            throw new DocGenException(
+                DocGenBulkController.invalidFieldMessage(
+                    'Invalid field in filter condition: ',
+                    path,
+                    root.getDescribe().fields.getMap()
+                )
+            );
         }
         List<String> canonical = new List<String>();
         Set<SObjectType> currentTypes = new Set<SObjectType>{ root };
@@ -428,7 +458,13 @@ public with sharing class DocGenBulkCondition {
                 }
             }
             if (nextTypes.isEmpty()) {
-                throw new DocGenException('Invalid field in filter condition: ' + path);
+                throw new DocGenException(
+                    DocGenBulkController.invalidFieldMessage(
+                        'Invalid field in filter condition: ',
+                        path,
+                        root.getDescribe().fields.getMap()
+                    )
+                );
             }
             canonical.add(relationship);
             currentTypes = nextTypes;
@@ -442,7 +478,13 @@ public with sharing class DocGenBulkCondition {
                 return String.join(canonical, '.');
             }
         }
-        throw new DocGenException('Invalid field in filter condition: ' + path);
+        throw new DocGenException(
+            DocGenBulkController.invalidFieldMessage(
+                'Invalid field in filter condition: ',
+                path,
+                root.getDescribe().fields.getMap()
+            )
+        );
     }
 
     private static Schema.DescribeFieldResult findRelationship(SObjectType root, String relationship) {

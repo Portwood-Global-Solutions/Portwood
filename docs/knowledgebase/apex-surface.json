@@ -25,10 +25,12 @@
             "global String jobLabel",
             "global Boolean combinedPdfOnly",
             "global Boolean keepIndividualFiles",
+            "global Boolean browserMerge",
             "global Boolean duplexPadding",
             "global Integer batchSize",
             "global class Response",
             "global Id jobId",
+            "global String downloadUrl",
             "global String errorMessage",
             "global Boolean success",
             "global static List<Response> generateBulkDocuments(List<Request> requests)"
