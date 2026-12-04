@@ -365,6 +365,17 @@ Save Word templates again after upgrading so Portwood has their PDF snapshot. **
   [Issue #669](https://github.com/Portwood-Global-Solutions/Portwood/issues/669) ·
   [PR #673](https://github.com/Portwood-Global-Solutions/Portwood/pull/673)
 
+### Changed
+
+- **Excel stores plain number fields as numbers (#639).** A worksheet cell that contains only
+  one unformatted number field, such as `{Quantity}`, `{Amount}` or a number from a JSON data
+  source, is now written as a numeric cell instead of text. `SUM`, `COUNT` and the cell's
+  number format in the template now work on it. Formatted values (`{Amount:#,##0}`,
+  `{Amount:currency}`), numbers mixed with other text in the same cell (`Qty: {Quantity}`)
+  and text fields that only look like numbers (an Account Number of `00123`) stay text. The
+  cell's template style is kept. [Issue #639](https://github.com/Portwood-Global-Solutions/Portwood/issues/639)
+  · [PR #671](https://github.com/Portwood-Global-Solutions/Portwood/pull/671)
+
 ## v3.65.0 — iPhone signing in Screen Flows
 
 Released 2026-11-21 · `04tVx000001FJD3IAO` (build 3.65.0-1) · ancestor 3.64.0-1 · 79% package coverage

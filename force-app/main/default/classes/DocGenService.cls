@@ -53,6 +53,12 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     // and just enqueues into it. Must stay null outside of an active render or it
     // leaks into the next independent processXml call in the same transaction.
     private static List<RootTagJob> pendingRootTagJobs;
+    // #639: an unformatted numeric merge value in a worksheet cell is wrapped in
+    // these private-use characters (U+E000/U+E001). finalizeExcelNumericCells turns
+    // a cell whose entire text is one wrapped number into a real numeric cell and
+    // strips any marker left in mixed text, so neither ever reaches the file.
+    private static final String XL_NUM_OPEN = String.fromCharArray(new List<Integer>{ 57344 });
+    private static final String XL_NUM_CLOSE = String.fromCharArray(new List<Integer>{ 57345 });
     private static Map<String, Object> rootDataContext;
     private static Integer rootTagMarkerSeq = 0;
     private static final Integer ROOT_TAG_JOB_LIMIT = 100;
@@ -4267,7 +4273,13 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                     xml = DocGenSnippetService.expand(xml);
                 }
             }
-            return processXmlInner(xml, data, ownsRootTagPass);
+            String merged = processXmlInner(xml, data, ownsRootTagPass);
+            // #639: only the outermost call retypes numeric cells. Nested loop-body
+            // calls return fragments whose <c> element may still be open.
+            if (ownsRootTagPass && currentTemplateType == 'Excel') {
+                merged = finalizeExcelNumericCells(merged);
+            }
+            return merged;
         } finally {
             if (ownsRootTagPass) {
                 pendingRootTagJobs = null;
@@ -5116,6 +5128,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                         }
                         Time timeVal = asTimeValue(val);
                         String strVal;
+                        String excelNumber = null;
                         // Apply formatting if a format specifier was provided
                         if (timeVal != null) {
                             strVal = formatTimeValue(timeVal, dateFormat, tzSpec);
@@ -5160,6 +5173,11 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                             strVal = ((DateTime) val).formatGmt(getLocaleDatePattern(UserInfo.getLocale()));
                         } else {
                             strVal = String.valueOf(val);
+                            // #639: an unformatted number in a worksheet is marked so
+                            // finalizeExcelNumericCells can store it as a numeric cell.
+                            if (currentTemplateType == 'Excel') {
+                                excelNumber = toExcelNumberLiteral(val);
+                            }
                         }
                         // Rich text HTML — convert to DOCX XML preserving formatting, images, and paragraphs
                         // PowerPoint: strip HTML tags and output plain text (Word XML corrupts PPTX)
@@ -5180,6 +5198,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                         } else {
                             if (currentTemplateType == 'PowerPoint') {
                                 output += strVal.escapeXml();
+                            } else if (currentTemplateType == 'Excel' && excelNumber != null) {
+                                output += XL_NUM_OPEN + excelNumber + XL_NUM_CLOSE;
                             } else if (currentTemplateType == 'Excel') {
                                 // Excel: literal newlines are valid inside <is><t> — never route
                                 // through convertMultilineToXml, whose <w:r>/<w:br/> Word runs
@@ -8611,6 +8631,78 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         if (spacedOpen > open)
             open = spacedOpen;
         return open == -1 ? output : output.substring(0, open);
+    }
+
+    /**
+     * #639: returns the numeric-cell literal for an unformatted number value, or
+     * null for anything that must stay text.
+     */
+    private static String toExcelNumberLiteral(Object val) {
+        if (val instanceof Integer || val instanceof Long) {
+            return String.valueOf(val);
+        }
+        if (val instanceof Decimal) {
+            return ((Decimal) val).toPlainString();
+        }
+        if (val instanceof Double) {
+            try {
+                return Decimal.valueOf((Double) val).toPlainString();
+            } catch (Exception e) {
+                return null; // NaN / Infinity have no cell representation
+            }
+        }
+        return null;
+    }
+
+    private static final Pattern XL_NUMBER_LITERAL = Pattern.compile('-?[0-9]+(?:\\.[0-9]+)?(?:E[-+]?[0-9]+)?');
+    private static final Pattern XL_INLINE_TEXT_OPEN = Pattern.compile('<is><t(?:\\s[^>]*)?>');
+    private static final String XL_INLINE_TEXT_CLOSE = '</t></is></c>';
+
+    /**
+     * #639: a worksheet cell whose whole text is one numeric merge value becomes a
+     * numeric cell (<c><v>2</v></c>), so SUM/COUNT and number formats see it.
+     * Numbers sharing a cell with other text stay text. Idempotent. Scans with
+     * indexOf rather than one sheet-wide regex: Apex rejects a regex over a large
+     * worksheet as "too complicated".
+     */
+    @TestVisible
+    private static String finalizeExcelNumericCells(String xml) {
+        if (xml == null || !xml.contains(XL_NUM_OPEN)) {
+            return xml;
+        }
+        List<String> out = new List<String>();
+        Integer cursor = 0;
+        while (true) {
+            Integer open = xml.indexOf(XL_NUM_OPEN, cursor);
+            Integer close = open == -1 ? -1 : xml.indexOf(XL_NUM_CLOSE, open);
+            if (close == -1) {
+                break;
+            }
+            String num = xml.substring(open + 1, close);
+            Integer afterClose = close + 1;
+            Integer cellStart = xml.lastIndexOf('<c ', open);
+            Integer cellTagEnd = cellStart < cursor ? -1 : xml.indexOf('>', cellStart);
+            Boolean wholeCell =
+                cellTagEnd != -1 &&
+                cellTagEnd < open &&
+                XL_NUMBER_LITERAL.matcher(num).matches() &&
+                xml.substring(cellStart, cellTagEnd).contains(' t="inlineStr"') &&
+                XL_INLINE_TEXT_OPEN.matcher(xml.substring(cellTagEnd + 1, open)).matches() &&
+                xml.substring(afterClose, Math.min(xml.length(), afterClose + XL_INLINE_TEXT_CLOSE.length())) ==
+                XL_INLINE_TEXT_CLOSE;
+            if (wholeCell) {
+                out.add(xml.substring(cursor, cellStart));
+                out.add(xml.substring(cellStart, cellTagEnd).replace(' t="inlineStr"', ''));
+                out.add('><v>' + num + '</v></c>');
+                cursor = afterClose + XL_INLINE_TEXT_CLOSE.length();
+            } else {
+                out.add(xml.substring(cursor, open));
+                out.add(num);
+                cursor = afterClose;
+            }
+        }
+        out.add(xml.substring(cursor));
+        return String.join(out, '').replace(XL_NUM_OPEN, '').replace(XL_NUM_CLOSE, '');
     }
 
     /**
