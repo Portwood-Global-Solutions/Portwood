@@ -14,6 +14,11 @@
     </classAccesses>
     <fieldPermissions>
         <editable>true</editable>
+        <field>DocGen_Signature_Request__c.Form_Fields_Snapshot__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
         <field>DocGen_Signer__c.Consent_Captured__c</field>
         <readable>true</readable>
     </fieldPermissions>

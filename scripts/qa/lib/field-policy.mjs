@@ -39,6 +39,7 @@ export const UI_ELSEWHERE = {
 export const ENGINE_WRITTEN = {
     'DocGen_Signature_Request__c.Frozen_Document__c': 'snapshot blob written by the signing engine',
     'DocGen_Signature_Request__c.Render_Data_Snapshot__c': 'snapshot blob written by the signing engine',
+    'DocGen_Signature_Request__c.Form_Fields_Snapshot__c': 'signer input configuration captured by the signing engine at send time',
     'DocGen_Signature_Request__c.Signature_Data__c': 'written by the signing engine',
     'DocGen_Signature_Request__c.Snapshot_Taken_At__c': 'stamped by the signing engine',
     'DocGen_Signer__c.Field_Data_Json__c': 'written by the signing engine',

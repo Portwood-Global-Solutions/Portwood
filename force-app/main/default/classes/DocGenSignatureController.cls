@@ -321,7 +321,10 @@ public without sharing class DocGenSignatureController {
         }
         // Load the template config for this request (SYSTEM_MODE — guest has no
         // Portwood CRUD; token-bound capability already established by the caller).
-        DocGenFlsGuard.guestAssertAccessible(DocGen_Signature_Request__c.sObjectType, new Set<String>{ 'Template__c' });
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Signature_Request__c.sObjectType,
+            new Set<String>{ 'Template__c', 'Form_Fields_Snapshot__c' }
+        );
         DocGenFlsGuard.guestAssertAccessible(
             DocGen_Template__c.sObjectType,
             new Set<String>{ 'Form_Fields_Config__c' }
@@ -503,6 +506,11 @@ public without sharing class DocGenSignatureController {
         DocGenFlsGuard.guestAssertAccessible(
             DocGen_Template__c.sObjectType,
             new Set<String>{ 'Name', 'Form_Fields_Config__c', 'Hide_Signer_Decline__c', 'Signature_Type_Only__c' }
+        );
+        // #539 — the request's send-time copy of the signer input configuration.
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Signature_Request__c.sObjectType,
+            new Set<String>{ 'Form_Fields_Snapshot__c' }
         );
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signer__c> signers = [
@@ -3928,7 +3936,8 @@ public without sharing class DocGenSignatureController {
                 Signature_Request__r.Template__r.Name,
                 Signature_Request__r.Original_Document_CV_Id__c,
                 Signature_Request__r.Document_Title_Format__c,
-                Signature_Request__r.Template__r.Form_Fields_Config__c
+                Signature_Request__r.Template__r.Form_Fields_Config__c,
+                Signature_Request__r.Form_Fields_Snapshot__c
             FROM DocGen_Signer__c
             WHERE Secure_Token__c = :token
             WITH SYSTEM_MODE
@@ -4033,9 +4042,13 @@ public without sharing class DocGenSignatureController {
                 DocGen_Template__c.sObjectType,
                 new Set<String>{ 'Form_Fields_Config__c' }
             );
-            String formConfig = (me[0].Signature_Request__r != null &&
-                me[0].Signature_Request__r.Template__r != null)
-                ? me[0].Signature_Request__r.Template__r.Form_Fields_Config__c
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Signature_Request__c.sObjectType,
+                new Set<String>{ 'Form_Fields_Snapshot__c' }
+            );
+            // #539 — list answers by the configuration captured when the request was sent.
+            String formConfig = me[0].Signature_Request__r != null
+                ? DocGenFieldWritebackService.requestConfig(me[0].Signature_Request__r)
                 : null;
             List<DocGenFieldWritebackService.FormFieldDef> certDefs = new List<DocGenFieldWritebackService.FormFieldDef>();
             for (DocGenFieldWritebackService.FormFieldDef def : DocGenFieldWritebackService.parseConfig(formConfig)) {
