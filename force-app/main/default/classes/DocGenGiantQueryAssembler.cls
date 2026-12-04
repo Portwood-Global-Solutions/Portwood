@@ -376,7 +376,7 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
             String openTag = '{#' + giantRelationshipName + '}';
             if (html.contains(openTag)) {
                 Integer openIdx = html.indexOf(openTag);
-                Integer loopTrStart = html.lastIndexOf('<tr', openIdx);
+                Integer loopTrStart = giantLoopRowStart(html, openIdx);
                 Integer tableEnd = html.indexOf('</table>', openIdx);
                 if (loopTrStart != -1 && tableEnd != -1) {
                     html = replaceGiantLoopTableTail(html, openIdx, loopTrStart, tableEnd);
@@ -471,6 +471,35 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
      * In that shape, close the header block before injecting rows; otherwise the
      * assembler drops </thead> and Flying Saucer cannot repeat the real headers.
      */
+    /**
+     * Start of the giant loop row: where the {ROWS} placeholder begins.
+     * Normally the <tr> that contains the loop tag. When the tag sits between
+     * rows (the Designer writes <!--{#Rel}--> before the repeated <tr>), the
+     * nearest <tr before it is a different row (often the header), so start at
+     * the tag, or at the comment that wraps it, instead.
+     */
+    @TestVisible
+    private static Integer giantLoopRowStart(String html, Integer openIdx) {
+        Integer prevTr = html.lastIndexOf('<tr', openIdx);
+        Integer prevTrClose = html.lastIndexOf('</tr>', openIdx);
+        if (prevTr != -1 && prevTrClose < prevTr) {
+            return prevTr;
+        }
+        Integer nextTr = html.indexOf('<tr', openIdx);
+        Integer tableEnd = html.indexOf('</table>', openIdx);
+        if (nextTr == -1 || tableEnd == -1 || nextTr > tableEnd) {
+            return prevTr;
+        }
+        Integer commentStart = html.lastIndexOf('<!--', openIdx);
+        if (commentStart != -1 && commentStart > prevTrClose && commentStart > prevTr) {
+            Integer commentEnd = html.indexOf('-->', commentStart);
+            if (commentEnd > openIdx) {
+                return commentStart;
+            }
+        }
+        return openIdx;
+    }
+
     @TestVisible
     private static String replaceGiantLoopTableTail(
         String html,
@@ -550,7 +579,7 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
         String openTag = '{#' + giantRelationshipName + '}';
         if (bodyContent.contains(openTag)) {
             Integer openIdx = bodyContent.indexOf(openTag);
-            Integer trStart = bodyContent.lastIndexOf('<tr', openIdx);
+            Integer trStart = giantLoopRowStart(bodyContent, openIdx);
             Integer tableEnd = bodyContent.indexOf('</table>', openIdx);
             Integer liStart = bodyContent.lastIndexOf('<li', openIdx);
             Integer listEnd = -1;
