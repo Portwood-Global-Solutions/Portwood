@@ -1147,6 +1147,9 @@ public with sharing class DocGenSignatureSenderController {
         viewData.put('Signatures', DocGenSignatureService.buildPendingSignerLoopData(signerInputs));
         Map<String, Object> gen = DocGenService.generatePdfBlobFromData(templateId, viewData);
         Blob viewingBlob = (Blob) gen.get('blob');
+        // #576 — refuse here, with a sender-readable reason, rather than send a link
+        // the signer cannot open or cannot finish.
+        DocGenSignatureController.assertSigningDocumentSize(viewingBlob == null ? null : viewingBlob.size());
         String genTitle = (String) gen.get('title');
         String fileTitle = String.isNotBlank(genTitle) ? genTitle : tpl.Name;
 
@@ -1641,6 +1644,8 @@ public with sharing class DocGenSignatureSenderController {
 
         // Render the viewing PDF (invisible sentinels) → standalone ContentVersion.
         Blob viewingBlob = Blob.toPdf(viewingHtml);
+        // #576 — the signing page can't open/finish a document past this size.
+        DocGenSignatureController.assertSigningDocumentSize(viewingBlob.size());
         String fileTitle = tpls[0].Name;
         ContentVersion viewCv = new ContentVersion();
         viewCv.Title = fileTitle;
@@ -1906,6 +1911,8 @@ public with sharing class DocGenSignatureSenderController {
         }
 
         Blob viewingBlob = Blob.toPdf(String.join(viewingParts, ''));
+        // #576 — the signing page can't open/finish a document past this size.
+        DocGenSignatureController.assertSigningDocumentSize(viewingBlob.size());
         String fileTitle = templateMap.get(templateIds[0]).Name + ' (+' + (templateIds.size() - 1) + ' more)';
         ContentVersion viewCv = new ContentVersion();
         viewCv.Title = fileTitle;

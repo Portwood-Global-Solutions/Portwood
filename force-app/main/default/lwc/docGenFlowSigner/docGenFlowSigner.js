@@ -484,6 +484,11 @@ export default class DocGenFlowSigner extends LightningElement {
                 this._loadLibs()
             ]).then((r) => [r[0], r[1]]);
             if (!this._alive) return;
+            if (src && src.errorCode === 'TOO_LARGE' && src.error) {
+                // #576 — over the signing size limit: say so, don't offer a pointless retry.
+                this._fail('error', src.error, false, "This document can't be signed here");
+                return;
+            }
             if (!src || !src.base64) {
                 this._fail('error', 'The document could not be loaded. Please try again, or contact the sender.', true);
                 return;

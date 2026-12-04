@@ -1527,9 +1527,18 @@
                     }
 
                     return {
+                        // showMessage(containerEl, text) — replace the viewer's content with a
+                        // status line (e.g. load progress). The page script lives outside this
+                        // module, so it must call this rather than the private helper (#576).
+                        showMessage: function (containerEl, text) {
+                            if (containerEl) showMessage(containerEl, text);
+                        },
                         // render(base64, containerEl) — see contract header above.
                         // Returns a Promise that resolves when every page is painted.
-                        render: function (base64, containerEl) {
+                        // failureMessage (optional): with no base64, show this instead of the
+                        // generic "Document unavailable." + Experience Cloud hint — used when
+                        // the server says why (e.g. the document is too large, #576).
+                        render: function (base64, containerEl, failureMessage) {
                             ready = false;
                             pages.forEach(function (p) {
                                 if (p.task) {
@@ -1538,6 +1547,10 @@
                             });
                             pages = [];
                             if (!containerEl) {
+                                return Promise.resolve();
+                            }
+                            if (!base64 && failureMessage) {
+                                showMessage(containerEl, failureMessage);
                                 return Promise.resolve();
                             }
                             if (!base64) {
@@ -2087,33 +2100,138 @@
                     }
 
                     // ===== PDF LOAD + RENDER (via DocGenPdfViewer) =====
+                    // #576 — the PDF arrives in base64 chunks (getSourcePdfChunk) so no single
+                    // remoting response nears the 15 MB cap. Chunk boundaries are multiples
+                    // of 4 characters, so joining the chunks rebuilds the exact base64. A
+                    // small PDF is one chunk: one call, as before.
                     function loadPdf() {
                         var containerEl = document.getElementById('pdf-viewer-container');
-                        Visualforce.remoting.Manager.invokeAction(
-                            '{!$RemoteAction.DocGenSignatureController.getSourcePdfBase64}',
-                            token,
-                            function (result, event) {
-                                if (event.status && result && result.base64) {
-                                    // Keep the bytes for client-side compositing at finish.
-                                    sourcePdfBase64 = result.base64;
-                                    sourcePdfRevision = result.pdfRevision != null ? Number(result.pdfRevision) : null;
-                                    // The viewer module owns rendering — the page never touches
-                                    // blobs/iframes/PDF.js directly. Once painted, try to set up
-                                    // the guided sign-spot overlay (no-op when there are no
-                                    // placements — the single-modal flow stays in effect).
-                                    DocGenPdfViewer.render(result.base64, containerEl)
-                                        .then(function () {
-                                            initGuidedOverlay();
-                                        })
-                                        .catch(function () {
-                                            /* render error already shown by the viewer */
-                                        });
-                                } else {
-                                    DocGenPdfViewer.render(null, containerEl);
+                        fetchSourcePdf(containerEl, 0, function (result) {
+                            if (result && result.base64) {
+                                // Keep the bytes for client-side compositing at finish.
+                                sourcePdfBase64 = result.base64;
+                                sourcePdfRevision = result.pdfRevision != null ? Number(result.pdfRevision) : null;
+                                // The viewer module owns rendering — the page never touches
+                                // blobs/iframes/PDF.js directly. Once painted, try to set up
+                                // the guided sign-spot overlay (no-op when there are no
+                                // placements — the single-modal flow stays in effect).
+                                DocGenPdfViewer.render(result.base64, containerEl)
+                                    .then(function () {
+                                        initGuidedOverlay();
+                                    })
+                                    .catch(function () {
+                                        /* render error already shown by the viewer */
+                                    });
+                            } else if (result && result.errorCode === 'TOO_LARGE' && result.error) {
+                                // Say why, instead of the Experience Cloud hint (#206), which
+                                // would send the admin after the wrong cause.
+                                DocGenPdfViewer.render(null, containerEl, result.error);
+                            } else {
+                                DocGenPdfViewer.render(null, containerEl);
+                            }
+                        });
+                    }
+
+                    // Fetches every chunk and calls done({base64, pdfRevision}) or done(errorResult).
+                    // Chunk 0 says how many chunks there are; the rest are then fetched in
+                    // parallel (each call re-reads the file server-side, so one-at-a-time was
+                    // the slow part). restarts: how many times the source changed under us
+                    // (another signer finished between chunk calls); start over, not forever.
+                    function fetchSourcePdf(containerEl, restarts, onDone) {
+                        // Called at most once per attempt, even if a callback below throws.
+                        var finished = false;
+                        function done(value) {
+                            if (finished) return;
+                            finished = true;
+                            onDone(value);
+                        }
+                        function fetchChunk(index) {
+                            return new Promise(function (resolve, reject) {
+                                Visualforce.remoting.Manager.invokeAction(
+                                    '{!$RemoteAction.DocGenSignatureController.getSourcePdfChunk}',
+                                    token,
+                                    index,
+                                    function (result, event) {
+                                        if (!event.status) {
+                                            console.error(
+                                                'Portwood: document chunk ' + index + ' failed',
+                                                event.message
+                                            );
+                                            reject({ result: null });
+                                            return;
+                                        }
+                                        if (!result || !result.base64) {
+                                            reject({ result: result });
+                                            return;
+                                        }
+                                        resolve(result);
+                                    },
+                                    { escape: false, buffer: false, timeout: 120000 }
+                                );
+                            });
+                        }
+                        fetchChunk(0)
+                            .then(function (first) {
+                                var count = Number(first.chunkCount) || 1;
+                                if (count === 1) {
+                                    return { first: first, parts: [first.base64] };
                                 }
-                            },
-                            { escape: false, buffer: false, timeout: 120000 }
-                        );
+                                var loaded = 1;
+                                var progress = function () {
+                                    // The viewer's helper — this script can't see its private one.
+                                    DocGenPdfViewer.showMessage(
+                                        containerEl,
+                                        'Loading document… ' + Math.round((loaded / count) * 100) + '%'
+                                    );
+                                };
+                                progress();
+                                var rest = [];
+                                for (var i = 1; i < count; i++) {
+                                    rest.push(
+                                        fetchChunk(i).then(function (r) {
+                                            loaded++;
+                                            progress();
+                                            return r;
+                                        })
+                                    );
+                                }
+                                return Promise.all(rest).then(function (others) {
+                                    var parts = [first.base64];
+                                    for (var j = 0; j < others.length; j++) {
+                                        if (others[j].sourceKey !== first.sourceKey) {
+                                            throw { restart: true };
+                                        }
+                                        parts.push(others[j].base64);
+                                    }
+                                    return { first: first, parts: parts };
+                                });
+                            })
+                            .then(function (loadedPdf) {
+                                var base64 = loadedPdf.parts.join('');
+                                var expected = loadedPdf.first.totalChars;
+                                if (expected != null && base64.length !== Number(expected)) {
+                                    console.error('Portwood: document chunks did not add up', base64.length, expected);
+                                    done(null);
+                                    return;
+                                }
+                                done({ base64: base64, pdfRevision: loadedPdf.first.pdfRevision });
+                            })
+                            .catch(function (err) {
+                                if (err && err.restart) {
+                                    if (restarts < 2) {
+                                        finished = true;
+                                        fetchSourcePdf(containerEl, restarts + 1, onDone);
+                                    } else {
+                                        done(null);
+                                    }
+                                    return;
+                                }
+                                if (!err || err.result === undefined) {
+                                    // A script error, not a server answer — never fail silently.
+                                    console.error('Portwood: document load failed', err);
+                                }
+                                done(err && err.result !== undefined ? err.result : null);
+                            });
                     }
 
                     // ===== GUIDED SIGN-SPOT OVERLAY =====
@@ -3270,41 +3388,97 @@
                                 });
                             })
                             .then(function (outBytes) {
-                                var outB64 = bytesToB64(outBytes);
-                                var ua = navigator.userAgent || 'Unknown';
-                                return new Promise(function (resolve, reject) {
-                                    var saveArguments = [
-                                        sourcePdfRevision == null
-                                            ? '{!$RemoteAction.DocGenSignatureController.saveCompositedSignedPdf}'
-                                            : '{!$RemoteAction.DocGenSignatureController.savePreparedSignedPdf}',
-                                        token,
-                                        outB64,
-                                        consentGiven,
-                                        capturedIp,
-                                        ua,
-                                        formFieldJson != null ? formFieldJson : '{}'
-                                    ];
-                                    if (sourcePdfRevision != null) saveArguments.push(sourcePdfRevision);
-                                    saveArguments.push(
-                                        function (result, event) {
-                                            if (!event.status || !result || result.success === false) {
-                                                reject(
-                                                    new Error(
-                                                        (result && result.message) || event.message || 'Save failed'
-                                                    )
-                                                );
-                                                return;
-                                            }
-                                            resolve(result);
-                                        },
-                                        { escape: false, buffer: false, timeout: 120000 }
-                                    );
-                                    Visualforce.remoting.Manager.invokeAction.apply(
-                                        Visualforce.remoting.Manager,
-                                        saveArguments
-                                    );
-                                });
+                                return saveSignedPdf(bytesToB64(outBytes), consentGiven, formFieldJson, btn);
                             });
+                    }
+
+                    // #576 — one remoting REQUEST can carry far less than a response
+                    // ("Input too long." on a ~6 MB PDF). Must match
+                    // DocGenSignatureController.UPLOAD_CHUNK_CHARS (a multiple of 4).
+                    var UPLOAD_CHUNK_CHARS = 2000000;
+
+                    function remotingPromise(args) {
+                        return new Promise(function (resolve, reject) {
+                            args.push(
+                                function (result, event) {
+                                    if (!event.status || !result || result.success === false) {
+                                        reject(new Error((result && result.message) || event.message || 'Save failed'));
+                                        return;
+                                    }
+                                    resolve(result);
+                                },
+                                { escape: false, buffer: false, timeout: 120000 }
+                            );
+                            Visualforce.remoting.Manager.invokeAction.apply(Visualforce.remoting.Manager, args);
+                        });
+                    }
+
+                    function newUploadId() {
+                        var bytes = new Uint8Array(16);
+                        (window.crypto || window.msCrypto).getRandomValues(bytes);
+                        var hex = '';
+                        for (var i = 0; i < bytes.length; i++) {
+                            hex += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
+                        }
+                        return hex;
+                    }
+
+                    // Sends the signed PDF and finalizes. A PDF that fits one request takes
+                    // the original single-call path; a larger one is staged in chunks, then
+                    // finalized by saveStagedSignedPdf (same server-side finalize).
+                    function saveSignedPdf(outB64, consentGiven, formFieldJson, btn) {
+                        var ua = navigator.userAgent || 'Unknown';
+                        var ffJson = formFieldJson != null ? formFieldJson : '{}';
+                        if (outB64.length <= UPLOAD_CHUNK_CHARS) {
+                            var saveArguments = [
+                                sourcePdfRevision == null
+                                    ? '{!$RemoteAction.DocGenSignatureController.saveCompositedSignedPdf}'
+                                    : '{!$RemoteAction.DocGenSignatureController.savePreparedSignedPdf}',
+                                token,
+                                outB64,
+                                consentGiven,
+                                capturedIp,
+                                ua,
+                                ffJson
+                            ];
+                            if (sourcePdfRevision != null) saveArguments.push(sourcePdfRevision);
+                            return remotingPromise(saveArguments);
+                        }
+
+                        var uploadId = newUploadId();
+                        var chunkCount = Math.ceil(outB64.length / UPLOAD_CHUNK_CHARS);
+                        var chain = Promise.resolve();
+                        for (var c = 0; c < chunkCount; c++) {
+                            (function (index) {
+                                chain = chain.then(function () {
+                                    if (btn) {
+                                        btn.textContent = 'Uploading… ' + Math.round((index / chunkCount) * 100) + '%';
+                                    }
+                                    return remotingPromise([
+                                        '{!$RemoteAction.DocGenSignatureController.stageSignedPdfChunk}',
+                                        token,
+                                        uploadId,
+                                        index,
+                                        chunkCount,
+                                        outB64.substring(index * UPLOAD_CHUNK_CHARS, (index + 1) * UPLOAD_CHUNK_CHARS)
+                                    ]);
+                                });
+                            })(c);
+                        }
+                        return chain.then(function () {
+                            if (btn) btn.textContent = 'Signing…';
+                            return remotingPromise([
+                                '{!$RemoteAction.DocGenSignatureController.saveStagedSignedPdf}',
+                                token,
+                                uploadId,
+                                chunkCount,
+                                consentGiven,
+                                capturedIp,
+                                ua,
+                                ffJson,
+                                sourcePdfRevision
+                            ]);
+                        });
                     }
 
                     function openPlacementCapture(spot, forceModal, openNext) {
