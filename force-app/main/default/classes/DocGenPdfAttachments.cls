@@ -26,6 +26,7 @@ public with sharing class DocGenPdfAttachments {
                 new Set<String>{ 'Pdf_Attachments__c' }
             );
         }
+        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template__c> templates = [
             SELECT Pdf_Attachments__c
             FROM DocGen_Template__c
