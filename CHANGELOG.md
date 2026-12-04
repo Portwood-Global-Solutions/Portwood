@@ -294,6 +294,19 @@ Save Word templates again after upgrading so Portwood has their PDF snapshot. **
   covering the Recent Jobs below it. The list now closes when you click anywhere outside
   it. Clicking the search box, the list, or the refresh button keeps it open, and choosing
   a template works as before.
+- **Totals over nested loops no longer print zero (#603).** An Account template that prints
+  Opportunities and their line items in two nested loops can now total those lines in a
+  footer. Tags such as `{SUM:Opportunities.OpportunityLineItems.TotalPrice:currency}`
+  printed 0 even though the lines above showed amounts. SUM, AVG, MIN, MAX and COUNT now
+  use the same filtered lines the loops print, in standard generation and in Bulk
+  Generation with one document per account. AVG weighs every line equally.
+  `{COUNT:Opportunities.OpportunityLineItems}` counts every printed line, and
+  `{COUNT:Opportunities.OpportunityLineItems.TotalPrice}` counts only lines with a price.
+  Canvas adds the fields these footers need to its suggested query. Giant Query templates
+  still total only direct fields of their large relationship, and now stop with a clear
+  message that names the unsupported tag instead of printing 0.
+  [Issue #603](https://github.com/Portwood-Global-Solutions/Portwood/issues/603) ·
+  [PR #604](https://github.com/Portwood-Global-Solutions/Portwood/pull/604)
 
 ## v3.65.0 — iPhone signing in Screen Flows
 

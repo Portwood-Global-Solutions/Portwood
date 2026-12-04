@@ -1083,6 +1083,7 @@ public with sharing class DocGenDataRetriever {
             SObjectType childObjType = validateObjectName(child.objectApiName);
             // Allowlist validation: get field map for ORDER BY field validation
             Map<String, Schema.SObjectField> childNodeFieldMap = childObjType.getDescribe().fields.getMap();
+            addCurrencyIsoCodeField(selectFields, childNodeFieldMap);
 
             // Issue #67: ProcessInstanceHistory and ProcessInstanceWorkitem
             // are NOT standalone-queryable. Route through a parent subquery
@@ -1258,6 +1259,7 @@ public with sharing class DocGenDataRetriever {
             SObjectType bulkChildObjType = validateObjectName(child.objectApiName);
             // Allowlist validation: get field map for ORDER BY field validation
             Map<String, Schema.SObjectField> bulkChildFieldMap = bulkChildObjType.getDescribe().fields.getMap();
+            addCurrencyIsoCodeField(selectFields, bulkChildFieldMap);
 
             // Issue #67: ProcessInstanceHistory and ProcessInstanceWorkitem
             // are NOT standalone-queryable. Route through a parent subquery
