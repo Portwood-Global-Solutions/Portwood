@@ -3671,7 +3671,8 @@ public without sharing class DocGenSignatureController {
         } catch (Exception shareErr) {
             System.debug(LoggingLevel.WARN, 'Portwood: staged upload part not linked: ' + shareErr.getMessage());
         }
-        return new Map<String, Object>{ 'success' => true, 'chunkIndex' => chunkIndex };
+        // The page hands these Ids back to saveStagedSignedPdf (#616).
+        return new Map<String, Object>{ 'success' => true, 'chunkIndex' => chunkIndex, 'partId' => part.Id };
     }
 
     /**
@@ -3684,15 +3685,15 @@ public without sharing class DocGenSignatureController {
     public static SavePdfSignatureResult saveStagedSignedPdf(
         String token,
         String uploadId,
-        Integer chunkCount,
+        List<String> partIds,
         Boolean consentGiven,
         String ipAddress,
         String userAgent,
         String formFieldJson,
         Integer expectedRevision
     ) {
-        DocGen_Signer__c signer = resolveUploadingSigner(token, uploadId, chunkCount);
-        String base64Pdf = takeStagedUpload(signer.Id, uploadId, chunkCount);
+        DocGen_Signer__c signer = resolveUploadingSigner(token, uploadId, partIds == null ? null : partIds.size());
+        String base64Pdf = takeStagedUpload(signer.Id, uploadId, partIds);
         if (expectedRevision != null) {
             return savePreparedSignedPdf(
                 token,
@@ -3805,44 +3806,78 @@ public without sharing class DocGenSignatureController {
         Database.delete(docs, false, AccessLevel.SYSTEM_MODE); // NOPMD ApexCRUDViolation - package-internal staging files
     }
 
-    /** Reassembles one staged upload into its base64 string and deletes its parts. */
-    private static String takeStagedUpload(Id signerId, String uploadId, Integer chunkCount) {
+    /**
+     * Reassembles one staged upload into its base64 string and deletes its parts.
+     *
+     * #616 — parts are read by the Ids the page got back from stageSignedPdfChunk, not
+     * by title: a guest's SYSTEM_MODE title search on ContentVersion returns none of
+     * the files it staged, while an Id lookup does. Each part must still carry this
+     * signer's upload title in slot order, so another signer's file is refused. Bytes
+     * are read one part at a time to keep the heap peak near the reassembled size.
+     */
+    private static String takeStagedUpload(Id signerId, String uploadId, List<String> partIds) {
         String uploadPrefix = stagedUploadPrefix(signerId) + uploadId + '_';
-        List<ContentVersion> parts = queryStagedUploads(uploadPrefix);
-        if (parts.size() != chunkCount) {
+        if (partIds == null || partIds.isEmpty()) {
             throw new AuraHandledException('The signed document did not upload completely. Please try again.');
         }
+        List<Id> ids = new List<Id>();
+        for (String raw : partIds) {
+            Id partId = null;
+            try {
+                partId = String.isBlank(raw) ? null : Id.valueOf(raw);
+            } catch (Exception badId) {
+                partId = null;
+            }
+            if (partId == null || partId.getSObjectType() != ContentVersion.SObjectType) {
+                throw new AuraHandledException('The signed document did not upload completely. Please try again.');
+            }
+            ids.add(partId);
+        }
+        DocGenFlsGuard.guestAssertAccessible(
+            ContentVersion.sObjectType,
+            new Set<String>{ 'Title', 'ContentDocumentId', 'ContentSize', 'VersionData' }
+        );
+        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+        Map<Id, ContentVersion> byId = new Map<Id, ContentVersion>(
+            [
+                SELECT Id, Title, ContentDocumentId, ContentSize
+                FROM ContentVersion
+                WHERE Id IN :ids AND IsLatest = TRUE
+                WITH SYSTEM_MODE
+            ]
+        );
         Integer fullPartBytes = (uploadChunkChars / 4) * 3;
-        Set<Id> partIds = new Set<Id>();
-        for (Integer i = 0; i < parts.size(); i++) {
-            ContentVersion part = parts[i];
-            Boolean isLast = i == parts.size() - 1;
+        List<ContentVersion> parts = new List<ContentVersion>();
+        for (Integer i = 0; i < ids.size(); i++) {
+            ContentVersion part = byId.get(ids[i]);
+            Boolean isLast = i == ids.size() - 1;
             if (
+                part == null ||
                 part.Title != uploadPrefix + String.valueOf(i).leftPad(3, '0') ||
                 (!isLast && part.ContentSize != fullPartBytes)
             ) {
                 throw new AuraHandledException('The signed document did not upload completely. Please try again.');
             }
-            partIds.add(part.Id);
+            parts.add(part);
         }
-        DocGenFlsGuard.guestAssertAccessible(ContentVersion.sObjectType, new Set<String>{ 'Title', 'VersionData' });
         List<String> pieces = new List<String>();
-        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-        for (ContentVersion part : [
-            SELECT Title, VersionData
-            FROM ContentVersion
-            WHERE Id IN :partIds
-            WITH SYSTEM_MODE
-            ORDER BY Title
-        ]) {
-            // NOPMD ApexCRUDViolation - token-bound, package-internal staging files
-            pieces.add(EncodingUtil.base64Encode(part.VersionData));
-        }
-        if (pieces.size() != chunkCount) {
-            throw new AuraHandledException('The signed document did not upload completely. Please try again.');
+        for (ContentVersion part : parts) {
+            Id partId = part.Id;
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing, OperationWithLimitsInLoop */
+            ContentVersion withData = [
+                SELECT VersionData
+                FROM ContentVersion
+                WHERE Id = :partId
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ]; // NOPMD - one part's bytes at a time (bounded by maxUploadChunks) caps the heap peak
+            pieces.add(EncodingUtil.base64Encode(withData.VersionData));
+            withData = null;
         }
         deleteStagedUploads(parts);
-        return String.join(pieces, '');
+        String joined = String.join(pieces, '');
+        pieces.clear();
+        return joined;
     }
 
     private static void rejectPreparedLegacySave(String token) {

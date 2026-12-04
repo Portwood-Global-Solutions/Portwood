@@ -156,6 +156,7 @@ private class DocGenLargeSigningPdfTest {
         System.assertEquals(4, parts.size(), 'Fixture shape: 12/12/12/8');
 
         Test.startTest();
+        List<String> partIds = new List<String>();
         for (Integer i = 0; i < parts.size(); i++) {
             Map<String, Object> staged = DocGenSignatureController.stageSignedPdfChunk(
                 TOKEN,
@@ -165,12 +166,13 @@ private class DocGenLargeSigningPdfTest {
                 parts[i]
             );
             System.assertEquals(true, staged.get('success'));
+            partIds.add(String.valueOf(staged.get('partId')));
         }
         System.assertEquals(4, stagedCount(), 'Every chunk staged');
         DocGenSignatureController.SavePdfSignatureResult r = DocGenSignatureController.saveStagedSignedPdf(
             TOKEN,
             UPLOAD_ID,
-            parts.size(),
+            partIds,
             true,
             '1.2.3.4',
             'JUnit/1.0',
@@ -213,12 +215,24 @@ private class DocGenLargeSigningPdfTest {
     static void stagedUpload_missingChunkIsRejected() {
         DocGenSignatureController.uploadChunkChars = 12;
         List<String> parts = slices(EncodingUtil.base64Encode(Blob.valueOf(SIGNED_TEXT)), 12);
-        DocGenSignatureController.stageSignedPdfChunk(TOKEN, UPLOAD_ID, 0, parts.size(), parts[0]);
-        DocGenSignatureController.stageSignedPdfChunk(TOKEN, UPLOAD_ID, 1, parts.size(), parts[1]);
+        List<String> partIds = new List<String>();
+        partIds.add(
+            String.valueOf(
+                DocGenSignatureController.stageSignedPdfChunk(TOKEN, UPLOAD_ID, 0, parts.size(), parts[0]).get('partId')
+            )
+        );
+        partIds.add(
+            String.valueOf(
+                DocGenSignatureController.stageSignedPdfChunk(TOKEN, UPLOAD_ID, 1, parts.size(), parts[1]).get('partId')
+            )
+        );
+        // Chunks 2 and 3 never arrived; naming an earlier part in their slots is refused.
+        partIds.add(partIds[1]);
+        partIds.add(partIds[1]);
 
         Boolean threw = false;
         try {
-            DocGenSignatureController.saveStagedSignedPdf(TOKEN, UPLOAD_ID, parts.size(), true, '', 'ua', '{}', null);
+            DocGenSignatureController.saveStagedSignedPdf(TOKEN, UPLOAD_ID, partIds, true, '', 'ua', '{}', null);
         } catch (AuraHandledException e) {
             threw = true;
         }

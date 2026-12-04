@@ -3709,6 +3709,9 @@
                         var uploadId = newUploadId();
                         var chunkCount = Math.ceil(outB64.length / UPLOAD_CHUNK_CHARS);
                         var chain = Promise.resolve();
+                        // Finalize reads the staged parts back by Id: a guest's title search
+                        // cannot see the files it staged (#616).
+                        var partIds = [];
                         for (var c = 0; c < chunkCount; c++) {
                             (function (index) {
                                 chain = chain.then(function () {
@@ -3722,7 +3725,10 @@
                                         index,
                                         chunkCount,
                                         outB64.substring(index * UPLOAD_CHUNK_CHARS, (index + 1) * UPLOAD_CHUNK_CHARS)
-                                    ]);
+                                    ]).then(function (staged) {
+                                        partIds[index] = staged && staged.partId;
+                                        return staged;
+                                    });
                                 });
                             })(c);
                         }
@@ -3732,7 +3738,7 @@
                                 '{!$RemoteAction.DocGenSignatureController.saveStagedSignedPdf}',
                                 token,
                                 uploadId,
-                                chunkCount,
+                                partIds,
                                 consentGiven,
                                 capturedIp,
                                 ua,
