@@ -305,9 +305,9 @@ public without sharing class DocGenSignatureService {
         }
 
         // Form Field Responses — list configured fields flagged listOnCertificate,
-        // attributed PER SIGNER. Each input is owned by one signer (#601) and their
-        // values live on DocGen_Signer__c.Field_Data_Json__c, so the certificate
-        // shows each signer's own answers. Single signer → a flat
+        // attributed PER SIGNER. Each signer fills the same template-scoped fields
+        // independently (their values live on DocGen_Signer__c.Field_Data_Json__c), so
+        // the certificate shows each signer's own answers. Single signer → a flat
         // label:value list with no signer header (unchanged appearance). Multiple
         // signers → a per-signer sub-heading before each set. The merged formValues
         // param is intentionally not used here (it would be ambiguous across signers).
@@ -358,12 +358,6 @@ public without sharing class DocGenSignatureService {
                             '</td></tr>';
                     }
                     for (DocGenFieldWritebackService.FormFieldDef def : shown) {
-                        // #601 — each input is owned by one signer, so on a multi-signer
-                        // request list only the inputs this signer was given (their saved
-                        // payload carries exactly those keys).
-                        if (multi && !sVals.containsKey(def.key)) {
-                            continue;
-                        }
                         Object raw = sVals.get(def.key);
                         String display;
                         if (def.type == 'checkbox') {

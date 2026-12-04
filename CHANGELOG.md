@@ -1,10 +1,8 @@
 # Changelog
 
-## v3.66.0 — Large-document signing, signer inputs for every signer, browser-merged bulk PDFs, and Excel formulas that follow loop rows
+## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 The automatic signed date now shows the day it was where the signer was, not the next day in GMT. Template authors can also print that date in each signer's own format, such as "13 November 2026" in the UK and "November 13, 2026" in the US, or choose one format for everyone. [Issue #549](https://github.com/Portwood-Global-Solutions/Portwood/issues/549)
-
-Signer inputs now work on documents with more than one signer. Each input belongs to one signer, so answers no longer overwrite each other in the signed PDF. Inputs can start with the record's current value and save the signer's answer back to the record. [Issue #601](https://github.com/Portwood-Global-Solutions/Portwood/issues/601)
 
 ### Added
 
@@ -76,10 +74,6 @@ Signer inputs now work on documents with more than one signer. Each input belong
   Collaborator on it; Salesforce enforces this when the version is saved. A malformed ID, an
   ID that is not a file, a deleted or hidden file, and a view-only file each return
   **Success = False** with a plain **Error Message**, and nothing is saved.
-- **Pre-fill from the mapped field (#601).** An input with a **Mapped Field** opens with the related record's current value. The signer can change it, and **Write Back** saves the change. A blank field is left for the signer to fill, and clearing a pre-filled value does not blank the record. Only the value is sent to the signing page, never the field name.
-- The template editor warns when a template has two or more signer roles and inputs are still assigned to Signer 1.
-- New end-to-end script `scripts/e2e-06e-signer-inputs.apex` in the QA sequence. It checks per-signer inputs, hidden unplaced inputs, pre-fill, answers from the right signer, and multi-signer write back.
-- More test coverage for the signing classes: signature controller 94%, sender controller 97%, writeback service over 99%. New tests check that the certificate gets the other signers' answers only once everyone else has signed, and that missing or malformed saved answers are skipped.
 - **Rename signer input merge tags (#539).** Edit Template → **Signer Inputs** now shows an
   editable **Merge Tag Key** beside each field, separate from the label the signer sees, so
   a tag such as `{?New_Field_x7k2}` can become `{?PO_Number}`. Keys use letters, numbers,
@@ -180,8 +174,6 @@ Signer inputs now work on documents with more than one signer. Each input belong
   time, such as `2:30 PM`, or `14:30` in a 24-hour locale. Bulk and integration runs
   therefore follow the running user's locale. To keep a fixed shape, add a format such as
   `{Start_Time__c:HH:mm}`.
-- On multi-signer requests, the signing certificate groups answers by signer. Each signer's answers come only from the inputs assigned to that signer.
-- **Existing templates:** an input with no signer chosen now goes to the first signer only. Before, every signer saw it. Open **Signer Inputs** and choose a signer for any input meant for someone else.
 - **Excel stores plain number fields as numbers (#639).** A worksheet cell that contains only
   one unformatted number field, such as `{Quantity}`, `{Amount}` or a number from a JSON data
   source, is now written as a numeric cell instead of text. `SUM`, `COUNT` and the cell's
@@ -254,13 +246,6 @@ Signer inputs now work on documents with more than one signer. Each input belong
   conditions with a sub-select take this path. `DocGenBulkController.sanitizeCondition`
   still rejects every sub-select for the related-record picker. New
   `DocGenBulkConditionTest` (12 tests).
-- **Answers no longer overwrite each other (#601).** Each signer input belongs to one signer, chosen by signature role or by position in signing order in the new **Signer** column on **Signer Inputs**. The default is Signer 1, the first signer. Only that signer sees the input, must fill it if it is required, and can save it, and its `{?key}` tag shows that signer's answer. Before, every signer was shown every input. The signed PDF stamped every signer's answer at the same spot, and the last signer's answer replaced the others.
-- **Write Back works on multi-signer requests (#601).** Each mapped field receives the answer of the signer who owns the input. Before, write back was skipped whenever a request had more than one signer.
-- **No highlighted bar under a stamped answer (#601).** The hidden placeholder that marks where an answer goes is now drawn at 1px. At full size it showed as a bar behind the value when the PDF text was selected or searched.
-- **Inputs that aren't placed are no longer shown (#601).** An input whose `{?key}` tag isn't in the document is hidden and not required, unless **Write Back** or **On Certificate** is on. Requests from templates that use only the `{#Signatures}` loop still show every input.
-- Turning on **Write Back** no longer clears a mapped field that can be written to.
-- **The certificate lists every signer's answers (#601).** On a multi-signer request, the Certificate of Completion now shows each signer's **On Certificate** answers under that signer's name and role. Before, it listed only the answers of the last signer, the one whose browser finished the document. A request with one signer shows the same flat list as before.
-- **Answers appear on the document right after Continue (#601).** When a signer fills in **Your information** and selects **Continue**, each answer now shows on the document at once, in its `{?key}` spot. Before, the spot stayed blank until the next signer opened the document or the signed PDF was generated. The answer that is saved and stamped into the PDF is unchanged. This works on the signing page and in **Portwood: Sign in Flow**.
 - **The Bulk Generation template list closes when you click away.** After the template
   search box was clicked, the list of templates stayed open until a template was chosen,
   covering the Recent Jobs below it. The list now closes when you click anywhere outside

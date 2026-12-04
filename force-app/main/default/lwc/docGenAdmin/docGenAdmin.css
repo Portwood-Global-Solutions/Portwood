@@ -197,36 +197,33 @@
     width: 13%;
 }
 
-/* #161 / #601 — Signer Inputs tab: 10-column layout overrides the 5-column acroform widths. */
+/* #161 — Signer Inputs tab: 9-column layout overrides the 5-column acroform widths. */
 .signer-fields__table th:nth-child(1) {
-    width: 16%;
+    width: 20%;
 }
 .signer-fields__table th:nth-child(2) {
-    width: 10%;
-}
-.signer-fields__table th:nth-child(3) {
-    width: 15%;
-}
-.signer-fields__table th:nth-child(4) {
-    width: 16%;
-}
-.signer-fields__table th:nth-child(5) {
-    width: 7%;
-}
-.signer-fields__table th:nth-child(6) {
-    width: 7%;
-}
-.signer-fields__table th:nth-child(7) {
-    width: 8%;
-}
-.signer-fields__table th:nth-child(8) {
     width: 11%;
 }
-.signer-fields__table th:nth-child(9) {
-    width: 6%;
+.signer-fields__table th:nth-child(3) {
+    width: 20%;
 }
-.signer-fields__table th:nth-child(10) {
-    width: 4%;
+.signer-fields__table th:nth-child(4) {
+    width: 8%;
+}
+.signer-fields__table th:nth-child(5) {
+    width: 8%;
+}
+.signer-fields__table th:nth-child(6) {
+    width: 9%;
+}
+.signer-fields__table th:nth-child(7) {
+    width: 12%;
+}
+.signer-fields__table th:nth-child(8) {
+    width: 7%;
+}
+.signer-fields__table th:nth-child(9) {
+    width: 5%;
 }
 
 .pdf-acroform-row_mapped {
