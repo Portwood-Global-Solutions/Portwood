@@ -1,5 +1,11 @@
 @IsTest
 private class DocGenPdfAttachmentsTest {
+    @TestSetup
+    static void grantAdminAccess() {
+        // Package build orgs don't grant FLS on new namespaced fields to the test user.
+        TestDataFactory.assignAdminPermissionSet();
+    }
+
     private static DocGen_Template__c template() {
         DocGen_Template__c record = new DocGen_Template__c(
             Name = 'PDF Attachment Test',
