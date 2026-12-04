@@ -1124,6 +1124,14 @@ Use Excel or PowerPoint when the recipient needs a spreadsheet or slide deck. Bo
 
 Use one repeating region per row. With several Contacts, the example row expands down; rows below it move down. With no Contacts, the repeating row is removed.
 
+Formulas follow the rows the loop adds. Write the formula for the single example row:
+
+- A formula on the loop row is copied to each new row and points at that row. `=B2*C2` in D2 becomes `=B3*C3` in D3, and so on.
+- A total below the loop grows to cover every new row. `=SUM(D2:D2)` or `=SUM(D2)` becomes `=SUM(D2:D4)` for three lines. `AVERAGE`, `MIN`, `MAX`, `COUNT` and `SUBTOTAL` work the same way.
+- An absolute reference such as `$A$1` keeps pointing at the same cell, for example a tax rate above the table.
+
+The workbook recalculates when it opens, so the totals are always current.
+
 Image tags, shared-asset images, chart-tag images, and rich-text formatting are not supported like they are in Word/PDF output. Choose Word or HTML when those are essential.
 
 Macro-enabled templates retain `.xlsm` output. Microsoft Excel may block macros in downloaded files according to the recipient's security policy. Test the intended delivery process with your administrator.
