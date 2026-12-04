@@ -445,6 +445,9 @@ Released 2026-11-05 · `04tVx000001CfejIAC`. Upgrades from an earlier package co
   organization, so an administrator can now limit a button to any active record type without
   typing its developer name into the button's custom metadata record. Inactive and Master
   record types are still hidden.
+- V3 query trees can join a child through a lookup on its parent using `parentKeyField`, and
+  merge one matching record as an object with `single: true`. The visual query builder preserves
+  these settings when saving. Child queries now select their lookup field only once (#452).
 
 ## v3.62.0 — Resend and revoke signatures, reusable terms and snippets, PDF merge Flow action, and version-activation fixes
 
