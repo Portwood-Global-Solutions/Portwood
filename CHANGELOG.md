@@ -449,6 +449,22 @@ Released 2026-11-05 · `04tVx000001CfejIAC`. Upgrades from an earlier package co
   merge one matching record as an object with `single: true`. The visual query builder preserves
   these settings when saving. Child queries now select their lookup field only once (#452).
 
+- **Signing actions stay on screen when you zoom the document on a phone (#424).** Pinching
+  the PDF on the signing page used to zoom the whole page, so the Decline, Next field and Sign
+  bar grew with it and slid off the screen; signers had to zoom back out to act. Pinching now
+  zooms only the document, around your fingers, while the action bar stays its normal size and
+  in place, in portrait and landscape. The document area scrolls on its own, and on a narrow
+  phone the "Signing as" line now sits above the buttons instead of wrapping one word per line.
+  [Issue #424](https://github.com/Portwood-Global-Solutions/Portwood/issues/424) ·
+  [PR #558](https://github.com/Portwood-Global-Solutions/Portwood/pull/558)
+
+- **Document zoom controls on the signing page (#424).** Zoom out, zoom in and **Fit width**
+  buttons sit above the document and show the current zoom level, giving a one-tap alternative
+  to pinching. On a computer, Ctrl/Command + mouse wheel zooms around the pointer, and `+`, `-`
+  and `0` zoom in, out and back to fit while the document has focus. Signature fields scale
+  with the page and still stamp at exactly the same spot on the signed PDF. Your browser's own
+  zoom remains available for accessibility.
+
 ## v3.62.0 — Resend and revoke signatures, reusable terms and snippets, PDF merge Flow action, and version-activation fixes
 
 Released 2026-11-05 · `04tVx000001CeFdIAK` (build 3.62.0-1) · ancestor 3.61.0 · 2,292 tests,
