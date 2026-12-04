@@ -528,6 +528,17 @@ Released 2026-11-05 · `04tVx000001CfejIAC`. Upgrades from an earlier package co
   Paragraph layout such as indentation and spacing is not copied from the tag's paragraph.
   Plain-text fields, Excel, and PowerPoint output are unchanged.
 
+### Added
+
+- **Show the currency code instead of the symbol (#296).** Add `:iso` to the end of a
+  currency tag to print the ISO code where the symbol would appear, so currencies that share
+  a symbol can be told apart. `{Amount:currency:SEK:iso}` prints `SEK 1,000.00`, where
+  `{Amount:currency:SEK}` prints `kr 1,000.00` — the same symbol Norwegian (NOK) and Danish
+  (DKK) krone use. Works with a locale (`{Amount:currency:SEK:sv_SE:iso}`), with the
+  record's own currency (`{Amount:currency:auto:iso}`), with `:convert`, and with aggregate
+  tags such as `{SUM:Items.Price:currency:auto:iso}`. Opt-in per tag; existing templates are
+  unchanged.
+
 ## v3.62.0 — Resend and revoke signatures, reusable terms and snippets, PDF merge Flow action, and version-activation fixes
 
 Released 2026-11-05 · `04tVx000001CeFdIAK` (build 3.62.0-1) · ancestor 3.61.0 · 2,292 tests,
