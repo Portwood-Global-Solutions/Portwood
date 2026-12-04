@@ -92,7 +92,10 @@ private class DocGenBrowserPdfTest {
         ContentVersion latest = makePdf('Updated', 'different content');
         latest.ContentDocumentId = first.ContentDocumentId;
         insert latest;
-        System.assertEquals(true, DocGenBrowserPdf.describe(job.Id).ready);
+        DocGenBrowserPdf.JobDescription description = DocGenBrowserPdf.describe(job.Id);
+        System.assertEquals(true, description.ready);
+        System.assertEquals(5767168, description.maxSourceBytes);
+        System.assertEquals(1048576, description.maxBatchBytes);
         System.assert(DocGenBrowserPdf.downloadUrl(job.Id).contains('jobId=' + job.Id));
         System.assert(
             new DocGenBulkPdfDownloadController().backUrl.endsWith('DocGen_Bulk_Gen'),
@@ -220,6 +223,46 @@ private class DocGenBrowserPdfTest {
         }
         Test.stopTest();
         System.assert(rejectedOverBudget, 'Two individually supported sources may exceed the combined byte budget.');
+    }
+
+    private static Id pinSizedFile(Integer size) {
+        DocGen_Job__c job = makeJob('Completed', 1, 1);
+        ContentVersion file = makePdf('Boundary', '');
+        file.VersionData = Blob.valueOf('x'.leftPad(size, 'x'));
+        insert file;
+        insert block(job.Id, 1, new List<Id>{ [SELECT Id FROM Account LIMIT 1].Id }, new List<Id>{ file.Id }, 1);
+        return job.Id;
+    }
+
+    @IsTest
+    static void readsOnePinnedPdfAtTheSourceLimit() {
+        Integer size = DocGenBrowserPdf.MAX_SOURCE_BYTES;
+        Id jobId = pinSizedFile(size);
+        Test.startTest();
+        System.assertEquals(size, DocGenBrowserPdf.getManifestPage(jobId, REVISION, 0).sources[0].bytes);
+        List<String> result = DocGenBrowserPdf.getSources(jobId, REVISION, new List<Integer>{ 1 });
+        System.assertEquals(1, result.size());
+        System.assertEquals(((size + 2) / 3) * 4, result[0].length());
+        Test.stopTest();
+    }
+
+    @IsTest
+    static void rejectsPinnedPdfOneByteOverTheSourceLimit() {
+        Id jobId = pinSizedFile(DocGenBrowserPdf.MAX_SOURCE_BYTES + 1);
+        Test.startTest();
+        try {
+            DocGenBrowserPdf.getManifestPage(jobId, REVISION, 0);
+            System.assert(false, 'An oversized pin must fail the manifest.');
+        } catch (DocGenException e) {
+            System.assert(e.getMessage().contains('unavailable'));
+        }
+        try {
+            DocGenBrowserPdf.getSources(jobId, REVISION, new List<Integer>{ 1 });
+            System.assert(false, 'An oversized pin must fail before its body is read.');
+        } catch (DocGenException e) {
+            System.assert(e.getMessage().contains('unavailable'));
+        }
+        Test.stopTest();
     }
 
     @IsTest

@@ -9,7 +9,7 @@
   output. A Print-Ready Packet is built on the server and fails once the combined document
   is too large. This mode creates a private PDF for each record in the background, and the
   browser joins them into one download. A job can include up to 100,000 records, and each
-  generated PDF can be up to 1 MiB. The records are locked in order when the job starts, so
+  generated PDF can be up to 5.5 MiB. The records are locked in order when the job starts, so
   records edited or added during the run do not change the output. Open the finished job
   from its notification or Recent Jobs and choose **Download merged PDF**. If the
   connection drops or the tab closes, reopen the same job in the same browser profile to

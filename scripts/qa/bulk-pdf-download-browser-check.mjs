@@ -12,6 +12,8 @@ const repo = fileURLToPath(new URL('../../', import.meta.url));
 const require = createRequire(repo + '/package.json');
 const { chromium } = require('playwright');
 const { PDFDocument, StandardFonts } = require(repo + '/force-app/main/default/staticresources/pdflib/pdf-lib.min.js');
+const maxBatchBytes = 1024 * 1024;
+const maxSourceBytes = 5.5 * maxBatchBytes;
 const fixture = await Promise.all(
     Array.from({ length: 22 }, async (_, i) => {
         const pdf = await PDFDocument.create();
@@ -19,9 +21,19 @@ const fixture = await Promise.all(
         for (let k = 0; k <= (i === 18 ? 1 : 0); k++) {
             pdf.addPage().drawText(`Source ${i + 1} page ${k + 1}`, { x: 40, y: 650, font });
         }
-        // An unused stream makes four sources large enough to exercise the byte cap.
-        if (i >= 16 && i < 20) pdf.context.register(pdf.context.stream('x'.repeat(400 * 1024)));
-        const bytes = Buffer.from(await pdf.save({ useObjectStreams: false }));
+        // Medium sources exercise the combined byte cap.
+        if (i === 16 || i === 17) pdf.context.register(pdf.context.stream('x'.repeat(600 * 1024)));
+        if (i === 19) pdf.context.register(pdf.context.stream('x'.repeat(maxBatchBytes)));
+        // Reference the large stream from a page so the saved merge must contain it.
+        if (i === 18) {
+            const stream = pdf.context.stream('%' + 'x'.repeat(maxSourceBytes - 8192) + '\n');
+            pdf.getPage(0).node.addContentStream(pdf.context.register(stream));
+        }
+        let bytes = Buffer.from(await pdf.save({ useObjectStreams: false }));
+        if (i === 18) {
+            assert.ok(bytes.length <= maxSourceBytes);
+            bytes = Buffer.concat([bytes, Buffer.alloc(maxSourceBytes - bytes.length, 32)]);
+        }
         const versionId = `068${String(i + 1).padStart(15, '0')}`;
         return {
             ordinal: i + 1,
@@ -79,7 +91,9 @@ const requestServer = createServer(async (request, response) => {
         if (name === 'describe')
             result = {
                 ready: true,
-                revisionKey: stage === 2 ? 'version-corrupt' : 'version-a',
+                revisionKey: stage < 2 ? 'version-a' : 'version-' + stage,
+                maxSourceBytes,
+                maxBatchBytes,
                 totalSources: fixture.length,
                 filename: 'fixture.pdf'
             };
@@ -87,6 +101,7 @@ const requestServer = createServer(async (request, response) => {
             const after = args[2];
             access.pages.push([stage, after]);
             const sources = fixture.slice(after, after + 3).map((f) => ({ ...f, bytes: f.bytes.length }));
+            if (stage === 3 && after === 0) sources[0].bytes = maxSourceBytes + 1;
             const nextAfterOrdinal = after + sources.length;
             result = { sources, nextAfterOrdinal, done: nextAfterOrdinal === fixture.length };
         }
@@ -95,9 +110,10 @@ const requestServer = createServer(async (request, response) => {
             access.batches.push([stage, ordinals]);
             assert.ok(ordinals.length >= 1 && ordinals.length <= 16);
             const documents = ordinals.map((ordinal) => fixture[ordinal - 1].bytes);
-            assert.ok(documents.reduce((total, bytes) => total + bytes.length, 0) <= 1024 * 1024);
+            const limit = ordinals.length === 1 ? maxSourceBytes : maxBatchBytes;
+            assert.ok(documents.reduce((total, bytes) => total + bytes.length, 0) <= limit);
             if (stage === 0 && ordinals[0] > 16) return;
-            if (stage === 2 && ordinals[0] === 1) {
+            if (stage === 2 && ordinals[0] === 19) {
                 documents[0] = Buffer.from(documents[0]);
                 documents[0][30] ^= 1;
             }
@@ -134,17 +150,15 @@ try {
     assert.equal(dataset.sourcesResumed, '16');
     assert.equal(dataset.sourcesCommitted, '22');
     assert.equal(dataset.networkInputs, '6');
-    assert.equal(dataset.remotingBatches, '2');
+    assert.equal(dataset.remotingBatches, '5');
+    assert.ok(Number(dataset.outputBytes) > maxSourceBytes - 8192);
     assert.deepEqual(
         access.pages.filter(([phase]) => phase === 1).map(([, ordinal]) => ordinal),
         [0, 3, 6, 9, 12, 15, 18, 21]
     );
     assert.deepEqual(
         access.batches.filter(([phase]) => phase === 1).map(([, ordinals]) => ordinals),
-        [
-            [17, 18],
-            [19, 20, 21, 22]
-        ]
+        [[17], [18], [19], [20], [21, 22]]
     );
     const eventual = page.waitForEvent('download');
     await page.locator('#download').click();
@@ -162,10 +176,16 @@ try {
     stage = 2;
     page = await start();
     await page.waitForFunction(() => document.getElementById('downloadPage').dataset.stage === 'error');
-    assert.match(await page.locator('#status').textContent(), /Source 1 does not match its pinned checksum/);
+    assert.match(await page.locator('#status').textContent(), /Source 19 does not match its pinned checksum/);
+    await page.close();
+    stage = 3;
+    page = await start();
+    await page.waitForFunction(() => document.getElementById('downloadPage').dataset.stage === 'error');
+    assert.match(await page.locator('#status').textContent(), /Source 1.*exceeds the per-PDF limit/);
+    assert.ok(!access.batches.some(([phase]) => phase === 3));
     assert.deepEqual(access.native, []);
     console.log(
-        'Chrome smoke passed the remoting count and byte limits, abrupt resume, 23 ordered pages, and checksum rejection.'
+        'Chrome passed the 5.5 MiB boundary, oversize and checksum rejection, batch limits, and 23 ordered pages after resume.'
     );
 } finally {
     await browser.close();
