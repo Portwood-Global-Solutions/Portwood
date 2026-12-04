@@ -187,6 +187,15 @@ public with sharing class DocGenGiantQueryMulti {
         System.attachFinalizer(new FailureHandler(jobId));
     }
 
+    // Package-internal job status, written the same way as DocGenBrowserPdfPlanner.fail:
+    // the finalizer must be able to mark its own job failed whatever the user's access.
+    private static void markFailed(Id jobId, String message) {
+        Database.update(
+            new DocGen_Job__c(Id = jobId, Status__c = 'Failed', Label__c = message.left(255)),
+            AccessLevel.SYSTEM_MODE
+        );
+    }
+
     private class FailureHandler implements Finalizer {
         private Id jobId;
 
@@ -196,11 +205,7 @@ public with sharing class DocGenGiantQueryMulti {
 
         public void execute(FinalizerContext context) {
             if (context.getResult() == ParentJobResult.UNHANDLED_EXCEPTION) {
-                update new DocGen_Job__c(
-                    Id = jobId,
-                    Status__c = 'Failed',
-                    Label__c = context.getException().getMessage().left(255)
-                );
+                markFailed(jobId, String.valueOf(context.getException().getMessage()));
             }
         }
     }

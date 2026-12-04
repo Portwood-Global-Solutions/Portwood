@@ -24,7 +24,9 @@
                 data-worker="{!URLFOR($Resource.DocGenBulkPdfDownloadApp, 'merge-worker.js')}"
                 data-library="{!URLFOR($Resource.pdflib, 'pdf-lib.min.js')}"
             >
-                <a id="back" class="back" href="{!backUrl}" target="_top">&larr; Back to Bulk Generation</a>
+                <apex:outputLink id="back" styleClass="back" value="{!backUrl}" target="_top"
+                    >&larr; Back to Bulk Generation</apex:outputLink
+                >
                 <h1>Download combined PDF</h1>
                 <p id="details" hidden="hidden"></p>
                 <p id="status" role="status">Checking the bulk job…</p>

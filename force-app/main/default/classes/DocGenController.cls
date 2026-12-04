@@ -1300,6 +1300,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     JSON.serialize(giantNodeConfig)
                 );
                 launched.put('childCounts', counts);
+                launched.put('giantRelationship', giantRelationship);
                 return launched;
             }
 

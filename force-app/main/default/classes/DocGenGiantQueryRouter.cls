@@ -176,7 +176,10 @@ public with sharing class DocGenGiantQueryRouter {
             soql += described.containsKey('createddate') ? ' ORDER BY CreatedDate DESC, Id DESC' : ' ORDER BY Id DESC';
             soql += ' LIMIT :sampleSize';
             Integer maximum = 0;
-            for (SObject row : Database.query(soql, AccessLevel.USER_MODE)) {
+            // Object and field names come from Schema describe, the where clause is sanitized by
+            // DocGenDataRetriever.sanitizeWhereClause, parentRecordId and sampleSize are bound.
+            List<SObject> sampled = Database.query(soql, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection — Schema identifiers, sanitized where, bound values
+            for (SObject row : sampled) {
                 Integer bytes = 0;
                 for (String fieldName : selected) {
                     String value = (String) row.get(fieldName);
