@@ -379,7 +379,10 @@ global without sharing class DocGenFieldWritebackService { // NOPMD AvoidGlobalM
             Map<String, String> keyToField = new Map<String, String>();
             Set<String> selectFields = new Set<String>();
             for (FormFieldDef def : defs) {
-                if (String.isBlank(def.fieldApiName)) {
+                // Pre-fill only inputs that Write Back. A mapped field with Write Back off was
+                // never sent to the signer before #601; showing its record value now would
+                // expose data to external signers on existing templates with no admin change.
+                if (String.isBlank(def.fieldApiName) || def.writeback != true) {
                     continue;
                 }
                 Schema.SObjectField sof = fieldMap.get(def.fieldApiName.trim().toLowerCase());
@@ -693,23 +696,28 @@ global without sharing class DocGenFieldWritebackService { // NOPMD AvoidGlobalM
 
     // The parsed form-field config of the request template (empty when none).
     private static List<FormFieldDef> loadDefsForRequest(Id requestId) {
-        DocGenFlsGuard.guestAssertAccessible(DocGen_Signature_Request__c.sObjectType, new Set<String>{ 'Template__c' });
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Signature_Request__c.sObjectType,
+            new Set<String>{ 'Template__c', 'Form_Fields_Snapshot__c' }
+        );
         DocGenFlsGuard.guestAssertAccessible(
             DocGen_Template__c.sObjectType,
             new Set<String>{ 'Form_Fields_Config__c' }
         );
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signature_Request__c> reqs = [
-            SELECT Template__r.Form_Fields_Config__c
+            SELECT Form_Fields_Snapshot__c, Template__r.Form_Fields_Config__c
             FROM DocGen_Signature_Request__c
             WHERE Id = :requestId
             WITH SYSTEM_MODE
             LIMIT 1
         ]; // NOPMD ApexCRUDViolation - package-internal custom object; CRUD controlled by Portwood permission sets
-        if (reqs.isEmpty() || reqs[0].Template__r == null) {
+        if (reqs.isEmpty()) {
             return new List<FormFieldDef>();
         }
-        return parseConfig(reqs[0].Template__r.Form_Fields_Config__c);
+        // #539 — finalize with the configuration captured at send time, so a key renamed
+        // or an input reassigned after sending still renders the signer's answer.
+        return parseConfig(requestConfig(reqs[0]));
     }
 
     /**
