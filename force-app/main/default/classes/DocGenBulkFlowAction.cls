@@ -60,7 +60,7 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
 
         @InvocableVariable(
             label='Duplex Padding'
-            description='Combined PDF only. Append one blank page after any document with an odd page count so every document starts on the front of a sheet when printed double-sided. Page numbers count real pages only. Ignored for Individual Files. Default: false.'
+            description='For Print-Ready and browser-merged PDFs, append a blank after each odd-length document so the next document starts on the front of a sheet. Default: false.'
         )
         global Boolean duplexPadding;
 
@@ -144,15 +144,13 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
                 // interview and made these Success/Error Message outputs
                 // unreachable for the commonest failure of all â€” a bad template Id.
                 if (req.browserMerge == true) {
-                    if (req.duplexPadding == true) {
-                        throw new DocGenException('Duplex padding is available with the server combined PDF modes.');
-                    }
                     res.jobId = DocGenBulkController.submitBrowserMergeJobInternal(
                         req.templateId,
                         effectiveCondition,
                         req.jobLabel,
                         req.batchSize,
-                        req.sortOrder
+                        req.sortOrder,
+                        req.duplexPadding
                     );
                     res.downloadUrl = DocGenBrowserPdf.pageUrl(res.jobId);
                 } else {

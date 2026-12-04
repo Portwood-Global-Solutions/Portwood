@@ -81,6 +81,7 @@ const requestServer = createServer(async (request, response) => {
                 ready: true,
                 revisionKey: stage === 2 ? 'version-corrupt' : 'version-a',
                 totalSources: fixture.length,
+                duplexPadding: stage === 3,
                 filename: 'fixture.pdf'
             };
         if (name === 'getManifestPage') {
@@ -163,9 +164,23 @@ try {
     page = await start();
     await page.waitForFunction(() => document.getElementById('downloadPage').dataset.stage === 'error');
     assert.match(await page.locator('#status').textContent(), /Source 1 does not match its pinned checksum/);
+    await page.close();
+    stage = 3;
+    page = await start();
+    await page.locator('#download').waitFor({ timeout: 10000 });
+    const paddedDownload = page.waitForEvent('download');
+    await page.locator('#download').click();
+    const padded = join(temp, 'duplex.pdf');
+    await (await paddedDownload).saveAs(padded);
+    const paddedPages = execFileSync('pdftotext', [padded, '-'], { encoding: 'utf8' })
+        .split('\f').slice(0, -1).map((content) => content.trim());
+    assert.deepEqual(paddedPages, fixture.flatMap(({ ordinal }) => [
+        `Source ${ordinal} page 1`,
+        ordinal === 19 ? 'Source 19 page 2' : ''
+    ]));
     assert.deepEqual(access.native, []);
     console.log(
-        'Chrome smoke passed the remoting count and byte limits, abrupt resume, 23 ordered pages, and checksum rejection.'
+        'Chrome smoke passed the remoting count and byte limits, abrupt resume, checksum rejection, and page order with duplex off (23 pages) and on (44 pages).'
     );
 } finally {
     await browser.close();

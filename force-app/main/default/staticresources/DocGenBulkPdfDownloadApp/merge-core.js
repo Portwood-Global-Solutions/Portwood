@@ -13,7 +13,7 @@ const objectEnd = encoder.encode('\nendobj\n');
  * The caller positions the sink at checkpoint.offset and truncates any uncommitted bytes on resume.
  * A checkpoint is valid after append resolves, or before the first append, and before finish.
  */
-function createIncrementalPdfMerger({ pdfLib, sink, checkpoint = null }) {
+function createIncrementalPdfMerger({ pdfLib, sink, checkpoint = null, padOddDocuments = false }) {
   const { PDFContext, PDFDocument, PDFName, PDFNull, PDFNumber, PDFObjectCopier, PDFPageLeaf, PDFRef,
     PDFStream, ParseSpeeds } = pdfLib;
   if (checkpoint && (checkpoint.version !== 1 || !Array.isArray(checkpoint.pageIds) ||
@@ -98,13 +98,22 @@ function createIncrementalPdfMerger({ pdfLib, sink, checkpoint = null }) {
         throwOnInvalidObject: true });
       const sourcePages = source.getPages();
       if (sourcePages.length === 0) throw new Error('Source PDF has no pages.');
+      if (padOddDocuments && sourcePages.length % 2 === 1) {
+        const last = sourcePages.at(-1);
+        const box = last.getMediaBox();
+        const crop = last.getCropBox();
+        const blank = source.addPage([box.width, box.height]);
+        blank.setMediaBox(box.x, box.y, box.width, box.height);
+        blank.setCropBox(crop.x, crop.y, crop.width, crop.height);
+        blank.setRotation(last.getRotation());
+      }
       const firstId = objectOffsets.length;
       const destination = PDFContext.create();
       destination.largestObjectNumber = firstId - 1;
       const copier = PDFObjectCopier.for(source.context, destination);
       const reservedLeaves = new Set();
 
-      for (const sourcePage of sourcePages) {
+      for (const sourcePage of source.getPages()) {
         const pageRef = copier.copy(sourcePage.ref);
         const page = destination.lookup(pageRef, PDFPageLeaf);
         if (pageIds.length % pageTreeFanout === 0) {
@@ -125,7 +134,7 @@ function createIncrementalPdfMerger({ pdfLib, sink, checkpoint = null }) {
       }
       await flush();
       phase = 'ready';
-      return sourcePages.length;
+      return source.getPageCount();
     } catch (error) {
       phase = 'failed';
       throw error;

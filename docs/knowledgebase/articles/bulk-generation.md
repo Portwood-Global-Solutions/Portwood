@@ -6,7 +6,7 @@ Make one document per record without opening every record yourself.
 
 1. Open **Portwood → Bulk Generation**.
 2. Select the template.
-3. Choose a saved filter or enter a **SOQL Condition**. For the fictional Accounts in this guide:
+3. Choose **SOQL filter** and enter a condition or load a saved filter. For the fictional Accounts in this guide:
 
     ```sql
     Name IN ('Northstar Bikes', 'Willow and Pine', 'Bluebird Studio')
@@ -18,6 +18,8 @@ Make one document per record without opening every record yourself.
 7. Give the job a useful name. Leave **Batch Size = 1** for your first run, especially with images or charts.
 8. Click **Run Bulk Generation**.
 9. Review the job and its files when processing finishes.
+
+To use a saved report, choose **Salesforce report**, search by name, and select a tabular report containing the template object's record ID column. Click **Preview Report Records** to see the number of distinct eligible records after the template filter. If Salesforce truncates the report, you can narrow its filters or confirm generation from the first 2,000 rows. Choose **Merge PDFs in Browser** to stream those records into one PDF.
 
 The condition is the filter only. Do not start it with `SELECT` or the word `WHERE`.
 
@@ -60,9 +62,9 @@ Choose **Sort By** and **Direction** before running. This controls processing an
 
 #### Print double-sided
 
-For Print-Ready Packet or Combined + Individual, turn on **Duplex Padding** when each document should start on the front of a sheet. Portwood adds a blank page after odd-length documents in the combined packet. Individual files are left unpadded.
+For Print-Ready Packet, Combined + Individual, or Merge PDFs in Browser, turn on **Duplex Padding** when each document should start on the front of a sheet. Portwood adds a blank page after odd-length documents in the combined packet. Individual files are left unpadded.
 
-Duplex packets have a size estimate based on the sample record. Large images or embedded fonts can reduce how many documents fit in one packet. Split large runs or choose Individual Files when the estimate or job asks for it.
+Server-side duplex packets have a size estimate based on the sample record. Large images or embedded fonts can reduce how many documents fit in one packet. Split large runs or choose Individual Files when the estimate or job asks for it.
 
 #### Save a filter for next time
 

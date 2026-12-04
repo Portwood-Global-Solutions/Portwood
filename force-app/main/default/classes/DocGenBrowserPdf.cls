@@ -17,6 +17,7 @@ public with sharing class DocGenBrowserPdf {
         public Integer errorCount;
         public String filename;
         public Boolean ready;
+        public Boolean duplexPadding;
     }
 
     public class ManifestPage {
@@ -33,6 +34,17 @@ public with sharing class DocGenBrowserPdf {
     }
 
     public static Id submit(Id templateId, String condition, String jobLabel, Integer batchSize, String sortOrder) {
+        return submit(templateId, condition, jobLabel, batchSize, sortOrder, false);
+    }
+
+    public static Id submit(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder,
+        Boolean duplexPadding
+    ) {
         if (templateId == null) {
             throw new DocGenException('Select an active PDF template.');
         }
@@ -92,11 +104,19 @@ public with sharing class DocGenBrowserPdf {
             Sort_Order__c = safeSort,
             Status__c = 'Queued',
             Browser_Merge__c = true,
+            Duplex_Padding__c = duplexPadding == true,
             Browser_Revision__c = newRevision()
         );
         DocGenFlsGuard.assertCreateable(
             job,
-            new Set<String>{ 'Template__c', 'Query_Condition__c', 'Label__c', 'Sort_Order__c', 'Status__c' }
+            new Set<String>{
+                'Template__c',
+                'Query_Condition__c',
+                'Label__c',
+                'Sort_Order__c',
+                'Duplex_Padding__c',
+                'Status__c'
+            }
         );
         /* code-analyzer-suppress ApexFlsViolation */
         Database.insert(job, AccessLevel.SYSTEM_MODE);
@@ -147,6 +167,7 @@ public with sharing class DocGenBrowserPdf {
         response.successCount = count(job.Success_Count__c);
         response.errorCount = count(job.Error_Count__c);
         response.ready = isReady(job);
+        response.duplexPadding = job.Duplex_Padding__c;
         response.filename =
             (String.isBlank(job.Label__c) ? job.Name : job.Label__c)
                 .replaceAll('[^a-zA-Z0-9 ._-]', '_')
@@ -284,6 +305,7 @@ public with sharing class DocGenBrowserPdf {
                 'Success_Count__c',
                 'Error_Count__c',
                 'Browser_Merge__c',
+                'Duplex_Padding__c',
                 'Label__c'
             }
         );
@@ -298,6 +320,7 @@ public with sharing class DocGenBrowserPdf {
                 Success_Count__c,
                 Error_Count__c,
                 Browser_Merge__c,
+                Duplex_Padding__c,
                 Browser_Revision__c,
                 Browser_Batch_Id__c,
                 Label__c
