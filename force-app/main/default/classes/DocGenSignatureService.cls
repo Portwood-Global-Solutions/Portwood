@@ -894,17 +894,57 @@ public without sharing class DocGenSignatureService {
             // Signed-date enrichment is best-effort — fall back to blank dates.
         }
 
-        for (DocGen_Signer__c s : signers) {
-            rows.add(
-                buildSignerLoopRow(
-                    String.isNotBlank(s.Signature_Data__c) ? s.Signature_Data__c : s.Signer_Name__c,
-                    s.Signer_Name__c,
-                    s.Role_Name__c,
-                    s.Signer_Email__c,
-                    signedDates.get(s.Id),
-                    s.Status__c
-                )
+        // #549 — a signer's Date placement stores the day in the signer's own time zone.
+        // Use it so {SignedDate} matches the Date tag on the same document instead of
+        // re-formatting the audit timestamp in the finalizing user's time zone. A
+        // default-format placement wins over one with a locale suffix.
+        Map<Id, String> signerDayText = new Map<Id, String>();
+        Set<Id> defaultFormatSeen = new Set<Id>();
+        try {
+            DocGenFlsGuard.assertAccessible(
+                DocGen_Signature_Placement__c.sObjectType,
+                new Set<String>{ 'Signer__c', 'Placement_Type__c', 'Signed_Value__c', 'Date_Format__c' }
             );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            List<DocGen_Signature_Placement__c> datePlacements = [
+                SELECT Signer__c, Signed_Value__c, Date_Format__c
+                FROM DocGen_Signature_Placement__c
+                WHERE Signature_Request__c = :requestId AND Placement_Type__c = 'Date' AND Signed_Value__c != NULL
+                WITH SYSTEM_MODE
+                ORDER BY Sequence_Order__c ASC
+            ];
+            for (DocGen_Signature_Placement__c p : datePlacements) {
+                if (p.Signer__c == null) {
+                    continue;
+                }
+                Boolean isDefaultFormat = String.isBlank(p.Date_Format__c);
+                if (
+                    !signerDayText.containsKey(p.Signer__c) ||
+                    (isDefaultFormat && !defaultFormatSeen.contains(p.Signer__c))
+                ) {
+                    signerDayText.put(p.Signer__c, p.Signed_Value__c);
+                }
+                if (isDefaultFormat) {
+                    defaultFormatSeen.add(p.Signer__c);
+                }
+            }
+        } catch (Exception e) {
+            // Best-effort, like the audit dates above.
+        }
+
+        for (DocGen_Signer__c s : signers) {
+            Map<String, Object> row = buildSignerLoopRow(
+                String.isNotBlank(s.Signature_Data__c) ? s.Signature_Data__c : s.Signer_Name__c,
+                s.Signer_Name__c,
+                s.Role_Name__c,
+                s.Signer_Email__c,
+                signedDates.get(s.Id),
+                s.Status__c
+            );
+            if (signerDayText.containsKey(s.Id) && signedDates.get(s.Id) != null) {
+                row.put('SignedDate', signerDayText.get(s.Id));
+            }
+            rows.add(row);
         }
         return rows;
     }
