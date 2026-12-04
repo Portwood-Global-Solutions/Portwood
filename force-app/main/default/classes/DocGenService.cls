@@ -4927,9 +4927,28 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                                 }
                             }
                         }
+                        // #530 — a trailing ":tz=<zone>" picks the zone a Date/Time renders in
+                        // (literal IANA ID, @Field from the record/row, |fallback). Time fields
+                        // get their own branch: Apex Time matches neither Date nor DateTime.
+                        String tzSpec = null;
+                        List<String> fmtTz = splitTimezoneSuffix(dateFormat);
+                        if (fmtTz != null) {
+                            dateFormat = fmtTz[0];
+                            tzSpec = fmtTz[1];
+                        }
+                        Time timeVal = asTimeValue(val);
                         String strVal;
                         // Apply formatting if a format specifier was provided
-                        if (
+                        if (timeVal != null) {
+                            strVal = formatTimeValue(timeVal, dateFormat, tzSpec);
+                        } else if (tzSpec != null) {
+                            strVal = formatDateTimeInZone(
+                                val,
+                                dateOnlyGmt,
+                                dateFormat,
+                                resolveTimezoneSpec(tzSpec, data)
+                            );
+                        } else if (
                             dateFormat != null &&
                             dateFormat.toLowerCase().trim().startsWith('date') &&
                             (val instanceof DateTime || val instanceof Date)
@@ -6251,6 +6270,207 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             loc.startsWith('el_') ||
             loc.startsWith('ru_') ||
             loc.startsWith('uk_');
+    }
+
+    // =========================================================================
+    // #530 — Time-field formatting and ":tz=" time-zone selection
+    // =========================================================================
+
+    /** Snapshot/cache JSON serializes an Apex Time as "HH:mm:ss.SSSZ". */
+    private static final Pattern SERIALIZED_TIME = Pattern.compile('(\\d{2}):(\\d{2}):(\\d{2})\\.(\\d{3})Z');
+
+    /**
+     * Returns the value as an Apex Time when it is one — a queried Time field, or the
+     * "14:30:00.000Z" string a snapshot/cache JSON round-trip turns it into. Null otherwise.
+     * Apex Time is its own type (not instanceof Date or DateTime), so without this check a
+     * Time value skips every format branch and prints raw.
+     */
+    @TestVisible
+    private static Time asTimeValue(Object val) {
+        if (val instanceof Time) {
+            return (Time) val;
+        }
+        if (val instanceof String) {
+            Matcher tm = SERIALIZED_TIME.matcher((String) val);
+            if (tm.matches()) {
+                return Time.newInstance(
+                    Integer.valueOf(tm.group(1)),
+                    Integer.valueOf(tm.group(2)),
+                    Integer.valueOf(tm.group(3)),
+                    Integer.valueOf(tm.group(4))
+                );
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Splits a trailing ":tz=<spec>" segment off a format suffix. Returns null when there
+     * is none; otherwise [formatWithoutTz (null when nothing precedes it), tzSpec].
+     *   "h:mm a z:tz=America/New_York" → ["h:mm a z", "America/New_York"]
+     *   "tz=@Time_Zone__c|UTC"         → [null, "@Time_Zone__c|UTC"]
+     * An explicit "tz=" key is required because date/time patterns contain colons
+     * themselves ("h:mm"), so a bare zone ID after a colon is ambiguous.
+     */
+    @TestVisible
+    private static List<String> splitTimezoneSuffix(String fmt) {
+        if (String.isBlank(fmt)) {
+            return null;
+        }
+        Integer idx = fmt.toLowerCase().lastIndexOf('tz=');
+        if (idx == -1 || (idx > 0 && fmt.substring(idx - 1, idx) != ':')) {
+            return null;
+        }
+        String spec = fmt.substring(idx + 3).trim();
+        String rest = idx == 0 ? '' : fmt.substring(0, idx - 1).trim();
+        return new List<String>{ String.isBlank(rest) ? null : rest, spec };
+    }
+
+    /**
+     * For a format suffix carrying ":tz=@Field[|fallback]", returns the field path the zone
+     * is read from (so callers that build their own query, like the giant-query parent
+     * resolver, can select it). Null when the suffix has no field-driven zone.
+     */
+    public static String timezoneSourceField(String fmt) {
+        List<String> fmtTz = splitTimezoneSuffix(fmt);
+        if (fmtTz == null || String.isBlank(fmtTz[1])) {
+            return null;
+        }
+        String primary = fmtTz[1].substringBefore('|').trim();
+        return primary.startsWith('@') && primary.length() > 1 ? primary.substring(1).trim() : null;
+    }
+
+    /**
+     * Resolves a ":tz=" spec to a validated time-zone ID.
+     *   "America/New_York"                 literal IANA ID
+     *   "@Time_Zone__c" / "@Account.TZ__c" read from the record (or the loop row)
+     *   "<either>|America/New_York"        fallback when the primary is blank/unknown
+     * Never guesses: an unknown zone with no valid fallback throws, because Apex itself
+     * silently formats an unknown ID as GMT — a confidently wrong time on the page.
+     */
+    @TestVisible
+    private static String resolveTimezoneSpec(String spec, Map<String, Object> data) {
+        if (String.isBlank(spec)) {
+            throw new DocGenException(
+                'Empty time zone in ":tz=". Use an IANA time zone ID such as tz=America/New_York.'
+            );
+        }
+        String primary = spec.trim();
+        String fallback = null;
+        Integer pipe = primary.indexOf('|');
+        if (pipe != -1) {
+            fallback = primary.substring(pipe + 1).trim();
+            primary = primary.substring(0, pipe).trim();
+        }
+        Boolean fromField = primary.startsWith('@');
+        String candidate = primary;
+        if (fromField) {
+            Object fv = data == null ? null : resolveValue(data, primary.substring(1).trim());
+            candidate = fv == null ? null : String.valueOf(fv).trim();
+        }
+        if (isValidTimezoneId(candidate)) {
+            return candidate;
+        }
+        if (String.isNotBlank(fallback)) {
+            if (isValidTimezoneId(fallback)) {
+                return fallback;
+            }
+            throw new DocGenException(
+                'Unknown fallback time zone "' +
+                    fallback +
+                    '". Use an IANA time zone ID such as America/New_York (IDs are case-sensitive).'
+            );
+        }
+        if (fromField) {
+            String srcField = primary.substring(1).trim();
+            throw new DocGenException(
+                'Time zone field ' +
+                    srcField +
+                    (String.isBlank(candidate) ? ' is blank' : ' holds an unknown time zone "' + candidate + '"') +
+                    '. Fix the record, or add a fallback such as tz=@' +
+                    srcField +
+                    '|America/New_York.'
+            );
+        }
+        throw new DocGenException(
+            'Unknown time zone "' +
+                primary +
+                '". Use an IANA time zone ID such as America/New_York (IDs are case-sensitive).'
+        );
+    }
+
+    /**
+     * True only for an ID Salesforce actually knows. TimeZone.getTimeZone() never fails —
+     * an unknown or wrongly-cased ID comes back as GMT — so the round-trip must match exactly.
+     */
+    @TestVisible
+    private static Boolean isValidTimezoneId(String id) {
+        if (String.isBlank(id)) {
+            return false;
+        }
+        TimeZone tz = TimeZone.getTimeZone(id);
+        return tz != null && tz.getID().equals(id);
+    }
+
+    /**
+     * The running user's clock convention: "HH:mm" for a 24-hour locale, "h:mm a" for a
+     * 12-hour one. Read from Salesforce's own locale formatting of 13:00 rather than a
+     * hand-maintained locale list.
+     */
+    @TestVisible
+    private static String getLocaleTimePattern() {
+        String probe = DateTime.newInstance(2000, 1, 1, 13, 0, 0).format();
+        return probe.contains('13') ? 'HH:mm' : 'h:mm a';
+    }
+
+    /**
+     * Formats a Time field. A Time is a wall-clock reading with no zone, so it is anchored
+     * to GMT and formatted in GMT — it never shifts with the running user's time zone.
+     * No suffix (or ":date") → the running user's locale time pattern.
+     */
+    @TestVisible
+    private static String formatTimeValue(Time t, String fmt, String tzSpec) {
+        if (tzSpec != null) {
+            throw new DocGenException(
+                '":tz=" cannot be applied to a Time field: a time with no date has no fixed UTC offset ' +
+                    '(daylight saving depends on the date). Store the value in a Date/Time field to convert it ' +
+                    'between time zones.'
+            );
+        }
+        DateTime anchored = DateTime.newInstanceGmt(Date.newInstance(1970, 1, 1), t);
+        String pattern = (String.isBlank(fmt) || fmt.trim().toLowerCase().startsWith('date'))
+            ? getLocaleTimePattern()
+            : fmt.trim();
+        return anchored.formatGmt(pattern);
+    }
+
+    /**
+     * Formats a Date/Time in an explicit time zone (the ":tz=" suffix).
+     *   no pattern       → locale date + locale time + zone label
+     *   "date[:locale]"  → locale date pattern, as {Field:date} does
+     *   anything else    → that SimpleDateFormat pattern
+     * A Date-only value has no time of day to convert, so it is rejected rather than shifted.
+     */
+    @TestVisible
+    private static String formatDateTimeInZone(Object val, Boolean dateOnly, String fmt, String tzId) {
+        // Apex Date also matches instanceof DateTime, so test Date first.
+        if (dateOnly == true || val instanceof Date || !(val instanceof DateTime)) {
+            throw new DocGenException(
+                '":tz=" applies to Date/Time fields only; this value has no time of day to convert.'
+            );
+        }
+        String pattern;
+        if (String.isBlank(fmt)) {
+            pattern = getLocaleDatePattern(UserInfo.getLocale()) + ' ' + getLocaleTimePattern() + ' z';
+        } else if (fmt.trim().toLowerCase().startsWith('date')) {
+            String d = fmt.trim();
+            pattern = getLocaleDatePattern(
+                d.contains(':') ? d.substring(d.indexOf(':') + 1).trim() : UserInfo.getLocale()
+            );
+        } else {
+            pattern = fmt.trim();
+        }
+        return ((DateTime) val).format(pattern, tzId);
     }
 
     /** Returns the default date format pattern for a locale. */
@@ -10420,9 +10640,22 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 val = resolveValue(data, fieldName);
             }
 
+            // #530 — same Time / ":tz=" handling as processXml.
+            String tzSpec = null;
+            List<String> fmtTz = splitTimezoneSuffix(dateFormat);
+            if (fmtTz != null) {
+                dateFormat = fmtTz[0];
+                tzSpec = fmtTz[1];
+            }
+
             String strVal = '';
             if (val != null) {
-                if (dateFormat != null && dateFormat.toLowerCase().trim() == 'label') {
+                Time timeVal = asTimeValue(val);
+                if (timeVal != null) {
+                    strVal = formatTimeValue(timeVal, dateFormat, tzSpec);
+                } else if (tzSpec != null) {
+                    strVal = formatDateTimeInZone(val, false, dateFormat, resolveTimezoneSpec(tzSpec, data));
+                } else if (dateFormat != null && dateFormat.toLowerCase().trim() == 'label') {
                     strVal = resolvePicklistLabel(data, fieldName, val);
                 } else if (dateFormat != null && (val instanceof DateTime || val instanceof Date)) {
                     DateTime dt = val instanceof DateTime

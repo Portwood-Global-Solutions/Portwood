@@ -152,6 +152,7 @@
         <members>DocGenTemplateLinterTest</members>
         <members>DocGenTemplateManager</members>
         <members>DocGenTests</members>
+        <members>DocGenTimeFormatTest</members>
         <members>DocGenUploadedPdfFeatureTest</members>
         <members>DocGenVerificationTest</members>
         <members>DocGenZeroCoverageTest</members>

@@ -1,4 +1,4 @@
-// Standalone shared-content regression. All demo data rolls back.
+// Standalone shared-content + Time/time-zone (#530) regressions. All demo data rolls back.
 // sf apex run --target-org <scratch-alias> -f scripts/e2e-07-syntax7.apex
 Savepoint sp = Database.setSavepoint();
 Integer pass = 0, fail = 0;
@@ -46,6 +46,52 @@ try {
 } catch (Exception e) {
     fail++;
     System.debug('SNIPPETS FAIL: ' + e.getMessage() + ' ' + e.getStackTraceString());
+}
+// #530 — Time-field formatting and :tz= time-zone selection (processXml + giant parent path).
+try {
+    DateTime evt = DateTime.newInstanceGmt(2026, 12, 15, 14, 30, 0);
+    Map<String, Object> d = new Map<String, Object>{
+        'T' => Time.newInstance(14, 30, 0, 0),
+        'E' => evt,
+        'Z' => 'Asia/Kolkata',
+        'Bad' => 'America/NewYork'
+    };
+    System.assertEquals('2:30 PM|14:30', DocGenService.processXmlForTest('{T:h:mm a}|{T:HH:mm}', d));
+    System.assert(!DocGenService.processXmlForTest('{T}', d).contains('000Z'), 'bare Time must not print raw');
+    System.assertEquals(
+        '9:30 AM EST|8:00 PM IST|9:30 AM EST',
+        DocGenService.processXmlForTest(
+            '{E:h:mm a z:tz=America/New_York}|{E:h:mm a z:tz=@Z}|{E:h:mm a z:tz=@Bad|America/New_York}',
+            d
+        )
+    );
+    Boolean threw = false;
+    try {
+        DocGenService.processXmlForTest('{E:h:mm a:tz=@Bad}', d);
+    } catch (Exception tzErr) {
+        threw = tzErr.getMessage().contains('unknown time zone');
+    }
+    System.assert(threw, 'an unknown zone must fail, never print GMT');
+    pass++;
+
+    Account a = new Account(Name = 'E2E 530 TZ');
+    insert a;
+    DocGen_Template__c t = new DocGen_Template__c(
+        Name = 'E2E 530 TZ',
+        Type__c = 'HTML',
+        Output_Format__c = 'PDF',
+        Base_Object_API__c = 'Account',
+        Query_Config__c = 'Name'
+    );
+    insert t;
+    Account r = [SELECT CreatedDate FROM Account WHERE Id = :a.Id];
+    String giant = new DocGenGiantQueryAssembler(null, t.Id, a.Id, 'Contacts')
+        .resolveParentMergeTags('{CreatedDate:yyyy-MM-dd HH:mm z:tz=Asia/Kolkata}');
+    System.assertEquals(r.CreatedDate.format('yyyy-MM-dd HH:mm z', 'Asia/Kolkata'), giant);
+    pass++;
+} catch (Exception e) {
+    fail++;
+    System.debug('TIME/TZ (#530) FAIL: ' + e.getMessage() + ' ' + e.getStackTraceString());
 }
 Database.rollback(sp);
 System.debug(
