@@ -524,9 +524,10 @@ private class DocGenFieldWritebackServiceTest {
         insert acc;
         String cfg =
             '{"formFields":[' +
-            '{"key":"desc","fieldApiName":"Description","type":"text"},' +
-            '{"key":"emp","fieldApiName":"NumberOfEmployees","type":"number"},' +
-            '{"key":"site","fieldApiName":"Website","type":"text"},' +
+            '{"key":"desc","fieldApiName":"Description","type":"text","writeback":true},' +
+            '{"key":"emp","fieldApiName":"NumberOfEmployees","type":"number","writeback":true},' +
+            '{"key":"site","fieldApiName":"Website","type":"text","writeback":true},' +
+            '{"key":"ro","fieldApiName":"Name","type":"text"},' +
             '{"key":"free","type":"text"}]}';
         List<DocGenFieldWritebackService.FormFieldDef> defs = DocGenFieldWritebackService.parseConfig(cfg);
         Test.startTest();
@@ -537,6 +538,7 @@ private class DocGenFieldWritebackServiceTest {
         System.assertEquals(42, ((Decimal) pre.get('emp')).intValue());
         System.assert(!pre.containsKey('site'), 'blank record value is left for the signer to fill');
         System.assert(!pre.containsKey('free'), 'unmapped input is never pre-filled');
+        System.assert(!pre.containsKey('ro'), 'a mapped input without Write Back is never pre-filled');
         Map<String, Object> descPub = (Map<String, Object>) pub[0];
         System.assertEquals('Existing text', descPub.get('value'), 'value reaches the signing page');
         System.assert(!descPub.containsKey('fieldApiName'), 'mapped field API name never leaves the server');

@@ -141,8 +141,18 @@ private class DocGenFieldWritebackCoverageTest {
             fieldDef('bogus', 'text', 'Not_A_Field__c'),
             fieldDef('nomap', 'text', null)
         };
+        // Only inputs that Write Back are pre-filled.
+        for (DocGenFieldWritebackService.FormFieldDef d : defs) {
+            d.writeback = true;
+        }
+        DocGenFieldWritebackService.FormFieldDef readOnly = fieldDef('readOnly', 'text', 'LastName');
+        defs.add(readOnly);
 
         Map<String, Object> values = DocGenFieldWritebackService.prefillValues(defs, c.Id);
+        System.assert(
+            !values.containsKey('readOnly'),
+            'A mapped input without Write Back never shows the record value to the signer'
+        );
 
         System.assertEquals(true, values.get('dnc'), 'Checkbox input receives a Boolean');
         System.assertEquals('2020-02-03', values.get('bday'), 'Date input receives yyyy-MM-dd');
@@ -152,7 +162,7 @@ private class DocGenFieldWritebackCoverageTest {
         System.assert(!values.containsKey('nomap'), 'Unmapped input is ignored');
         System.assert(
             DocGenFieldWritebackService.prefillValues(
-                    new List<DocGenFieldWritebackService.FormFieldDef>{ fieldDef('bogus', 'text', 'Not_A_Field__c') },
+                    new List<DocGenFieldWritebackService.FormFieldDef>{ defs[4] },
                     c.Id
                 )
                 .isEmpty(),
