@@ -3873,6 +3873,18 @@ Do not post signing tokens, live invitation links, passwords, or sensitive custo
 
 Use [Portwood support](https://portwood.dev/support) for help with your org or [the community](https://portwood.dev/community) for general usage questions.
 
+#### Report it on GitHub
+
+To report a problem in public, open [a new GitHub issue](https://github.com/Portwood-Global-Solutions/Portwood/issues/new/choose) and pick a form:
+
+| Form             | Use it when                                             | It asks                                                        |
+| ---------------- | ------------------------------------------------------- | -------------------------------------------------------------- |
+| Report a problem | Something went wrong while you were using Portwood      | **What happened?** Optionally, **What did you expect?**        |
+| Suggest an idea  | You wish Portwood could do something new                | **What would you like to do?** Optionally, how you do it today |
+| Ask for help     | You are stuck on a task, a template, or getting started | **Where are you stuck?** Optionally, what you have tried       |
+
+Only the first question is required. Adding your Portwood version, the output format, and a small made-up example helps others reproduce the problem faster. Everything you post is public, so leave out names, customer documents, and Salesforce record links.
+
 _Everyone · 4 min read_
 
 **Next:** [Fix a document](#fix-document) · [Fix a signing problem](#fix-signing) · [Read job status and recover failures](#job-history)
