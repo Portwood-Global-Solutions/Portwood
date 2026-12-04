@@ -34,6 +34,11 @@
   Reaper** (`DocGenChartCvReaper`) is scheduled, it now also deletes the temporary parts of a
   large signed PDF that a signer started uploading but never finished, once they are an
   hour old. A completed signature removes its own parts straight away.
+- **A bare Time merge tag prints a readable time (#530).** `{Start_Time__c}` with no format
+  used to print the raw value `14:30:00.000Z`. It now prints the generating user's locale
+  time, such as `2:30 PM`, or `14:30` in a 24-hour locale. Bulk and integration runs
+  therefore follow the running user's locale. To keep a fixed shape, add a format such as
+  `{Start_Time__c:HH:mm}`.
 
 ## Unreleased — Signed dates in the signer's own day and format
 

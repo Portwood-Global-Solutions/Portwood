@@ -5422,9 +5422,9 @@ Ask a signer for a PO number, selected date, acknowledgement, or other informati
 3. Set the **Label** and **Type**: text, number, date, checkbox, or picklist. Supply choices for a picklist.
 4. Under **Signer**, choose who fills the input: a signer role found in the template's signature tags, or a position in the signing order. The default is **Signer 1**, the first signer.
 5. Choose **Required** if the signer must answer.
-6. Copy the generated **Merge Tag**. Its stable key uses letters, numbers, and underscores.
+6. Set the **Merge Tag Key** or keep the generated key, then copy the tag. Keys must be unique and use letters, numbers, and underscores.
 7. Choose **On Certificate** if the answer should appear on the completion certificate.
-8. To pre-fill the input from Salesforce, select a **Mapped Field** on the related record. To also save the signer's answer to that field after signing, enable **Write Back**.
+8. To pre-fill the input from Salesforce and save the signer's answer back after signing, select a **Mapped Field** on the related record and enable **Write Back**.
 9. Save the intended version and test a practice signing request.
 
 #### Assign inputs on multi-signer requests
@@ -5441,7 +5441,9 @@ If an input's assigned role or position is not on a request, the input goes to t
 
 #### Pre-fill from the record
 
-When an input has a **Mapped Field**, the signer sees the related record's current value already filled in and can change it. A blank field is left empty for the signer to fill. With **Write Back** on, the final answer is saved to the field. Only the value is sent to the signing page, never the field name. Map only fields the signer is allowed to see.
+When an input has a **Mapped Field** with **Write Back** on, the signer sees the related record's current value already filled in and can change it. The final answer is saved to the field. A blank field is left empty for the signer to fill, and clearing a pre-filled value does not blank the record field. Inputs without **Write Back** start empty, so a mapped field is never shown to an external signer unless its answer is meant to update the record. Only the value is sent to the signing page, never the field name.
+
+The **Label** is what signers see. Changing it keeps the merge tag intact. If you change the **Merge Tag Key**, use **Save as New Version**. Portwood updates references in HTML and Canvas drafts. For a template uploaded in another format, update the tags in the source file and upload it before saving. Open signing requests keep their original field definitions, including which signer each input is assigned to.
 
 #### Place the answer
 
