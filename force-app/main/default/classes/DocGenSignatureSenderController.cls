@@ -867,7 +867,7 @@ public with sharing class DocGenSignatureSenderController {
     ) {
         // Resolve latest ContentVersionId
         List<ContentDocument> docs = [
-            SELECT LatestPublishedVersionId
+            SELECT LatestPublishedVersionId, ContentSize
             FROM ContentDocument
             WHERE Id = :contentDocumentId
             WITH USER_MODE
@@ -876,6 +876,8 @@ public with sharing class DocGenSignatureSenderController {
         if (docs.isEmpty()) {
             throw new AuraHandledException('Document not found or has been deleted.');
         }
+        // #576 — refuse a document the signing page cannot load, at send time.
+        DocGenSignatureController.assertSigningDocumentSize(docs[0].ContentSize);
         Id contentVersionId = docs[0].LatestPublishedVersionId;
 
         // Parse signers JSON
@@ -2074,7 +2076,7 @@ public with sharing class DocGenSignatureSenderController {
         String signerEmail
     ) {
         List<ContentDocument> docs = [
-            SELECT LatestPublishedVersionId
+            SELECT LatestPublishedVersionId, ContentSize
             FROM ContentDocument
             WHERE Id = :contentDocumentId
             WITH USER_MODE
@@ -2083,6 +2085,8 @@ public with sharing class DocGenSignatureSenderController {
         if (docs.isEmpty()) {
             throw new AuraHandledException('Document not found or has been deleted.');
         }
+        // #576 — refuse a document the signing page cannot load, at send time.
+        DocGenSignatureController.assertSigningDocumentSize(docs[0].ContentSize);
         Id contentVersionId = docs[0].LatestPublishedVersionId;
 
         Blob randomBytes = Crypto.generateAesKey(256);
