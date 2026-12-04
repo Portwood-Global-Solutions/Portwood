@@ -1459,7 +1459,7 @@ The snippet editor’s **Preview** shows the HTML formatting. You’ll still see
 
 #### Add a signature below a shared clause
 
-Keep the reusable wording and fields like `{Name}` in the snippet. Put the signing fields directly in the **main template**. For example, paste this into the template body where the customer should initial and sign the clause above:
+Signing fields can live in the snippet or in the **main template**. Portwood expands snippets before it looks for signing fields, so a signature, initials, date or date-picker tag inside the snippet becomes a signing field just like one typed into the template. To keep a snippet reusable across documents that are not signed, put the signing fields in the template instead. For example, paste this into the template body where the customer should initial and sign the clause above:
 
 ```html
 <div>{%snippet:guide-service-handoff}</div>
@@ -1471,7 +1471,7 @@ Keep the reusable wording and fields like `{Name}` in the snippet. Put the signi
 
 Choose **Customer** as the signer’s role. In a practice request, check that **INITIAL HERE** and **SIGN HERE** both appear under the clause.
 
-Portwood counts signing fields before it inserts the snippet. If the only signing tags are inside the snippet, a default signature and signed date can still appear. Initials and date-picker tags can show up as plain text. If you are moving signing tags into the template, remove the originals from the snippet so the signing field lands in the intended place. [Send a template for signature](#sign-template)
+Each tag becomes its own signing field, wherever it is. If the same tag appears in both the snippet and the template, the signer sees it in both places. If a snippet is missing or inactive, Signature Sender still lists the roles from the template itself, and generating the document reports the snippet problem. [Send a template for signature](#sign-template)
 
 #### Try the clause as a teammate
 
@@ -2086,7 +2086,7 @@ Date signed
 
 The role **Customer** must match the signer's role in the request. Keep each signature on its own line or in its own table cell with room around it.
 
-If the agreement uses a shared clause, place the snippet tag in the template, then add each signing field directly below or beside it in the template body. Check the field count when you select the template in Signature Sender. [Copy a clause with initials and a signature](#shared-content)
+If the agreement uses a shared clause, its signing fields can be inside the snippet or beside the snippet tag in the template body. Portwood finds them in both places. Check the field count when you select the template in Signature Sender. [Copy a clause with initials and a signature](#shared-content)
 
 Use `Initials` for initials and `DatePick` for a date the signer chooses. Use `:inline` as a final suffix when you intentionally want a compact mark instead of the default signature card.
 
@@ -4115,7 +4115,7 @@ For page furniture, use [CSS page-counter spans](#running-headers-footers) rathe
 
 Signature tags reserve places for named signing roles. A role in the template must match the role supplied when you create the signing request.
 
-Write signing tags directly in the template body. Portwood finds these positions before it expands shared snippets. Place the reusable wording beside the signing tags as shown in [Reuse terms and HTML snippets](#shared-content).
+Write signing tags in the template body or inside a shared snippet. Portwood expands snippets first, so it finds tags in both. See [Reuse terms and HTML snippets](#shared-content) for a clause with initials and a signature.
 
 **Before you start:** Choose the fields and relationships in [Choose information](#choose-data). For an orientation and the format checklist, open [Find the right merge tag](#merge-tags).
 
