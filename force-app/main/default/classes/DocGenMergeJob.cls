@@ -60,7 +60,7 @@ public with sharing class DocGenMergeJob implements Queueable {
             // snippets. Stitch them in Apex with DocGenPdfMerger, padding any
             // odd-length document with a blank page. Falls through to the
             // historical HTML-concatenation merge for every non-duplex job.
-            if (job.Duplex_Padding__c == true) {
+            if (job.Duplex_Padding__c == true || hasPdfParts()) {
                 mergeDuplexParts(job);
                 return;
             }
@@ -171,6 +171,16 @@ public with sharing class DocGenMergeJob implements Queueable {
      * DocGenBatch, hands them to DocGenPdfMerger with the job's padding mode, and
      * saves the result as Merged_PDF_CV__c — same delivery as the HTML path.
      */
+    // #555 — DocGenBatch also saves PDF parts (unpadded) when the template has PDF attachments.
+    private Boolean hasPdfParts() {
+        return [
+                SELECT COUNT()
+                FROM ContentVersion
+                WHERE Title LIKE :('docgen_pdfpart_' + jobId + '_%')
+                WITH USER_MODE
+            ] > 0;
+    }
+
     private void mergeDuplexParts(DocGen_Job__c job) {
         // IDs only — never `SELECT VersionData` for every part at once: the LOB
         // query itself heap-crashes past ~400 parts. DocGenPdfMerger loads each
@@ -207,7 +217,7 @@ public with sharing class DocGenMergeJob implements Queueable {
             docIdsToDelete.add(snip.ContentDocumentId);
         }
 
-        Blob merged = DocGenPdfMerger.mergePdfCvs(partIds, true);
+        Blob merged = DocGenPdfMerger.mergePdfCvs(partIds, job.Duplex_Padding__c == true);
 
         String fileName = String.isNotBlank(job.Label__c) ? job.Label__c : 'Bulk Generation ' + job.Name;
         ContentVersion pdfCv = new ContentVersion(

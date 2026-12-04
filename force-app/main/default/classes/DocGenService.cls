@@ -1402,6 +1402,15 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         } else {
             resultBlob = assembleZip(mr);
         }
+        if (
+            mr.outputFormat == 'PDF' &&
+            (mr.templateType == 'PDF' ||
+            mr.templateType == 'Word' ||
+            mr.templateType == 'HTML')
+        ) {
+            // #555 — the Runner's direct download carries the template's PDF attachments too.
+            resultBlob = DocGenPdfAttachments.includeInPdf(templateId, resultBlob);
+        }
 
         // Persist anything the render degraded past. Buffered until here so a
         // 2,000-row document cannot spend the DML limit on diagnostics; a

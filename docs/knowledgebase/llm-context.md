@@ -1852,6 +1852,8 @@ Give people a short action such as **Generate Quote**, **Preview Brief**, or **E
 1. Open **Portwood → Buttons → New Button**.
 2. Choose the object and template.
 3. Choose the label, active setting, optional record types, title, and save-to-record behavior.
+    - **Record Types** lists every active record type of the object, including ones not assigned to your profile, because button rules apply to everyone in the org. Move the record types the button should appear for into **Show button for**. Leave it empty to show the button on every record type. Inactive record types are not listed.
+
 4. Choose **Delivery mode**:
 
 | Mode                   | The user gets                       |
@@ -2191,6 +2193,20 @@ On the signing page you can edit the typed name with ink still on the pad. The d
 **Date signed** fields fill automatically. A **Date picker** field needs a date you select.
 
 ![The signer can type or draw in the signature dialog before moving to the next field](docs/images/userguide/v3.60/signer-enter-signature.png)
+
+#### Zoom the document
+
+Zoom changes only the document. The **Decline** and signing buttons stay the same size and remain on screen, so you can act without zooming back out.
+
+| To                         | On a phone or tablet      | On a computer                                             |
+| -------------------------- | ------------------------- | --------------------------------------------------------- |
+| Zoom in or out             | Pinch inside the document | Choose **+** or **−**, or hold Ctrl/Command and wheel     |
+| Return to the page's width | Choose **Fit width**      | Choose **Fit width**, or click the document and press `0` |
+| Move around a zoomed page  | Drag with one finger      | Scroll inside the document                                |
+
+The zoom level appears beside the buttons. The document can zoom up to 500%. Zooming does not move your signature fields: each one still lands at the same spot on the signed document.
+
+If you need everything on the page larger, including the buttons, your browser's own zoom still works.
 
 #### After signing
 
@@ -3248,7 +3264,7 @@ Zero-decimal currencies (JPY, KRW, CLP, VND, HUF, ISK, TWD) format without decim
 
 Add the `:iso` modifier to show the currency code where the symbol usually appears. For example,
 `{Amount:currency:SEK:iso}` distinguishes SEK from DKK, and `{Amount:currency:auto:de_DE:iso}`
-uses the record's code with German number formatting. For conversion, put `:convert` last.
+uses the record's code with German number formatting. `:convert` and `:iso` can go in either order at the end, for example `{Amount:currency:EUR:convert:iso}`.
 
 Use `:currency:auto` when the symbol should follow the **record's own currency** rather than a fixed ISO code — ideal for multi-currency orgs.
 
@@ -5746,7 +5762,42 @@ Each V3 child node supports:
 - `orderBy`: optional `ORDER BY` (sanitized)
 - `limit`: optional `LIMIT`
 
-Applies to both sync and giant-query paths.
+- `parentKeyField`: optional lookup on the parent record to use as the join key
+- `single`: optional. Set to `true` to merge the first matching record as one object
+
+Giant Query can select ordinary child collections for background processing. It skips lookup joins and single-record nodes when choosing the large collection.
+
+#### Joining through a parent's lookup (`parentKeyField`, `single`)
+
+A child node normally fetches the records whose `lookupField` points at its parent record. Sometimes the records you need point at something the parent _looks up to_ instead. A document on a custom `Project__c` with an `Opportunity__c` lookup may need that Opportunity's contact roles: they point at the Opportunity, not the project, and no subquery can reach them.
+
+`parentKeyField` names a lookup field on the parent node's object. The node then matches its `lookupField` against that lookup's value instead of the parent's Id:
+
+```json
+{
+    "id": "n1",
+    "object": "OpportunityContactRole",
+    "parentNode": "n0",
+    "relationshipName": "OpportunityContactRoles",
+    "alias": "Architect",
+    "lookupField": "OpportunityId",
+    "parentKeyField": "Opportunity__c",
+    "single": true,
+    "fields": ["Role"],
+    "parentFields": ["Contact.Name", "Contact.Email"],
+    "where": "Role = 'Architect'",
+    "orderBy": "CreatedDate",
+    "limit": "1"
+}
+```
+
+- `parentKeyField` must be a lookup (reference) field on the parent node's object. Anything else stops generation with a clear error. You don't need to add it to the parent's `fields`; Portwood selects it.
+- When the parent's lookup is blank, the node merges empty: tags render blank and loops render no rows.
+- `single: true` merges the first matching record as one object, so its fields read like a lookup, with no loop: `{Architect.Contact.Name}`. With no match the tags render blank. Use `where` to narrow the matches, and `orderBy` to choose which record comes first. Portwood uses the record ID as a tiebreaker and as the default sort.
+- `single` matters most in Excel, where a loop that is its row's only tag repeats the row per record and removes it when there are none. Single tags never add or remove rows.
+- In bulk generation, records that share one lookup value (two projects on one Opportunity) each get the same related records, from one query.
+- `parentKeyField` and `single` nodes are skipped when choosing a Giant Query collection.
+- The visual builder can't edit these nodes, because the parent's schema doesn't list the relationship. It keeps them exactly as configured, names them in a note above the tree, and writes them back unchanged when you save. Edit them in **Manual Query** mode.
 
 #### Apex Data Provider (V4 — class-backed templates)
 

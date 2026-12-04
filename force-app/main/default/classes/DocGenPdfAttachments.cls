@@ -9,7 +9,23 @@ public with sharing class DocGenPdfAttachments {
     }
 
     private static DocGen_Template__c readTemplate(Id templateId) {
-        DocGenFlsGuard.assertAccessible(DocGen_Template__c.SObjectType, new Set<String>{ 'Pdf_Attachments__c' });
+        return readTemplate(templateId, true);
+    }
+
+    /**
+     * #555 — generation reads the template's attachment policy advisory-only, like #534:
+     * the field arrived in an upgrade and custom permission sets do not gain it, so a
+     * strict check here would stop every PDF for those users. Editing stays strict.
+     */
+    private static DocGen_Template__c readTemplate(Id templateId, Boolean strict) {
+        if (strict) {
+            DocGenFlsGuard.assertAccessible(DocGen_Template__c.SObjectType, new Set<String>{ 'Pdf_Attachments__c' });
+        } else {
+            DocGenFlsGuard.advisoryAssertAccessible(
+                DocGen_Template__c.SObjectType,
+                new Set<String>{ 'Pdf_Attachments__c' }
+            );
+        }
         List<DocGen_Template__c> templates = [
             SELECT Pdf_Attachments__c
             FROM DocGen_Template__c
@@ -31,7 +47,12 @@ public with sharing class DocGenPdfAttachments {
     private static List<Attachment> configured(Id templateId) {
         // Runtime policy owned by the template; the initiating user still needs access
         // to each source File. Custom permission sets need not expose the setting itself.
-        return parse(readTemplate(templateId).Pdf_Attachments__c);
+        return parse(readTemplate(templateId, false).Pdf_Attachments__c);
+    }
+
+    /** True when the template carries supplemental PDFs (bulk combined mode routes through PDF parts). */
+    public static Boolean isConfigured(Id templateId) {
+        return !configured(templateId).isEmpty();
     }
 
     public static void preflight(Id templateId) {

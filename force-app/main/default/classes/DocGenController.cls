@@ -2915,16 +2915,21 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 'Hide_Signer_Decline__c',
                 'Signature_Type_Only__c',
                 'API_Name__c',
-                'Default_Email_Message__c',
-                'Default_Signing_Order__c',
-                'Default_Signed_Title__c',
-                'Default_Signature_Expiry_Days__c'
+                'Default_Email_Message__c'
             }
         );
         // #534 — Flatten_PDF__c is checked advisory-only: a field added in an upgrade must
         // never break the template list for orgs whose users get Portwood access through
         // their own permission sets (only the packaged ones gain it automatically).
-        DocGenFlsGuard.advisoryAssertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Flatten_PDF__c' });
+        DocGenFlsGuard.advisoryAssertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{
+                'Flatten_PDF__c',
+                'Default_Signing_Order__c',
+                'Default_Signed_Title__c',
+                'Default_Signature_Expiry_Days__c'
+            }
+        );
         /* code-analyzer-suppress ApexFlsViolation */
         return [
             SELECT
@@ -2987,6 +2992,15 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
      * skipped (never thrown) when the running user lacks edit access. The describe
      * call is the FLS check; tests bypass the verdict like DocGenFlsGuard does.
      */
+    /**
+     * #550 — same upgrade rule as Flatten_PDF__c for the signature-default fields:
+     * write them only when the running user can, so a save never fails on FLS.
+     */
+    private static Boolean canWriteTemplateField(Schema.SObjectField field, Boolean forCreate) {
+        Schema.DescribeFieldResult d = field.getDescribe();
+        return (forCreate ? d.isCreateable() : d.isUpdateable()) || Test.isRunningTest();
+    }
+
     private static Boolean canWriteFlattenPdf(Boolean forCreate) {
         Schema.DescribeFieldResult field = DocGen_Template__c.Flatten_PDF__c.getDescribe();
         Boolean allowed = forCreate ? field.isCreateable() : field.isUpdateable();
@@ -3026,14 +3040,19 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 'Signature_Type_Only__c',
                 'API_Name__c',
                 'Default_Email_Message__c',
-                'Default_Signing_Order__c',
-                'Default_Signed_Title__c',
-                'Default_Signature_Expiry_Days__c',
                 'Brand__c'
             }
         );
         // #534 — advisory-only, see getAllTemplates.
-        DocGenFlsGuard.advisoryAssertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Flatten_PDF__c' });
+        DocGenFlsGuard.advisoryAssertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{
+                'Flatten_PDF__c',
+                'Default_Signing_Order__c',
+                'Default_Signed_Title__c',
+                'Default_Signature_Expiry_Days__c'
+            }
+        );
         /* code-analyzer-suppress ApexFlsViolation */
         return [
             SELECT
@@ -3299,13 +3318,22 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             if (fields.containsKey('Default_Email_Message__c')) {
                 template.Default_Email_Message__c = (String) fields.get('Default_Email_Message__c');
             }
-            if (fields.containsKey('Default_Signing_Order__c')) {
+            if (
+                fields.containsKey('Default_Signing_Order__c') &&
+                canWriteTemplateField(DocGen_Template__c.Default_Signing_Order__c, false)
+            ) {
                 template.Default_Signing_Order__c = parseDefaultSigningOrder(fields.get('Default_Signing_Order__c'));
             }
-            if (fields.containsKey('Default_Signed_Title__c')) {
+            if (
+                fields.containsKey('Default_Signed_Title__c') &&
+                canWriteTemplateField(DocGen_Template__c.Default_Signed_Title__c, false)
+            ) {
                 template.Default_Signed_Title__c = (String) fields.get('Default_Signed_Title__c');
             }
-            if (fields.containsKey('Default_Signature_Expiry_Days__c')) {
+            if (
+                fields.containsKey('Default_Signature_Expiry_Days__c') &&
+                canWriteTemplateField(DocGen_Template__c.Default_Signature_Expiry_Days__c, false)
+            ) {
                 template.Default_Signature_Expiry_Days__c = parseDefaultSignatureExpiry(
                     fields.get('Default_Signature_Expiry_Days__c')
                 );
@@ -3385,9 +3413,6 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     'Signature_Type_Only__c',
                     'API_Name__c',
                     'Default_Email_Message__c',
-                    'Default_Signing_Order__c',
-                    'Default_Signed_Title__c',
-                    'Default_Signature_Expiry_Days__c',
                     'Brand__c',
                     'Is_Active__c',
                     'Is_Default__c'
@@ -8488,16 +8513,18 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     'Hide_Signer_Decline__c',
                     'Signature_Type_Only__c',
                     'Default_Email_Message__c',
-                    'Default_Signing_Order__c',
-                    'Default_Signed_Title__c',
-                    'Default_Signature_Expiry_Days__c',
                     'Form_Fields_Config__c'
                 }
             );
             // #534 — advisory-only, see getAllTemplates.
             DocGenFlsGuard.advisoryAssertAccessible(
                 DocGen_Template__c.sObjectType,
-                new Set<String>{ 'Flatten_PDF__c' }
+                new Set<String>{
+                    'Flatten_PDF__c',
+                    'Default_Signing_Order__c',
+                    'Default_Signed_Title__c',
+                    'Default_Signature_Expiry_Days__c'
+                }
             );
             /* code-analyzer-suppress ApexFlsViolation */
             List<DocGen_Template__c> templates = [
@@ -8871,11 +8898,19 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 tmpl.Flatten_PDF__c = true;
             }
             tmpl.Default_Email_Message__c = (String) tmplData.get('Default_Email_Message__c');
-            tmpl.Default_Signing_Order__c = parseDefaultSigningOrder(tmplData.get('Default_Signing_Order__c'));
-            tmpl.Default_Signed_Title__c = (String) tmplData.get('Default_Signed_Title__c');
-            tmpl.Default_Signature_Expiry_Days__c = parseDefaultSignatureExpiry(
-                tmplData.get('Default_Signature_Expiry_Days__c')
-            );
+            // #550 — the signature defaults arrived in an upgrade; skip them (never fail the
+            // import) for users without create access through their own permission sets.
+            if (canWriteTemplateField(DocGen_Template__c.Default_Signing_Order__c, true)) {
+                tmpl.Default_Signing_Order__c = parseDefaultSigningOrder(tmplData.get('Default_Signing_Order__c'));
+            }
+            if (canWriteTemplateField(DocGen_Template__c.Default_Signed_Title__c, true)) {
+                tmpl.Default_Signed_Title__c = (String) tmplData.get('Default_Signed_Title__c');
+            }
+            if (canWriteTemplateField(DocGen_Template__c.Default_Signature_Expiry_Days__c, true)) {
+                tmpl.Default_Signature_Expiry_Days__c = parseDefaultSignatureExpiry(
+                    tmplData.get('Default_Signature_Expiry_Days__c')
+                );
+            }
             tmpl.Form_Fields_Config__c = (String) tmplData.get('Form_Fields_Config__c');
             // API_Name__c is unique — keep it (the whole point is a stable key
             // across orgs) unless another template in this org already owns it.
@@ -8927,9 +8962,6 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     'Hide_Signer_Decline__c',
                     'Signature_Type_Only__c',
                     'Default_Email_Message__c',
-                    'Default_Signing_Order__c',
-                    'Default_Signed_Title__c',
-                    'Default_Signature_Expiry_Days__c',
                     'Form_Fields_Config__c',
                     'API_Name__c'
                 }

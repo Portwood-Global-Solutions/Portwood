@@ -4994,7 +4994,7 @@ Zero-decimal currencies (JPY, KRW, CLP, VND, HUF, ISK, TWD) format without decim
 
 Add the `:iso` modifier to show the currency code where the symbol usually appears. For example,
 `{Amount:currency:SEK:iso}` distinguishes SEK from DKK, and `{Amount:currency:auto:de_DE:iso}`
-uses the record's code with German number formatting. For conversion, put `:convert` last.
+uses the record's code with German number formatting. `:convert` and `:iso` can go in either order at the end, for example `{Amount:currency:EUR:convert:iso}`.
 
 Use `:currency:auto` when the symbol should follow the **record's own currency** rather than a fixed ISO code — ideal for multi-currency orgs.
 

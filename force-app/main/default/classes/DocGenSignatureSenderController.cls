@@ -64,11 +64,13 @@ public with sharing class DocGenSignatureSenderController {
                 'Record_Filter__c',
                 'Base_Object_API__c',
                 'Is_Active__c',
-                'Default_Email_Message__c',
-                'Default_Signing_Order__c',
-                'Default_Signed_Title__c',
-                'Default_Signature_Expiry_Days__c'
+                'Default_Email_Message__c'
             }
+        );
+        // #550 — upgrade-added signature defaults are checked advisory-only (see #534).
+        DocGenFlsGuard.advisoryAssertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{ 'Default_Signing_Order__c', 'Default_Signed_Title__c', 'Default_Signature_Expiry_Days__c' }
         );
         /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template__c> all = [

@@ -65,6 +65,12 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
     @TestVisible
     private Boolean templateHasChartTags = null;
 
+    // #555 — combined PDFs normally concatenate per-record HTML, which cannot carry a
+    // template's supplemental PDFs. When the template has them, render each record as
+    // its own PDF part (the duplex path) so every document keeps its attachments.
+    @TestVisible
+    private Boolean pdfParts = null;
+
     /**
      * Constructs a batch job in default (non-merge) mode.
      * @param jobId The DocGen_Job__c record ID
@@ -383,7 +389,7 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
         // Skipped under duplex padding — that path merges from per-record PDF
         // parts saved in execute(), so an HTML snippet here would just be an
         // orphaned ContentVersion the merge job never reads (#382).
-        if (mergeMode && !duplexPadding && DocGenService.lastRenderedHtml != null) {
+        if (mergeMode && pdfParts != true && !duplexPadding && DocGenService.lastRenderedHtml != null) {
             saveHtmlSnippet(DocGenService.lastRenderedHtml);
             DocGenService.lastRenderedHtml = null;
         }
@@ -493,6 +499,15 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
             }
         }
 
+        if (pdfParts == null) {
+            try {
+                pdfParts = duplexPadding || (mergeMode && DocGenPdfAttachments.isConfigured(templateId));
+            } catch (Exception e) {
+                // A bad attachment list must surface per record, not vanish from the combined PDF.
+                pdfParts = duplexPadding || mergeMode;
+            }
+        }
+
         for (SObject rec : scope) {
             List<Id> chartCvIds = null;
             try {
@@ -514,8 +529,8 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
                     }
                 }
 
-                if (duplexPadding) {
-                    // Duplex padding (#382): render this record as its own PDF part.
+                if (pdfParts == true) {
+                    // Duplex padding (#382) or template PDF attachments (#555): render this record as its own PDF part.
                     // DocGenMergeJob stitches the parts and pads odd-length documents.
                     // In "Combined + Individual" mode the per-record file is still saved.
                     Map<String, Object> res = (recordData != null)
