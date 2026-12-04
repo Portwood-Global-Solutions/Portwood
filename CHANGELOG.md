@@ -185,15 +185,6 @@ The automatic signed date now shows the day it was where the signer was, not the
 
 ### Fixed
 
-- **Signing tags inside a shared snippet now become signing fields (#587).** A template whose
-  signing tags came from a snippet (`{%snippet:key}`) was treated as having no tags, because
-  Portwood looked for them before filling in the snippet. The request got an extra
-  "Signatures" block, its signature and date fields landed on the snippet's first matching
-  tags, and initials and date-picker tags printed as literal text. A signature tag repeated in
-  the template itself also stayed as text. Portwood now fills in snippets, including nested
-  ones, before it looks for signing tags, in HTML and Word templates and in multi-document
-  packets, so each tag becomes a field of its type at its own position. Templates without
-  snippets are unchanged.
 - **Large documents can now be opened and signed (#576).** The signing page moved the whole
   PDF in a single request each way, so a large document hit Salesforce's request size limits.
   Above about 9 MB the signer saw "Document unavailable." with an Experience Cloud setup hint
