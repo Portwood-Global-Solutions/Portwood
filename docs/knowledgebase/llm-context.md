@@ -1124,6 +1124,12 @@ Use Excel or PowerPoint when the recipient needs a spreadsheet or slide deck. Bo
 
 Use one repeating region per row. With several Contacts, the example row expands down; rows below it move down. With no Contacts, the repeating row is removed.
 
+A cell that contains only one number field, such as `{Amount}` or `{Quantity}`, becomes a real number in the workbook. Formulas such as `=SUM(B2:B20)` add it up, and the number format you set on that cell in the template is applied. To control how the number looks, format the cell in Excel rather than in the tag. These stay text:
+
+- a formatted tag, such as `{Amount:#,##0}` or `{Amount:currency}`
+- a number with other text in the same cell, such as `Qty: {Quantity}`
+- a text field that only looks like a number, such as an Account Number of `00123`
+
 Image tags, shared-asset images, chart-tag images, and rich-text formatting are not supported like they are in Word/PDF output. Choose Word or HTML when those are essential.
 
 Macro-enabled templates retain `.xlsm` output. Microsoft Excel may block macros in downloaded files according to the recipient's security policy. Test the intended delivery process with your administrator.
