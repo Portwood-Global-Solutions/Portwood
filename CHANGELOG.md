@@ -342,6 +342,28 @@ Save Word templates again after upgrading so Portwood has their PDF snapshot. **
   limit, the job retries it with fewer records instead of failing. Incomplete runs now show
   which batches failed and how many records were generated.
   [PR #610](https://github.com/Portwood-Global-Solutions/Portwood/pull/610)
+- **Excel formulas follow the rows a loop adds (#623).** When a loop row repeated, every new
+  row kept the template row's formula (`=B2*C2` on each line), and a total below the loop
+  still covered only the template row, so an invoice could show the first line's amount as
+  its total. Each generated row now gets its own formula (`=B3*C3`, `=B4*C4`), and a total
+  such as `=SUM(D2:D2)` or `=SUM(D2)` grows to cover every generated row. Absolute
+  references (`$A$1`), references to other sheets, text in quotes and whole-row ranges are
+  handled, and formulas Excel stores as a fill-right or fill-down are expanded first. The
+  workbook now recalculates when it is opened, so it never shows the template's old results.
+  Worksheets with no loop rows are left unchanged.
+  [Issue #623](https://github.com/Portwood-Global-Solutions/Portwood/issues/623) ·
+  [PR #672](https://github.com/Portwood-Global-Solutions/Portwood/pull/672)
+- **Merges, print area and other Excel ranges follow the rows a loop adds (#669).** When a
+  loop pushed rows down, everything outside the cells stayed on the template rows. A merged
+  notes cell could land on unrelated rows and hide them, rows below the loop dropped out of
+  the print area, and a table or filter left out the generated lines. These now follow the
+  moved rows: merged cells (a merge on the loop row is repeated on every line), conditional
+  formatting and data validation with their formulas (a rule on the loop row applies to
+  every line), autofilters, tables, hyperlinks, manual page breaks, frozen panes and the
+  saved selection, defined names such as the print area and print titles, chart and image
+  positions, and chart data ranges.
+  [Issue #669](https://github.com/Portwood-Global-Solutions/Portwood/issues/669) ·
+  [PR #673](https://github.com/Portwood-Global-Solutions/Portwood/pull/673)
 
 ## v3.65.0 — iPhone signing in Screen Flows
 
