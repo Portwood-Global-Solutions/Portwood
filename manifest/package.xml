@@ -107,6 +107,8 @@
         <members>DocGenMigrationRestTest</members>
         <members>DocGenMiscTests</members>
         <members>DocGenPageSetupTest</members>
+        <members>DocGenPdfAttachments</members>
+        <members>DocGenPdfAttachmentsTest</members>
         <members>DocGenPdfDocument</members>
         <members>DocGenPdfDocumentTest</members>
         <members>DocGenPdfMergeFixtures</members>
@@ -428,6 +430,7 @@
         <members>DocGen_Template__c.Page_Margins__c</members>
         <members>DocGen_Template__c.Page_Orientation__c</members>
         <members>DocGen_Template__c.Page_Size__c</members>
+        <members>DocGen_Template__c.Pdf_Attachments__c</members>
         <members>DocGen_Template__c.Prefill_Signer_Email__c</members>
         <members>DocGen_Template__c.Query_Config__c</members>
         <members>DocGen_Template__c.Record_Filter__c</members>

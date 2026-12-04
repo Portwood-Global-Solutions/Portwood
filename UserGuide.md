@@ -1658,6 +1658,25 @@ For a packet that needs signatures, use the [template signing workflow](#sign-te
 
 Use [Merge PDFs in Flow](#merge-pdfs-flow) to create a Salesforce File from existing file versions and return its IDs to an automation.
 
+#### Automatically include PDFs from a template
+
+Open an existing template and select **PDF Attachments**. Find a Salesforce File
+by name, choose its exact PDF version, and add it before or after the generated
+document. Use the arrows to set the order on each side, then select **Save PDF
+Attachments**.
+
+Standard PDF generation in Runner and the **Generate Document** Flow action
+include every configured file. A later upload to the same Salesforce File does
+not change the pinned version. The generating user needs access to each file,
+and generation stops if a required file is unavailable or cannot be merged.
+The native merger's size limits apply to the complete packet. Giant Query PDF
+output does not support template attachments. For one-off Flow additions, use
+the **Portwood: Merge PDFs** action on the generated file.
+
+The configuration belongs to the template record and applies when switching
+between versions of that record. Configure the PDF files again when moving a
+template to another org.
+
 _Document users · 5 min read_
 
 **Next:** [Send a template for signature](#sign-template) · [Make documents for many records](#bulk-generation)
