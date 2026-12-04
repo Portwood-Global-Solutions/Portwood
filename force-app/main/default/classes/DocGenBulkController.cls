@@ -1766,7 +1766,7 @@ public with sharing class DocGenBulkController {
         String recQuery = 'SELECT Id FROM ' + String.escapeSingleQuotes(baseObject);
         String condition;
         try {
-            condition = DocGenBulkCondition.validate(baseObject, job.Query_Condition__c);
+            condition = DocGenBulkCondition.combineRouted(baseObject, job.Query_Condition__c, null);
         } catch (DocGenException e) {
             throw DocGenService.ahe(e);
         }
