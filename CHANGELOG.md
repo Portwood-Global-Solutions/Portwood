@@ -15,6 +15,17 @@
   Worksheets with no loop rows are left unchanged.
   [Issue #623](https://github.com/Portwood-Global-Solutions/Portwood/issues/623) ·
   [PR #672](https://github.com/Portwood-Global-Solutions/Portwood/pull/672)
+- **Merges, print area and other Excel ranges follow the rows a loop adds (#669).** When a
+  loop pushed rows down, everything outside the cells stayed on the template rows. A merged
+  notes cell could land on unrelated rows and hide them, rows below the loop dropped out of
+  the print area, and a table or filter left out the generated lines. These now follow the
+  moved rows: merged cells (a merge on the loop row is repeated on every line), conditional
+  formatting and data validation with their formulas (a rule on the loop row applies to
+  every line), autofilters, tables, hyperlinks, manual page breaks, frozen panes and the
+  saved selection, defined names such as the print area and print titles, chart and image
+  positions, and chart data ranges.
+  [Issue #669](https://github.com/Portwood-Global-Solutions/Portwood/issues/669) ·
+  [PR #673](https://github.com/Portwood-Global-Solutions/Portwood/pull/673)
 
 ## v3.65.0 — iPhone signing in Screen Flows
 

@@ -843,6 +843,15 @@ Formulas follow the rows the loop adds. Write the formula for the single example
 
 The workbook recalculates when it opens, so the totals are always current.
 
+Set up the rest of the sheet for the single example row too. It follows the new rows:
+
+- A merged cell, conditional format or dropdown list on the loop row is repeated on every new row.
+- An Excel table or filter that includes the loop row grows to include every new row.
+- The print area grows, and print titles stay on their rows.
+- A chart that plots the loop row's cells plots every new row.
+- Frozen rows that include the loop grow with it.
+- Page breaks, hyperlinks, charts and images below the loop move down with their rows.
+
 Image tags, shared-asset images, chart-tag images, and rich-text formatting are not supported like they are in Word/PDF output. Choose Word or HTML when those are essential.
 
 Macro-enabled templates retain `.xlsm` output. Microsoft Excel may block macros in downloaded files according to the recipient's security policy. Test the intended delivery process with your administrator.
