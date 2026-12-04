@@ -695,6 +695,7 @@
             "summary": "Configure quick actions for generation, preview, and email.",
             "sources": [
                 "force-app/main/default/lwc/docGenButtonBuilder",
+                "force-app/main/default/classes/DocGenButtonAdminController.cls",
                 "force-app/main/default/lwc/docGenButton",
                 "force-app/main/default/lwc/docGenSendEmailButton"
             ],

@@ -439,6 +439,12 @@ Released 2026-11-05 · `04tVx000001CfejIAC`. Upgrades from an earlier package co
   misplaced tags: paste the original HTML back in and save it again. Templates with a running
   header or footer are not covered yet, and the custom font and slow PDF preview parts of
   #481 are tracked separately.
+- **Button Builder lists every active record type (#459).** The record type picker in
+  **Portwood → Buttons** now shows all active record types for the selected object, not only
+  the ones assigned to the administrator's own profile. Button rules apply to the whole
+  organization, so an administrator can now limit a button to any active record type without
+  typing its developer name into the button's custom metadata record. Inactive and Master
+  record types are still hidden.
 
 ## v3.62.0 — Resend and revoke signatures, reusable terms and snippets, PDF merge Flow action, and version-activation fixes
 
