@@ -10,7 +10,7 @@ The automatic signed date now shows the day it was where the signer was, not the
 
 ### Added
 
-- **Signed date in the signer's own format.** Add a suffix to a Date signature tag to choose
+- **Signed date in the signer's own format (#549).** Add a suffix to a Date signature tag to choose
   how the date is written:
     - `{@Signature_Buyer:1:Date}` is unchanged: "November 13, 2026".
     - `{@Signature_Buyer:1:Date:local}` follows each signer's browser language: "13 November
@@ -25,13 +25,13 @@ The automatic signed date now shows the day it was where the signer was, not the
     languages fall back to US English. The format follows the signer's browser language
     setting, not their location. The suffix combines with `:inline`. Date fields placed on an
     uploaded PDF keep the default format.
+    - **Template designer:** the E-Signature section of the Merge tags panel has two new
+      chips, **Signed date (signer's format)** and **Signed date (UK format)**.
+    - New field `DocGen_Signature_Placement__c.Date_Format__c` (text), set from the tag
+      suffix when a request is sent. Readable in **DocGen_Guest_Signature**, editable in
+      **DocGen_Admin**, **DocGen_User** and **DocGen_Portal_Signer**, and added to the
+      signature placement page layout.
 
-- **Template designer:** the E-Signature section of the Merge tags panel has two new chips,
-  **Signed date (signer's format)** and **Signed date (UK format)**.
-- New field `DocGen_Signature_Placement__c.Date_Format__c` (text), set from the tag suffix
-  when a request is sent. Readable in **DocGen_Guest_Signature**, editable in
-  **DocGen_Admin**, **DocGen_User** and **DocGen_Portal_Signer**, and added to the signature
-  placement page layout.
 - **Format Time fields and choose the time zone in merge tags (#530).** Time fields now
   honor format patterns like dates do: `{Start_Time__c:h:mm a}` prints `2:30 PM` and
   `{Start_Time__c:HH:mm}` prints `14:30`, where both used to print the raw value
@@ -106,21 +106,21 @@ The automatic signed date now shows the day it was where the signer was, not the
   Attachments** tab. Find a Salesforce File by name, choose its exact PDF version, and add it
   before or after the generated document. Use the arrows to set the order on each side, then
   select **Save PDF Attachments**. Up to 20 PDFs can be attached to one template.
-- Standard PDF generation in Runner (download and **Save to Record**) and the **Generate
-  Document** Flow action now includes every configured attachment automatically, merged with
-  the native PDF engine in the order **before → generated document → after**. A later upload
-  to the same Salesforce File does not change the pinned version.
-- The generating user needs access to each attached file. Generation stops with an error that
-  names the file when an attachment is missing, inaccessible, or cannot be merged, instead of
-  producing an incomplete packet. The native merger's existing size and file-format limits
-  apply to the complete packet.
-- Giant Query PDF output rejects templates with attachments before it starts, rather than
-  silently leaving the files out. Word, PowerPoint, and Excel output are unchanged.
-- The attachment list is stored on the template and stays in place when another version is
-  activated. Reconfigure the files after moving a template to another org. For one-off
-  additions, keep using the **Portwood: Merge PDFs** Flow action.
-- New field `DocGen_Template__c.Pdf_Attachments__c` (long text area), readable in
-  **DocGen_User** and editable in **DocGen_Admin**.
+    - Standard PDF generation in Runner (download and **Save to Record**) and the **Generate
+      Document** Flow action now includes every configured attachment automatically, merged
+      with the native PDF engine in the order **before → generated document → after**. A
+      later upload to the same Salesforce File does not change the pinned version.
+    - The generating user needs access to each attached file. Generation stops with an error
+      that names the file when an attachment is missing, inaccessible, or cannot be merged,
+      instead of producing an incomplete packet. The native merger's existing size and
+      file-format limits apply to the complete packet.
+    - Giant Query PDF output rejects templates with attachments before it starts, rather than
+      silently leaving the files out. Word, PowerPoint, and Excel output are unchanged.
+    - The attachment list is stored on the template and stays in place when another version
+      is activated. Reconfigure the files after moving a template to another org. For one-off
+      additions, keep using the **Portwood: Merge PDFs** Flow action.
+    - New field `DocGen_Template__c.Pdf_Attachments__c` (long text area), readable in
+      **DocGen_User** and editable in **DocGen_Admin**.
 - **Template defaults for signature requests (#373).** Edit Template now has optional
   **Default Signing Order**, **Default Signed Document Title**, and **Default Link
   Expiration in Days** settings. When a sender picks a single template in Send for
@@ -130,7 +130,7 @@ The automatic signed date now shows the day it was where the signer was, not the
   organization setting. Requests that combine several templates into one packet keep
   the sender's usual settings. The defaults carry over when a template is exported,
   imported, or cloned.
-- **Merge large bulk runs into one PDF in the browser (#541).** Bulk Generation has a new
+- **Merge large bulk runs into one PDF in the browser (#541, PR #542).** Bulk Generation has a new
   **Merge PDFs in Browser** output mode for HTML, Canvas, and Word templates with PDF
   output. A Print-Ready Packet is built on the server and fails once the combined document
   is too large. This mode creates a private PDF for each record in the background, and the
@@ -144,6 +144,10 @@ The automatic signed date now shows the day it was where the signer was, not the
   returns a **Merged PDF Download URL** for the running user. Before starting the job, the
   Bulk Generation screen still blocks every mode above 50,000 records, so split larger runs
   into two filters or start them from Flow. Use a Batch Size of about 20 for faster jobs.
+  **Duplex Padding** works with this output: it adds a blank page after each document with
+  an odd page count, so every document starts on a new sheet when printed double-sided.
+  The saved PDFs keep their original pages.
+  [PR #542](https://github.com/Portwood-Global-Solutions/Portwood/pull/542)
 - **Use a saved Salesforce report for Bulk Generation (#609).** Bulk Generation can now
   pick its records from a saved report as well as from a SOQL filter. Choose **Salesforce
   Report**, search for the report by name, and select **Preview Report Records** to see how
@@ -157,15 +161,6 @@ The automatic signed date now shows the day it was where the signer was, not the
   files, Print-Ready Packet, and Merge PDFs in Browser.
   [Issue #609](https://github.com/Portwood-Global-Solutions/Portwood/issues/609) ·
   [PR #610](https://github.com/Portwood-Global-Solutions/Portwood/pull/610)
-- **Merge PDFs in Browser for Bulk Generation (#542).** A new **Merge PDFs in Browser**
-  output builds one combined PDF in your browser rather than on the Salesforce server.
-  Portwood saves each record's PDF, fixes their order, and streams them into the download.
-  If the download is interrupted, it resumes with the same records in the same order.
-  **Duplex Padding** works with this output: it adds a blank page after each document with
-  an odd page count, so every document starts on a new sheet when printed double-sided.
-  The saved PDFs keep their original pages. Flows can request the same output through
-  **Portwood: Bulk Generate** by setting **Merge PDFs in Browser** to True.
-  [PR #542](https://github.com/Portwood-Global-Solutions/Portwood/pull/542)
 - V3 query trees can join a child through a lookup on its parent using `parentKeyField`, and
   merge one matching record as an object with `single: true`. The visual query builder preserves
   these settings when saving. Child queries now select their lookup field only once (#452).
@@ -250,14 +245,6 @@ The automatic signed date now shows the day it was where the signer was, not the
     subquery now fails when the job is submitted rather than leaving the job in
     **Processing**. Filters without a subquery are validated exactly as before.
 
-- Engineering: new `DocGenBulkCondition` parser (adapted from the unreleased
-  `feat/541-bulk-pdf-download` branch), wired into `DocGenBulkController.validateFilter`,
-  `submitJobInternal` and `getJobGeneratedPdfs`, `DocGenBatch.start`/`andTemplateFilter`,
-  and `DocGenBulkFlowAction.buildEffectiveCondition`. The parser keeps semi-joins at the
-  top level of the WHERE clause, because SOQL rejects them inside parentheses. Only
-  conditions with a sub-select take this path. `DocGenBulkController.sanitizeCondition`
-  still rejects every sub-select for the related-record picker. New
-  `DocGenBulkConditionTest` (12 tests).
 - **The Bulk Generation template list closes when you click away.** After the template
   search box was clicked, the list of templates stayed open until a template was chosen,
   covering the Recent Jobs below it. The list now closes when you click anywhere outside
@@ -276,9 +263,6 @@ The automatic signed date now shows the day it was where the signer was, not the
   message that names the unsupported tag instead of printing 0.
   [Issue #603](https://github.com/Portwood-Global-Solutions/Portwood/issues/603) ·
   [PR #604](https://github.com/Portwood-Global-Solutions/Portwood/pull/604)
-- **Bulk filters accept more conditions.** Bulk filters now accept record type conditions
-  and up to two `IN (SELECT …)` / `NOT IN (SELECT …)` subqueries, alongside the template's
-  own filter.
 - **Large report-based Print-Ready Packets finish.** If a batch hits the Salesforce query
   limit, the job retries it with fewer records instead of failing. Incomplete runs now show
   which batches failed and how many records were generated.
