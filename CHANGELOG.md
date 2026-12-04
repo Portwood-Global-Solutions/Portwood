@@ -132,14 +132,6 @@ Signer inputs now work on documents with more than one signer. Each input belong
   organization setting. Requests that combine several templates into one packet keep
   the sender's usual settings. The defaults carry over when a template is exported,
   imported, or cloned.
-  A large PDF now prints every table in the template. When one child list passed the Giant Query threshold, the other tables printed raw merge tags or the parent record's values, so an Opportunity table could show the Account name. Each table now reads its own rows in sorted, bounded pages and keeps its own heading and row numbering, and the Runner keeps aliased child lookups when it decides which path to use. [Issue #540](https://github.com/Portwood-Global-Solutions/Portwood/issues/540) · [PR #546](https://github.com/Portwood-Global-Solutions/Portwood/pull/546)
-
-Word templates built from long Case email threads no longer fail with an Apex CPU or heap error. Only row counts used to decide the route, so a Case with about 15 long emails stayed on the synchronous path. The Runner now estimates the size of long text fields such as `HtmlBody` and `TextBody` and sends large documents to the background path even with few rows. In testing, Cases with 15 and 52 long emails that failed before now complete with every email in order. **Generate Sample** in the template editor now explains how large the merged document is instead of showing a raw heap error. [Issue #538](https://github.com/Portwood-Global-Solutions/Portwood/issues/538)
-
-Each template can set its own **Giant Query Row Threshold** and **Giant Query Page Size**, with an organization default under **Portwood Settings**. Blank values keep 2,000 rows and 50 rows per page. Large PDFs also support grouped nested SOQL with totals across all groups, native Word output can fill several child tables, and embedded Word images and linked email images carry into large documents.
-
-Save Word templates again after upgrading so Portwood has their PDF snapshot. **Generate Sample** still renders in one request, so use the Runner for large records. Very large output can still reach the Salesforce heap limit when the final PDF is rendered; measured sizes are in [docs/giant-query-pdf-limits.md](docs/giant-query-pdf-limits.md).
-
 - **Merge large bulk runs into one PDF in the browser (#541).** Bulk Generation has a new
   **Merge PDFs in Browser** output mode for HTML, Canvas, and Word templates with PDF
   output. A Print-Ready Packet is built on the server and fails once the combined document
