@@ -1129,6 +1129,7 @@ Formulas follow the rows the loop adds. Write the formula for the single example
 - A formula on the loop row is copied to each new row and points at that row. `=B2*C2` in D2 becomes `=B3*C3` in D3, and so on.
 - A total below the loop grows to cover every new row. `=SUM(D2:D2)` or `=SUM(D2)` becomes `=SUM(D2:D4)` for three lines. `AVERAGE`, `MIN`, `MAX`, `COUNT` and `SUBTOTAL` work the same way.
 - An absolute reference such as `$A$1` keeps pointing at the same cell, for example a tax rate above the table.
+- Table column names such as `Sales[FY2026]` are left as written. A formula on another sheet that points at the loop rows is not adjusted.
 
 The workbook recalculates when it opens, so the totals are always current.
 
@@ -1140,6 +1141,13 @@ Set up the rest of the sheet for the single example row too. It follows the new 
 - A chart that plots the loop row's cells plots every new row.
 - Frozen rows that include the loop grow with it.
 - Page breaks, hyperlinks, charts and images below the loop move down with their rows.
+
+A cell that contains only one number field, such as `{Amount}` or `{Quantity}`, becomes a real number in the workbook. Formulas such as `=SUM(B2:B20)` add it up, and the number format you set on that cell in the template is applied. To control how the number looks, format the cell in Excel rather than in the tag. These stay text:
+
+- a formatted tag, such as `{Amount:#,##0}` or `{Amount:currency}`
+- a number with other text in the same cell, such as `Qty: {Quantity}`
+- a text field that only looks like a number, such as an Account Number of `00123`
+- a number with more than 15 significant digits, which Excel would round
 
 Image tags, shared-asset images, chart-tag images, and rich-text formatting are not supported like they are in Word/PDF output. Choose Word or HTML when those are essential.
 
@@ -1957,7 +1965,7 @@ Make one document per record without opening every record yourself.
 
 1. Open **Portwood → Bulk Generation**.
 2. Select the template.
-3. Choose a saved filter or enter a **SOQL Condition**. For the fictional Accounts in this guide:
+3. Choose **SOQL filter** and enter a condition or load a saved filter. For the fictional Accounts in this guide:
 
     ```sql
     Name IN ('Northstar Bikes', 'Willow and Pine', 'Bluebird Studio')
@@ -1969,6 +1977,8 @@ Make one document per record without opening every record yourself.
 7. Give the job a useful name. Leave **Batch Size = 1** for your first run, especially with images or charts.
 8. Click **Run Bulk Generation**.
 9. Review the job and its files when processing finishes.
+
+To use a saved report, choose **Salesforce report**, search by name, and select a tabular report containing the template object's record ID column. Click **Preview Report Records** to see the number of distinct eligible records after the template filter. If Salesforce truncates the report, you can narrow its filters or confirm generation from the first 2,000 rows. Choose **Merge PDFs in Browser** to stream those records into one PDF.
 
 The condition is the filter only. Do not start it with `SELECT` or the word `WHERE`.
 
@@ -2011,9 +2021,9 @@ Choose **Sort By** and **Direction** before running. This controls processing an
 
 #### Print double-sided
 
-For Print-Ready Packet or Combined + Individual, turn on **Duplex Padding** when each document should start on the front of a sheet. Portwood adds a blank page after odd-length documents in the combined packet. Individual files are left unpadded.
+For Print-Ready Packet, Combined + Individual, or Merge PDFs in Browser, turn on **Duplex Padding** when each document should start on the front of a sheet. Portwood adds a blank page after odd-length documents in the combined packet. Individual files are left unpadded.
 
-Duplex packets have a size estimate based on the sample record. Large images or embedded fonts can reduce how many documents fit in one packet. Split large runs or choose Individual Files when the estimate or job asks for it.
+Server-side duplex packets have a size estimate based on the sample record. Large images or embedded fonts can reduce how many documents fit in one packet. Split large runs or choose Individual Files when the estimate or job asks for it.
 
 #### Save a filter for next time
 
@@ -2583,7 +2593,7 @@ When producing a combined PDF for double-sided printing, the action's **Duplex P
 
 #### Offer a browser download from Flow
 
-Set **Merge PDFs in Browser** to **True** and leave **Duplex Padding** off. Store **Job ID** and **Merged PDF Download URL** from the result. The URL opens the authenticated download page for the job. The job and private PDFs belong to the Flow running user. Start the job in the user context intended to receive the download. Give that user the link after the job is ready so they can open it in a browser, assemble the pages, and save the PDF. The other bulk output settings apply to the existing server-side modes.
+Set **Merge PDFs in Browser** to **True** and enable **Duplex Padding** if each document should start on the front of a sheet. Store **Job ID** and **Merged PDF Download URL** from the result. The URL opens the authenticated download page for the job. The job and private PDFs belong to the Flow running user. Start the job in the user context intended to receive the download. Give that user the link after the job is ready so they can open it in a browser, assemble the pages, and save the PDF. The other bulk output settings apply to the existing server-side modes.
 
 <a id="flow-signatures"></a>
 

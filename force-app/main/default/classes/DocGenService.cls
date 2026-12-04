@@ -6740,6 +6740,36 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         Integer n = plain.length();
         while (i < n) {
             String ch = plain.substring(i, i + 1);
+            // Table column references (Sales[FY2026], Table1[[#This Row],[Qty]]) and
+            // external-workbook indexes ([1]) are names, not cells: copy them verbatim
+            // so a column called FY2026 or Q1 is never shifted like a cell address.
+            // Inside brackets an apostrophe escapes the next character.
+            if (ch == '[') {
+                out.add(rewriteExcelRefSegment(plain.substring(segStart, i), rewriter));
+                Integer depth = 0;
+                Integer k = i;
+                while (k < n) {
+                    String bc = plain.substring(k, k + 1);
+                    if (bc == '\'' && depth > 0) {
+                        k += 2;
+                        continue;
+                    }
+                    if (bc == '[') {
+                        depth++;
+                    } else if (bc == ']') {
+                        depth--;
+                        if (depth == 0) {
+                            break;
+                        }
+                    }
+                    k++;
+                }
+                Integer bracketEnd = Math.min(k + 1, n);
+                out.add(plain.substring(i, bracketEnd));
+                i = bracketEnd;
+                segStart = i;
+                continue;
+            }
             if (ch == '"' || ch == '\'') {
                 out.add(rewriteExcelRefSegment(plain.substring(segStart, i), rewriter));
                 Integer j = i + 1;
@@ -8637,21 +8667,40 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
      * #639: returns the numeric-cell literal for an unformatted number value, or
      * null for anything that must stay text.
      */
+    @TestVisible
     private static String toExcelNumberLiteral(Object val) {
+        String literal = null;
         if (val instanceof Integer || val instanceof Long) {
-            return String.valueOf(val);
-        }
-        if (val instanceof Decimal) {
-            return ((Decimal) val).toPlainString();
-        }
-        if (val instanceof Double) {
+            literal = String.valueOf(val);
+        } else if (val instanceof Decimal) {
+            literal = ((Decimal) val).toPlainString();
+        } else if (val instanceof Double) {
             try {
-                return Decimal.valueOf((Double) val).toPlainString();
+                literal = Decimal.valueOf((Double) val).toPlainString();
             } catch (Exception e) {
                 return null; // NaN / Infinity have no cell representation
             }
         }
-        return null;
+        // Excel keeps 15 significant digits and rounds the rest, so a longer number
+        // (a 16-digit reference, a high-precision rate) stays text, exactly as written.
+        return literal != null && excelSignificantDigits(literal) > 15 ? null : literal;
+    }
+
+    @TestVisible
+    private static Integer excelSignificantDigits(String plainNumber) {
+        String digits = plainNumber.replace('-', '');
+        Integer dot = digits.indexOf('.');
+        if (dot != -1) {
+            String fraction = digits.substring(dot + 1);
+            while (fraction.endsWith('0')) {
+                fraction = fraction.removeEnd('0');
+            }
+            digits = digits.substring(0, dot) + fraction;
+        }
+        while (digits.startsWith('0')) {
+            digits = digits.removeStart('0');
+        }
+        return digits.length();
     }
 
     private static final Pattern XL_NUMBER_LITERAL = Pattern.compile('-?[0-9]+(?:\\.[0-9]+)?(?:E[-+]?[0-9]+)?');

@@ -11098,6 +11098,42 @@ private class DocGenMiscTests {
     }
 
     @IsTest
+    static void testExcelNumbersBeyondFifteenDigitsStayText() {
+        // Fix H: Excel rounds past 15 significant digits, so those values stay text.
+        System.assertEquals('123456789012345', DocGenService.toExcelNumberLiteral(123456789012345L));
+        System.assertEquals(null, DocGenService.toExcelNumberLiteral(1234567890123456L), '16 digits stay text');
+        System.assertEquals('1.50', DocGenService.toExcelNumberLiteral(Decimal.valueOf('1.50')));
+        System.assertEquals(null, DocGenService.toExcelNumberLiteral(Decimal.valueOf('0.1234567890123456')));
+        System.assertEquals(3, DocGenService.excelSignificantDigits('-0.00120'));
+    }
+
+    @IsTest
+    static void testExcelTableColumnReferencesAreNotShifted() {
+        // Fix I: a table column named like a cell (Sales[FY2026], Sales[Q1]) is a name.
+        // Rows pushed down by the loop must not rewrite it as if it were a cell address.
+        String xml =
+            '<worksheet><dimension ref="A1:D3"/><sheetData>' +
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>Product</t></is></c></row>' +
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>{#Items}{Product}</t></is></c>' +
+            '<c r="B2" t="inlineStr"><is><t>{Qty}</t></is></c>' +
+            '<c r="C2" t="inlineStr"><is><t>{Price}{/Items}</t></is></c>' +
+            '<c r="D2"><f>B2*C2</f></c></row>' +
+            '<row r="3"><c r="A3"><f>SUM(Sales[FY2026])+Sales[[#Totals],[Q1]]</f></c>' +
+            '<c r="D3"><f>SUM(D2:D2)</f></c></row>' +
+            '</sheetData></worksheet>';
+
+        String result = DocGenService.renumberExcelRows(
+            DocGenService.processXmlForTest(xml, excelItemsData(), 'Excel')
+        );
+
+        System.assert(
+            result.contains('<f>SUM(Sales[FY2026])+Sales[[#Totals],[Q1]]</f>'),
+            'Table column names stay as written: ' + result
+        );
+        System.assert(result.contains('<c r="D5"><f>SUM(D2:D4)</f></c>'), 'Cell ranges still follow: ' + result);
+    }
+
+    @IsTest
     static void testExcelLoopFormulasFollowClonedRows() {
         // #623: every clone of a loop row kept the template row's formula (=B2*C2
         // three times) and the total stayed =SUM(D2:D2), so a 71 invoice totalled 10.

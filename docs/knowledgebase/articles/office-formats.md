@@ -24,6 +24,7 @@ Formulas follow the rows the loop adds. Write the formula for the single example
 - A formula on the loop row is copied to each new row and points at that row. `=B2*C2` in D2 becomes `=B3*C3` in D3, and so on.
 - A total below the loop grows to cover every new row. `=SUM(D2:D2)` or `=SUM(D2)` becomes `=SUM(D2:D4)` for three lines. `AVERAGE`, `MIN`, `MAX`, `COUNT` and `SUBTOTAL` work the same way.
 - An absolute reference such as `$A$1` keeps pointing at the same cell, for example a tax rate above the table.
+- Table column names such as `Sales[FY2026]` are left as written. A formula on another sheet that points at the loop rows is not adjusted.
 
 The workbook recalculates when it opens, so the totals are always current.
 
@@ -41,6 +42,7 @@ A cell that contains only one number field, such as `{Amount}` or `{Quantity}`, 
 - a formatted tag, such as `{Amount:#,##0}` or `{Amount:currency}`
 - a number with other text in the same cell, such as `Qty: {Quantity}`
 - a text field that only looks like a number, such as an Account Number of `00123`
+- a number with more than 15 significant digits, which Excel would round
 
 Image tags, shared-asset images, chart-tag images, and rich-text formatting are not supported like they are in Word/PDF output. Choose Word or HTML when those are essential.
 

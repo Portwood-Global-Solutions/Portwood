@@ -347,9 +347,11 @@ Save Word templates again after upgrading so Portwood has their PDF snapshot. **
   still covered only the template row, so an invoice could show the first line's amount as
   its total. Each generated row now gets its own formula (`=B3*C3`, `=B4*C4`), and a total
   such as `=SUM(D2:D2)` or `=SUM(D2)` grows to cover every generated row. Absolute
-  references (`$A$1`), references to other sheets, text in quotes and whole-row ranges are
-  handled, and formulas Excel stores as a fill-right or fill-down are expanded first. The
-  workbook now recalculates when it is opened, so it never shows the template's old results.
+  references (`$A$1`), text in quotes, table column names such as `Sales[FY2026]` and
+  whole-row ranges are handled, and formulas Excel stores as a fill-right or fill-down are
+  expanded first. A formula on another sheet that points at the loop rows is not adjusted
+  yet. The workbook now recalculates when it is opened, so it never shows the template's old
+  results.
   Worksheets with no loop rows are left unchanged.
   [Issue #623](https://github.com/Portwood-Global-Solutions/Portwood/issues/623) ·
   [PR #672](https://github.com/Portwood-Global-Solutions/Portwood/pull/672)
