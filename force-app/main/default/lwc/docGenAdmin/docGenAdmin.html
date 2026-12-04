@@ -5037,11 +5037,21 @@
                                                 <p class="slds-text-body_small slds-text-color_weak">
                                                     Inputs the signer fills in while e-signing. Paste each field's
                                                     <code>&lbrace;?key&rbrace;</code> tag into your template to place
-                                                    its value, and optionally write the value back to a record field.
-                                                    Writeback applies to single-signer requests only; on multi-signer
-                                                    documents the values are captured to the signing certificate (per
-                                                    signer) but not written back to the record.
+                                                    its value. Each input belongs to one signer (pick the role or
+                                                    position under Signer): only that signer sees and fills it, and its
+                                                    tag shows their answer. A Mapped Field pre-fills the input with the
+                                                    record's current value; turn on Write Back to save the signer's
+                                                    answer to that field. An input whose tag isn't placed in the
+                                                    template isn't shown to signers, unless Write Back or On Certificate
+                                                    is on.
                                                 </p>
+                                                <template if:true={signerFieldsAssignmentHint}>
+                                                    <p
+                                                        class="slds-text-body_small slds-text-color_error slds-var-m-top_xx-small"
+                                                    >
+                                                        {signerFieldsAssignmentHint}
+                                                    </p>
+                                                </template>
                                             </div>
                                         </div>
                                         <div class="pdf-acroform-mapping__actions">
@@ -5060,6 +5070,7 @@
                                                     <tr>
                                                         <th scope="col">Label</th>
                                                         <th scope="col">Type</th>
+                                                        <th scope="col">Signer</th>
                                                         <th scope="col">Mapped Field</th>
                                                         <th scope="col">Required</th>
                                                         <th scope="col">Write Back</th>
@@ -5100,6 +5111,15 @@
                                                                     data-index={row.index}
                                                                     options={signerFieldTypeOptions}
                                                                     onchange={handleSignerFieldTypeChange}
+                                                                ></lightning-combobox>
+                                                            </td>
+                                                            <td>
+                                                                <lightning-combobox
+                                                                    variant="label-hidden"
+                                                                    value={row.assignee}
+                                                                    data-index={row.index}
+                                                                    options={row.assigneeOptions}
+                                                                    onchange={handleSignerFieldAssigneeChange}
                                                                 ></lightning-combobox>
                                                             </td>
                                                             <td>

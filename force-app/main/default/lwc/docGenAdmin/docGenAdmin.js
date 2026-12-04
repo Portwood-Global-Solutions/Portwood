@@ -91,6 +91,7 @@ import getParentRelationships from '@salesforce/apex/DocGenController.getParentR
 // #161 — updateable-only field list for writeback-target dropdowns (Signer Inputs tab).
 // New Apex method (backend agent); if not yet deployed, QA deploys — import/usage is wired here.
 import getUpdateableObjectFields from '@salesforce/apex/DocGenController.getUpdateableObjectFields';
+import getTemplateSignatureRoles from '@salesforce/apex/DocGenSignatureSenderController.getTemplateSignatureRoles';
 import getObjectOptions from '@salesforce/apex/DocGenController.getObjectOptions';
 import getChildRelationships from '@salesforce/apex/DocGenController.getChildRelationships';
 import previewRecordData from '@salesforce/apex/DocGenController.previewRecordData';
@@ -755,6 +756,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     // mergeTag, choices, listOnCertificate }.
     @track _allUpdateableFields = [];
     @track signerFields = [];
+    // #601 — signer roles found in the template ({@Signature_Role} tags), offered in
+    // the Signer Inputs "Signer" column so each input can be assigned to one signer.
+    @track signerRoleNames = [];
 
     get builderFieldsTabClass() {
         return this.builderTab === 'fields' ? 'builder-tab-active' : '';
@@ -4212,6 +4216,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             choicesText: Array.isArray(row.choices) ? row.choices.join(', ') : row.choices || '',
             isPicklist: (row.type || 'text') === 'picklist',
             fieldOptions: row.writeback ? this.signerFieldWritebackOptions : this.signerFieldMappedOptions,
+            assignee: this._signerAssigneeValue(row),
+            assigneeOptions: this._signerAssigneeOptions(row),
             isFirst: index === 0,
             isLast: index === (this.signerFields || []).length - 1
         }));
@@ -4219,6 +4225,70 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
 
     get hasSignerFields() {
         return (this.signerFields || []).length > 0;
+    }
+
+    // #601 — Signer column. Encoded combobox value: '' = first signer (default),
+    // 'role:<Role>' = the signer with that role, 'order:<n>' = nth in signing order.
+    _signerAssigneeValue(row) {
+        if (row.signerRole) return 'role:' + row.signerRole;
+        if (row.signerOrder && Number(row.signerOrder) > 1) return 'order:' + Number(row.signerOrder);
+        return '';
+    }
+
+    _signerAssigneeOptions(row) {
+        const opts = [{ label: 'Signer 1 (first to sign)', value: '' }];
+        const roles = [...(this.signerRoleNames || [])];
+        if (row && row.signerRole && !roles.some((r) => r.toLowerCase() === row.signerRole.toLowerCase())) {
+            roles.push(row.signerRole); // keep a saved role visible even if the template no longer has it
+        }
+        roles.forEach((r) => opts.push({ label: 'Role: ' + r, value: 'role:' + r }));
+        const maxOrder = Math.max(5, roles.length, Number((row && row.signerOrder) || 0));
+        for (let n = 2; n <= maxOrder; n++) {
+            opts.push({ label: 'Signer ' + n + ' in signing order', value: 'order:' + n });
+        }
+        return opts;
+    }
+
+    async _loadSignerRoleNames() {
+        const templateId = this.editTemplateId;
+        this.signerRoleNames = [];
+        if (!templateId) return;
+        try {
+            const roles = await getTemplateSignatureRoles({ templateId });
+            if (this.editTemplateId === templateId) {
+                this.signerRoleNames = Array.isArray(roles) ? roles.filter((r) => !!r) : [];
+            }
+        } catch (e) {
+            this.signerRoleNames = []; // no roles detected — position-based options still work
+        }
+    }
+
+    handleSignerFieldAssigneeChange(event) {
+        const value = String((event.detail ? event.detail.value : event.target.value) || '');
+        let patch = { signerRole: '', signerOrder: null };
+        if (value.startsWith('role:')) {
+            patch = { signerRole: value.substring(5), signerOrder: null };
+        } else if (value.startsWith('order:')) {
+            patch = { signerRole: '', signerOrder: Number(value.substring(6)) || null };
+        }
+        this._updateSignerFieldRow(Number(event.currentTarget.dataset.index), patch);
+    }
+
+    // #601 — warn when inputs on a multi-signer template are all left on the default.
+    get signerFieldsAssignmentHint() {
+        const rows = this.signerFields || [];
+        if ((this.signerRoleNames || []).length < 2 || !rows.length) return null;
+        const unassigned = rows.filter((r) => !r.signerRole && !(Number(r.signerOrder) > 1)).length;
+        if (!unassigned) return null;
+        return (
+            'This template has ' +
+            this.signerRoleNames.length +
+            ' signer roles. ' +
+            unassigned +
+            ' input' +
+            (unassigned === 1 ? ' is' : 's are') +
+            ' assigned to Signer 1 — choose a signer for each input meant for someone else.'
+        );
     }
 
     _buildSignerMergeTag(key) {
@@ -4264,7 +4334,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                         writeback: !!f.writeback,
                         mergeTag: f.mergeTag || this._buildSignerMergeTag(f.key),
                         choices: Array.isArray(f.choices) ? f.choices : [],
-                        listOnCertificate: !!f.listOnCertificate
+                        listOnCertificate: !!f.listOnCertificate,
+                        signerRole: f.signerRole || '',
+                        signerOrder: Number(f.signerOrder) > 0 ? Number(f.signerOrder) : null
                     }));
                 }
             } catch (e) {
@@ -4287,7 +4359,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             writeback: !!f.writeback,
             mergeTag: f.mergeTag || this._buildSignerMergeTag(f.key),
             choices: Array.isArray(f.choices) ? f.choices : [],
-            listOnCertificate: !!f.listOnCertificate
+            listOnCertificate: !!f.listOnCertificate,
+            signerRole: f.signerRole || '',
+            signerOrder: Number(f.signerOrder) > 0 ? Number(f.signerOrder) : null
         }));
         this.editFormFieldsConfig = JSON.stringify({ formFields: serialized });
     }
@@ -4306,7 +4380,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 writeback: false,
                 mergeTag: this._buildSignerMergeTag(key),
                 choices: [],
-                listOnCertificate: false
+                listOnCertificate: false,
+                signerRole: '',
+                signerOrder: null
             }
         ];
         this._persistSignerFields();
@@ -4372,9 +4448,12 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     handleSignerFieldWritebackChange(event) {
         const index = Number(event.currentTarget.dataset.index);
         const writeback = event.detail ? event.detail.checked : event.target.checked;
-        // Toggling writeback swaps the field-picker option set; clear the mapped
-        // field so a stale (possibly non-updateable) selection can't leak through.
-        this._updateSignerFieldRow(index, { writeback, fieldApiName: '' });
+        // Toggling writeback swaps the field-picker option set. #601 — keep the mapped
+        // field when it is updateable (so mapping first, then turning Write Back on, no
+        // longer silently drops the mapping); clear it only when it can't be written.
+        const current = ((this.signerFields || [])[index] || {}).fieldApiName || '';
+        const keep = !writeback || !current || (this._allUpdateableFields || []).some((f) => f.value === current);
+        this._updateSignerFieldRow(index, { writeback, fieldApiName: keep ? current : '' });
     }
 
     handleSignerFieldChoicesChange(event) {
@@ -6059,6 +6138,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             // Form_Fields_Config__c field (independent of Query_Config__c).
             this.editFormFieldsConfig = row[F.FormFieldsConfig] || '';
             this._hydrateSignerFields();
+            this._loadSignerRoleNames();
             // Auto-detect v4 (Apex Data Provider) bindings so admins re-opening
             // a provider-backed template land in the right mode immediately.
             this.editUseApexProvider = false;

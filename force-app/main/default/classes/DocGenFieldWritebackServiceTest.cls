@@ -189,16 +189,16 @@ private class DocGenFieldWritebackServiceTest {
     }
 
     // =========================================================================
-    // collectValues — aggregation, last-writer-wins
+    // collectValues — #601: each key comes from its owning signer only
     // =========================================================================
 
     @IsTest
-    static void collectValues_aggregatesSignersLastWriterWins() {
+    static void collectValues_unassignedKey_takesFirstSignerAnswer() {
         Account acc = new Account(Name = 'Collect Acct');
         insert acc;
         String cfg = '{"formFields":[{"key":"city","type":"text"}]}';
         Id reqId = buildRequest(cfg, acc.Id, '{"city":"Boston"}');
-        // Second, later signer overrides city.
+        // A later signer carrying the same key (legacy payload) must NOT overwrite it.
         insert new DocGen_Signer__c(
             Signature_Request__c = reqId,
             Signer_Name__c = 'WB Signer 2',
@@ -210,7 +210,45 @@ private class DocGenFieldWritebackServiceTest {
         Test.startTest();
         Map<String, Object> merged = DocGenFieldWritebackService.collectValues(reqId);
         Test.stopTest();
-        System.assertEquals('Chicago', merged.get('city'), 'last-writer (higher Sort_Order) wins');
+        System.assertEquals('Boston', merged.get('city'), 'unassigned input belongs to the first signer');
+    }
+
+    @IsTest
+    static void collectValues_assignedKeys_eachFromOwnSigner() {
+        Account acc = new Account(Name = 'Collect Owners');
+        insert acc;
+        String cfg =
+            '{"formFields":[' +
+            '{"key":"po1","type":"text"},' +
+            '{"key":"po2","type":"text","signerRole":"buyer"},' +
+            '{"key":"po3","type":"text","signerOrder":3}]}';
+        Id reqId = buildRequest(cfg, acc.Id, '{"po1":"A1","po2":"A2","po3":"A3"}');
+        insert new List<DocGen_Signer__c>{
+            new DocGen_Signer__c(
+                Signature_Request__c = reqId,
+                Signer_Name__c = 'Buyer',
+                Role_Name__c = 'Buyer',
+                Secure_Token__c = '3333333333333333333333333333333333333333333333333333333333333333',
+                Status__c = 'Signed',
+                Sort_Order__c = 2,
+                Field_Data_Json__c = '{"po1":"B1","po2":"B2","po3":"B3"}'
+            ),
+            new DocGen_Signer__c(
+                Signature_Request__c = reqId,
+                Signer_Name__c = 'Third',
+                Role_Name__c = 'Witness',
+                Secure_Token__c = '4444444444444444444444444444444444444444444444444444444444444444',
+                Status__c = 'Signed',
+                Sort_Order__c = 3,
+                Field_Data_Json__c = '{"po1":"C1","po2":"C2","po3":"C3"}'
+            )
+        };
+        Test.startTest();
+        Map<String, Object> merged = DocGenFieldWritebackService.collectValues(reqId);
+        Test.stopTest();
+        System.assertEquals('A1', merged.get('po1'), 'unassigned → first signer');
+        System.assertEquals('B2', merged.get('po2'), 'role match (case-insensitive) → Buyer');
+        System.assertEquals('C3', merged.get('po3'), 'signerOrder 3 → third signer');
     }
 
     @IsTest
@@ -356,27 +394,185 @@ private class DocGenFieldWritebackServiceTest {
     }
 
     @IsTest
-    static void performWriteback_multiSigner_skippedAndLogged() {
+    static void performWriteback_multiSigner_writesOwningSignerAnswer() {
         Account acc = new Account(Name = 'WB Multi');
         insert acc;
-        String cfg = '{"formFields":[{"key":"desc","fieldApiName":"Description","type":"text","writeback":true}]}';
-        Id reqId = buildRequest(cfg, acc.Id, '{"desc":"SIGNER1"}');
-        // Add a second signer → multi-signer request; writeback must be SKIPPED
-        // (no unambiguous single source) and the skip logged to the audit trail.
+        // #601 — desc is assigned to the Approver role (signer 2); site is unassigned
+        // (signer 1). Each writes back from its owner on a multi-signer request.
+        String cfg =
+            '{"formFields":[' +
+            '{"key":"desc","fieldApiName":"Description","type":"text","writeback":true,"signerRole":"Approver"},' +
+            '{"key":"site","fieldApiName":"Website","type":"text","writeback":true}]}';
+        Id reqId = buildRequest(cfg, acc.Id, '{"site":"https://one.example"}');
         insert new DocGen_Signer__c(
             Signature_Request__c = reqId,
             Signer_Name__c = 'WB Signer 2',
+            Role_Name__c = 'Approver',
             Secure_Token__c = '2222222222222222222222222222222222222222222222222222222222222222',
             Status__c = 'Signed',
             Sort_Order__c = 2,
-            Field_Data_Json__c = '{"desc":"SIGNER2"}'
+            Field_Data_Json__c = '{"desc":"SIGNER2","site":"https://two.example"}'
         );
         Test.startTest();
         DocGenFieldWritebackService.performWriteback(reqId);
         Test.stopTest();
-        Account after = [SELECT Description FROM Account WHERE Id = :acc.Id];
-        System.assertEquals(null, after.Description, 'multi-signer request must NOT write back to the record');
-        System.assert(auditCount(reqId) >= 1, 'multi-signer skip is logged to the audit trail');
+        Account after = [SELECT Description, Website FROM Account WHERE Id = :acc.Id];
+        System.assertEquals('SIGNER2', after.Description, 'assigned input written from its owner');
+        System.assertEquals('https://one.example', after.Website, 'unassigned input written from signer 1 only');
+    }
+
+    // =========================================================================
+    // #601 — per-signer filtering + pre-fill from the mapped field
+    // =========================================================================
+
+    @IsTest
+    static void defsForSigner_returnsOnlyOwnedInputs() {
+        String cfg =
+            '{"formFields":[' +
+            '{"key":"a","type":"text"},' +
+            '{"key":"b","type":"text","signerRole":"Buyer"},' +
+            '{"key":"c","type":"text","signerOrder":2},' +
+            '{"key":"d","type":"text","signerRole":"NoSuchRole"}]}';
+        List<DocGenFieldWritebackService.FormFieldDef> defs = DocGenFieldWritebackService.parseConfig(cfg);
+        DocGen_Signer__c s1 = new DocGen_Signer__c(
+            Id = Id.valueOf(DocGen_Signer__c.sObjectType.getDescribe().getKeyPrefix() + '000000000001'),
+            Role_Name__c = 'Seller'
+        );
+        DocGen_Signer__c s2 = new DocGen_Signer__c(
+            Id = Id.valueOf(DocGen_Signer__c.sObjectType.getDescribe().getKeyPrefix() + '000000000002'),
+            Role_Name__c = 'Buyer'
+        );
+        List<DocGen_Signer__c> signers = new List<DocGen_Signer__c>{ s1, s2 };
+        Test.startTest();
+        List<DocGenFieldWritebackService.FormFieldDef> first = DocGenFieldWritebackService.defsForSigner(
+            defs,
+            signers,
+            s1.Id
+        );
+        List<DocGenFieldWritebackService.FormFieldDef> second = DocGenFieldWritebackService.defsForSigner(
+            defs,
+            signers,
+            s2.Id
+        );
+        Test.stopTest();
+        Set<String> firstKeys = new Set<String>();
+        for (DocGenFieldWritebackService.FormFieldDef d : first) {
+            firstKeys.add(d.key);
+        }
+        Set<String> secondKeys = new Set<String>();
+        for (DocGenFieldWritebackService.FormFieldDef d : second) {
+            secondKeys.add(d.key);
+        }
+        System.assertEquals(new Set<String>{ 'a', 'd' }, firstKeys, 'unassigned + unmatched role → first signer');
+        System.assertEquals(new Set<String>{ 'b', 'c' }, secondKeys, 'role + order assignments → second signer');
+    }
+
+    @IsTest
+    static void prefillValues_readsMappedFieldsShapedByType() {
+        Account acc = new Account(Name = 'Prefill Acct', Description = 'Existing text', NumberOfEmployees = 42);
+        insert acc;
+        String cfg =
+            '{"formFields":[' +
+            '{"key":"desc","fieldApiName":"Description","type":"text"},' +
+            '{"key":"emp","fieldApiName":"NumberOfEmployees","type":"number"},' +
+            '{"key":"site","fieldApiName":"Website","type":"text"},' +
+            '{"key":"free","type":"text"}]}';
+        List<DocGenFieldWritebackService.FormFieldDef> defs = DocGenFieldWritebackService.parseConfig(cfg);
+        Test.startTest();
+        Map<String, Object> pre = DocGenFieldWritebackService.prefillValues(defs, acc.Id);
+        List<Object> pub = DocGenFieldWritebackService.publicFormFields(defs, pre);
+        Test.stopTest();
+        System.assertEquals('Existing text', pre.get('desc'));
+        System.assertEquals(42, ((Decimal) pre.get('emp')).intValue());
+        System.assert(!pre.containsKey('site'), 'blank record value is left for the signer to fill');
+        System.assert(!pre.containsKey('free'), 'unmapped input is never pre-filled');
+        Map<String, Object> descPub = (Map<String, Object>) pub[0];
+        System.assertEquals('Existing text', descPub.get('value'), 'value reaches the signing page');
+        System.assert(!descPub.containsKey('fieldApiName'), 'mapped field API name never leaves the server');
+        System.assertEquals(
+            0,
+            DocGenFieldWritebackService.prefillValues(defs, 'not-an-id').size(),
+            'bad id → empty, no throw'
+        );
+    }
+
+    // =========================================================================
+    // Unplaced inputs — an input whose {?key} tag is not in the document is hidden
+    // =========================================================================
+
+    @IsTest
+    static void tagKeysIn_findsPlainFallbackAndSpacedTags() {
+        Set<String> keys = DocGenFieldWritebackService.tagKeysIn(
+            '<p>{?a}</p><p>{? b |N/A}</p><p>{?c d}</p><p>{?}</p><p>{?e</p>'
+        );
+        System.assertEquals(new Set<String>{ 'a', 'b' }, keys, 'only well-formed {?key} / {?key|x} tags count');
+        System.assertEquals(0, DocGenFieldWritebackService.tagKeysIn(null).size());
+    }
+
+    @IsTest
+    static void placedKeys_readsFrozenDocument_nullWithoutOne() {
+        Account acc = new Account(Name = 'Placement Acct');
+        insert acc;
+        String cfg = '{"formFields":[{"key":"placed","type":"text"},{"key":"missing","type":"text"}]}';
+        Id reqId = buildRequest(cfg, acc.Id, null);
+        List<DocGenFieldWritebackService.FormFieldDef> defs = DocGenFieldWritebackService.parseConfig(cfg);
+        Test.startTest();
+        Set<String> noFrozen = DocGenFieldWritebackService.placedKeys(reqId, defs);
+        update new DocGen_Signature_Request__c(
+            Id = reqId,
+            Frozen_Document__c = '{"v":1,"docs":[{"combinedDocumentXml":"<p>PO: {?placed}</p>"}]}'
+        );
+        Set<String> withFrozen = DocGenFieldWritebackService.placedKeys(reqId, defs);
+        Test.stopTest();
+        System.assertEquals(null, noFrozen, 'no frozen document → placement unknown, nothing filtered');
+        System.assertEquals(new Set<String>{ 'placed' }, withFrozen, 'only the tag present in the document');
+    }
+
+    @IsTest
+    static void shownDefs_hidesUnplacedUnlessWritebackOrCertificate() {
+        String cfg =
+            '{"formFields":[' +
+            '{"key":"placed","type":"text"},' +
+            '{"key":"plain","type":"text","required":true},' +
+            '{"key":"wb","type":"text","writeback":true,"fieldApiName":"Description"},' +
+            '{"key":"wbNoField","type":"text","writeback":true},' +
+            '{"key":"cert","type":"text","listOnCertificate":true}]}';
+        List<DocGenFieldWritebackService.FormFieldDef> defs = DocGenFieldWritebackService.parseConfig(cfg);
+        Test.startTest();
+        List<DocGenFieldWritebackService.FormFieldDef> shown = DocGenFieldWritebackService.shownDefs(
+            defs,
+            new Set<String>{ 'placed' }
+        );
+        List<DocGenFieldWritebackService.FormFieldDef> unknown = DocGenFieldWritebackService.shownDefs(
+            defs,
+            new Set<String>{ DocGenFieldWritebackService.PLACEMENT_UNKNOWN }
+        );
+        Test.stopTest();
+        Set<String> shownKeys = new Set<String>();
+        for (DocGenFieldWritebackService.FormFieldDef d : shown) {
+            shownKeys.add(d.key);
+        }
+        System.assertEquals(new Set<String>{ 'placed', 'wb', 'cert' }, shownKeys, 'unplaced plain inputs hidden');
+        System.assertEquals(defs.size(), unknown.size(), 'unknown placement keeps every input');
+        System.assertEquals(defs.size(), DocGenFieldWritebackService.shownDefs(defs, null).size());
+    }
+
+    @IsTest
+    static void shapeForInput_coercesPerType() {
+        System.assertEquals(true, DocGenFieldWritebackService.shapeForInput(true, 'checkbox'));
+        System.assertEquals(
+            '2026-03-04',
+            DocGenFieldWritebackService.shapeForInput(Date.newInstance(2026, 3, 4), 'date')
+        );
+        System.assertEquals(
+            '2026-03-04',
+            DocGenFieldWritebackService.shapeForInput(Datetime.newInstance(2026, 3, 4, 12, 0, 0), 'date'),
+            'local-time Datetime keeps its calendar date'
+        );
+        System.assertEquals(null, DocGenFieldWritebackService.shapeForInput('nope', 'date'));
+        System.assertEquals(null, DocGenFieldWritebackService.shapeForInput('abc', 'number'));
+        System.assertEquals('x', DocGenFieldWritebackService.shapeForInput('x', 'picklist'));
+        System.assertEquals(null, DocGenFieldWritebackService.shapeForInput(null, 'text'));
     }
 
     // =========================================================================
