@@ -695,6 +695,7 @@
             "summary": "Configure quick actions for generation, preview, and email.",
             "sources": [
                 "force-app/main/default/lwc/docGenButtonBuilder",
+                "force-app/main/default/classes/DocGenButtonAdminController.cls",
                 "force-app/main/default/lwc/docGenButton",
                 "force-app/main/default/lwc/docGenSendEmailButton"
             ],
@@ -1076,11 +1077,32 @@
                 "force-app/main/default/lwc/docGenAdmin",
                 "force-app/main/default/classes/DocGenController.cls"
             ],
-            "related": ["manage-access", "template-versions"],
+            "related": ["manage-access", "template-versions", "template-record-page"],
             "aliases": ["55-template-visibility-audience-control", "56-template-sharing"],
             "review": {
                 "version": "3.60.0",
                 "date": "2026-10-24",
+                "method": "source"
+            }
+        },
+        {
+            "slug": "template-record-page",
+            "title": "Edit a template from its record page",
+            "group": "manage",
+            "audience": "Salesforce administrators",
+            "minutes": 5,
+            "summary": "Add the Portwood Template Editor to the template record page and edit templates there.",
+            "sources": [
+                "force-app/main/default/aura/docGenTemplateRecordEditor/docGenTemplateRecordEditor.cmp",
+                "force-app/main/default/aura/docGenTemplateRecordEditor/docGenTemplateRecordEditor.design",
+                "force-app/main/default/lwc/docGenAdmin/docGenAdmin.js",
+                "force-app/main/default/classes/DocGenTemplateRecordController.cls"
+            ],
+            "related": ["organize-templates", "template-versions", "add-to-record-page"],
+            "aliases": [],
+            "review": {
+                "version": "3.65.0",
+                "date": "2026-11-27",
                 "method": "source"
             }
         },

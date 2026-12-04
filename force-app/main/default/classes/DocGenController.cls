@@ -1254,7 +1254,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                             String effectiveKey = String.isNotBlank(nodeAlias)
                                 ? nodeAlias
                                 : (String) n.get('relationshipName');
-                            if (giantRelationship.equals(effectiveKey)) {
+                            if (
+                                giantRelationship.equals(effectiveKey) &&
+                                DocGenDataRetriever.supportsGiantQueryCollection(n)
+                            ) {
                                 giantNodeConfig = n;
                                 break;
                             }
@@ -1286,6 +1289,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 };
             }
 
+            if (template.Output_Format__c == 'PDF') {
+                DocGenPdfAttachments.assertGiantPdfSupported(templateId);
+            }
             // Giant Query path: create Job, extract loop body, launch batch.
             // Load the template body: for DOCX use pre-decomposed word/document.xml
             // (or zip fallback); for HTML the active version's Content_Version_Id__c
@@ -1650,6 +1656,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 throw new DocGenException('Record ID is missing.');
             }
 
+            DocGenPdfAttachments.assertGiantPdfSupported(templateId);
+
             Map<String, Object> childNodeConfig = (Map<String, Object>) JSON.deserializeUntyped(childNodeConfigJson);
 
             // Load template body: DOCX uses pre-decomposed word/document.xml;
@@ -1818,9 +1826,14 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 for (Object nodeObj : nodes) {
                     Map<String, Object> n = (Map<String, Object>) nodeObj;
                     String relName = (String) n.get('relationshipName');
-                    if (String.isNotBlank(relName) && n.get('parentNode') != null) {
+                    if (
+                        String.isNotBlank(relName) &&
+                        n.get('parentNode') != null &&
+                        DocGenDataRetriever.supportsGiantQueryCollection(n)
+                    ) {
+                        String alias = (String) n.get('alias');
                         childNodes.put(
-                            relName,
+                            String.isNotBlank(alias) ? alias : relName,
                             new Map<String, Object>{
                                 'object' => n.get('object'),
                                 'lookupField' => n.get('lookupField'),
@@ -2730,7 +2743,15 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         // #534 — Flatten_PDF__c is checked advisory-only: a field added in an upgrade must
         // never break the template list for orgs whose users get Portwood access through
         // their own permission sets (only the packaged ones gain it automatically).
-        DocGenFlsGuard.advisoryAssertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Flatten_PDF__c' });
+        DocGenFlsGuard.advisoryAssertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{
+                'Flatten_PDF__c',
+                'Default_Signing_Order__c',
+                'Default_Signed_Title__c',
+                'Default_Signature_Expiry_Days__c'
+            }
+        );
         /* code-analyzer-suppress ApexFlsViolation */
         return [
             SELECT
@@ -2765,6 +2786,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 Flatten_PDF__c,
                 API_Name__c,
                 Default_Email_Message__c,
+                Default_Signing_Order__c,
+                Default_Signed_Title__c,
+                Default_Signature_Expiry_Days__c,
                 CreatedDate,
                 LastModifiedDate,
                 (SELECT ContentDocumentId FROM ContentDocumentLinks ORDER BY ContentDocument.CreatedDate DESC LIMIT 1)
@@ -2790,6 +2814,15 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
      * skipped (never thrown) when the running user lacks edit access. The describe
      * call is the FLS check; tests bypass the verdict like DocGenFlsGuard does.
      */
+    /**
+     * #550 — same upgrade rule as Flatten_PDF__c for the signature-default fields:
+     * write them only when the running user can, so a save never fails on FLS.
+     */
+    private static Boolean canWriteTemplateField(Schema.SObjectField field, Boolean forCreate) {
+        Schema.DescribeFieldResult d = field.getDescribe();
+        return (forCreate ? d.isCreateable() : d.isUpdateable()) || Test.isRunningTest();
+    }
+
     private static Boolean canWriteFlattenPdf(Boolean forCreate) {
         Schema.DescribeFieldResult field = DocGen_Template__c.Flatten_PDF__c.getDescribe();
         Boolean allowed = forCreate ? field.isCreateable() : field.isUpdateable();
@@ -2833,7 +2866,15 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             }
         );
         // #534 — advisory-only, see getAllTemplates.
-        DocGenFlsGuard.advisoryAssertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Flatten_PDF__c' });
+        DocGenFlsGuard.advisoryAssertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{
+                'Flatten_PDF__c',
+                'Default_Signing_Order__c',
+                'Default_Signed_Title__c',
+                'Default_Signature_Expiry_Days__c'
+            }
+        );
         /* code-analyzer-suppress ApexFlsViolation */
         return [
             SELECT
@@ -2868,6 +2909,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 Flatten_PDF__c,
                 API_Name__c,
                 Default_Email_Message__c,
+                Default_Signing_Order__c,
+                Default_Signed_Title__c,
+                Default_Signature_Expiry_Days__c,
                 Brand__c,
                 CreatedDate,
                 LastModifiedDate,
@@ -3095,6 +3139,26 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             // #208 — per-template default {Message} for signature emails
             if (fields.containsKey('Default_Email_Message__c')) {
                 template.Default_Email_Message__c = (String) fields.get('Default_Email_Message__c');
+            }
+            if (
+                fields.containsKey('Default_Signing_Order__c') &&
+                canWriteTemplateField(DocGen_Template__c.Default_Signing_Order__c, false)
+            ) {
+                template.Default_Signing_Order__c = parseDefaultSigningOrder(fields.get('Default_Signing_Order__c'));
+            }
+            if (
+                fields.containsKey('Default_Signed_Title__c') &&
+                canWriteTemplateField(DocGen_Template__c.Default_Signed_Title__c, false)
+            ) {
+                template.Default_Signed_Title__c = (String) fields.get('Default_Signed_Title__c');
+            }
+            if (
+                fields.containsKey('Default_Signature_Expiry_Days__c') &&
+                canWriteTemplateField(DocGen_Template__c.Default_Signature_Expiry_Days__c, false)
+            ) {
+                template.Default_Signature_Expiry_Days__c = parseDefaultSignatureExpiry(
+                    fields.get('Default_Signature_Expiry_Days__c')
+                );
             }
             // #369 — Sending Brand: which Portwood Brand this template's signature
             // emails use. Blank/omitted leaves the org-wide default in effect,
@@ -5263,6 +5327,56 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         }
     }
 
+    @AuraEnabled
+    public static String getTemplatePdfAttachments(Id templateId) {
+        try {
+            return JSON.serialize(DocGenPdfAttachments.read(templateId));
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Could not load template PDF attachments.');
+        }
+    }
+
+    @AuraEnabled
+    public static List<Map<String, String>> findTemplatePdfAttachmentFiles(String title) {
+        if (String.isBlank(title) || title.trim().length() < 2) {
+            return new List<Map<String, String>>();
+        }
+        String matchingTitle =
+            '%' +
+            title.trim().left(100).replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') +
+            '%';
+        List<Map<String, String>> options = new List<Map<String, String>>();
+        for (ContentVersion file : [
+            SELECT Id, Title, VersionNumber
+            FROM ContentVersion
+            WHERE Title LIKE :matchingTitle AND FileType = 'PDF' AND ContentLocation = 'S'
+            WITH USER_MODE
+            ORDER BY Title ASC, CreatedDate DESC, Id DESC
+            LIMIT 50
+        ]) {
+            options.add(
+                new Map<String, String>{
+                    'label' => file.Title +
+                    ' (version ' +
+                    file.VersionNumber +
+                    ')',
+                    'value' => String.valueOf(file.Id)
+                }
+            );
+        }
+        return options;
+    }
+
+    @AuraEnabled
+    public static String saveTemplatePdfAttachments(Id templateId, String config) {
+        try {
+            DocGenPdfAttachments.save(templateId, config);
+            return JSON.serialize(DocGenPdfAttachments.read(templateId));
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Could not save template PDF attachments.');
+        }
+    }
+
     /**
      * Async counterpart to generatePdf(saveToRecord=true). Enqueues a Queueable that
      * runs the full render + ContentVersion insert + ContentDocumentLink server-side,
@@ -5275,6 +5389,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
     @AuraEnabled
     public static Id generatePdfAsync(Id templateId, Id recordId) {
         try {
+            DocGenPdfAttachments.preflight(templateId);
             return System.enqueueJob(new DocGenPdfSaveQueueable(templateId, recordId));
         } catch (Exception e) {
             throw DocGenService.ahe(e, 'Error queueing PDF generation.');
@@ -8226,7 +8341,12 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             // #534 — advisory-only, see getAllTemplates.
             DocGenFlsGuard.advisoryAssertAccessible(
                 DocGen_Template__c.sObjectType,
-                new Set<String>{ 'Flatten_PDF__c' }
+                new Set<String>{
+                    'Flatten_PDF__c',
+                    'Default_Signing_Order__c',
+                    'Default_Signed_Title__c',
+                    'Default_Signature_Expiry_Days__c'
+                }
             );
             /* code-analyzer-suppress ApexFlsViolation */
             List<DocGen_Template__c> templates = [
@@ -8260,6 +8380,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     Signature_Type_Only__c,
                     Flatten_PDF__c,
                     Default_Email_Message__c,
+                    Default_Signing_Order__c,
+                    Default_Signed_Title__c,
+                    Default_Signature_Expiry_Days__c,
                     Form_Fields_Config__c,
                     (
                         SELECT
@@ -8326,6 +8449,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             tmplData.put('Signature_Type_Only__c', tmpl.Signature_Type_Only__c);
             tmplData.put('Flatten_PDF__c', tmpl.Flatten_PDF__c);
             tmplData.put('Default_Email_Message__c', tmpl.Default_Email_Message__c);
+            tmplData.put('Default_Signing_Order__c', tmpl.Default_Signing_Order__c);
+            tmplData.put('Default_Signed_Title__c', tmpl.Default_Signed_Title__c);
+            tmplData.put('Default_Signature_Expiry_Days__c', tmpl.Default_Signature_Expiry_Days__c);
             tmplData.put('Form_Fields_Config__c', tmpl.Form_Fields_Config__c);
             bundle.put('template', tmplData);
 
@@ -8594,6 +8720,19 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 tmpl.Flatten_PDF__c = true;
             }
             tmpl.Default_Email_Message__c = (String) tmplData.get('Default_Email_Message__c');
+            // #550 — the signature defaults arrived in an upgrade; skip them (never fail the
+            // import) for users without create access through their own permission sets.
+            if (canWriteTemplateField(DocGen_Template__c.Default_Signing_Order__c, true)) {
+                tmpl.Default_Signing_Order__c = parseDefaultSigningOrder(tmplData.get('Default_Signing_Order__c'));
+            }
+            if (canWriteTemplateField(DocGen_Template__c.Default_Signed_Title__c, true)) {
+                tmpl.Default_Signed_Title__c = (String) tmplData.get('Default_Signed_Title__c');
+            }
+            if (canWriteTemplateField(DocGen_Template__c.Default_Signature_Expiry_Days__c, true)) {
+                tmpl.Default_Signature_Expiry_Days__c = parseDefaultSignatureExpiry(
+                    tmplData.get('Default_Signature_Expiry_Days__c')
+                );
+            }
             tmpl.Form_Fields_Config__c = (String) tmplData.get('Form_Fields_Config__c');
             // API_Name__c is unique — keep it (the whole point is a stable key
             // across orgs) unless another template in this org already owns it.
@@ -9485,5 +9624,32 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         } catch (Exception e) {
             throw DocGenService.ahe(e, 'Error deleting asset.');
         }
+    }
+    private static String parseDefaultSigningOrder(Object value) {
+        String order = (String) value;
+        if (String.isBlank(order)) {
+            return null;
+        }
+        if (order != 'Parallel' && order != 'Sequential') {
+            throw new DocGenException('Choose Parallel or Sequential for the default signing order.');
+        }
+        return order;
+    }
+
+    private static Integer parseDefaultSignatureExpiry(Object value) {
+        if (value == null || String.isBlank(String.valueOf(value))) {
+            return null;
+        }
+        String message = 'Set the default link expiration to a whole number from 1 to 365 days.';
+        Decimal days;
+        try {
+            days = Decimal.valueOf(String.valueOf(value));
+        } catch (Exception invalidNumber) {
+            throw new DocGenException(message);
+        }
+        if (days < 1 || days > 365 || days != days.intValue()) {
+            throw new DocGenException(message);
+        }
+        return days.intValue();
     }
 }

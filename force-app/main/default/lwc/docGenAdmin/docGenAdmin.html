@@ -4,8 +4,302 @@
              CustomEvent('announce', {detail:{message:'…'}, composed:true}) and
              we mirror the message text here so screen readers announce it. -->
         <div aria-live="polite" aria-atomic="true" class="slds-assistive-text">{liveAnnouncement}</div>
-        <lightning-tabset variant="scoped" active-tab-value={activeMainTab}>
-            <lightning-tab label="Create New" value="new_template" onactive={handleWizardTabActive}>
+        <!-- #596 — record-page mode: this template's header, and the read-only views.
+             Never rendered in the Command Hub (variant defaults to 'hub'). -->
+        <template lwc:if={isRecordVariant}>
+            <div class="dg-rec" aria-busy={recordLoading}>
+                <template lwc:if={recordLoading}>
+                    <div class="dg-rec-head" aria-hidden="true">
+                        <div class="dg-skel dg-skel_tile"></div>
+                        <div class="dg-rec-head__id">
+                            <div class="dg-skel dg-skel_eyebrow"></div>
+                            <div class="dg-skel dg-skel_title"></div>
+                            <div class="dg-rec-chips">
+                                <div class="dg-skel dg-skel_chip"></div>
+                                <div class="dg-skel dg-skel_chip"></div>
+                                <div class="dg-skel dg-skel_chip"></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="dg-rec-skel-body" aria-hidden="true">
+                        <div class="dg-skel dg-skel_bar"></div>
+                        <div class="dg-skel dg-skel_tabs"></div>
+                        <div class="dg-rec-skel-grid">
+                            <div class="dg-skel dg-skel_field"></div>
+                            <div class="dg-skel dg-skel_field"></div>
+                            <div class="dg-skel dg-skel_field"></div>
+                            <div class="dg-skel dg-skel_field"></div>
+                        </div>
+                    </div>
+                    <span class="slds-assistive-text">Loading template…</span>
+                </template>
+                <template lwc:elseif={recordError}>
+                    <div class="dg-rec-error" role="alert">
+                        <h2 class="dg-rec-error__title">We couldn’t open this template</h2>
+                        <p>{recordError}</p>
+                        <p class="dg-rec-error__hint">Nothing was changed.</p>
+                        <div class="dg-rec-actions">
+                            <lightning-button
+                                variant="brand"
+                                label="Try again"
+                                onclick={handleRecordRetry}
+                            ></lightning-button>
+                            <template lwc:if={showRecordHubButton}>
+                                <lightning-button
+                                    label="Open the Command Hub"
+                                    icon-name="utility:new_window"
+                                    onclick={handleRecordOpenHub}
+                                ></lightning-button>
+                            </template>
+                        </div>
+                    </div>
+                </template>
+                <template lwc:elseif={recordHeader}>
+                    <div class="dg-rec-head">
+                        <div class="dg-rec-head__tile" aria-hidden="true">
+                            <lightning-icon icon-name="utility:page" size="small"></lightning-icon>
+                        </div>
+                        <div class="dg-rec-head__id">
+                            <p class="dg-rec-head__eyebrow">Portwood template</p>
+                            <h2 class="dg-rec-head__name">{recordHeader.name}</h2>
+                            <ul class="dg-rec-chips" aria-label="Template summary">
+                                <li class="dg-rec-chip dg-rec-chip_type">{recordHeader.typeLabel}</li>
+                                <li class="dg-rec-chip">{recordHeader.outputLabel}</li>
+                                <li class="dg-rec-chip dg-rec-chip_mono">{recordHeader.baseObject}</li>
+                                <template lwc:if={recordHeader.isActive}>
+                                    <li class="dg-rec-chip dg-rec-chip_ok">
+                                        <span class="dg-rec-dot" aria-hidden="true"></span>Active
+                                    </li>
+                                </template>
+                                <template lwc:else>
+                                    <li class="dg-rec-chip dg-rec-chip_off">Inactive</li>
+                                </template>
+                                <template lwc:if={recordHeader.isDefault}>
+                                    <li class="dg-rec-chip dg-rec-chip_star">★ Default</li>
+                                </template>
+                            </ul>
+                        </div>
+                        <template lwc:if={showRecordHeaderActions}>
+                            <div class="dg-rec-actions">
+                                <template lwc:if={showRecordBackButton}>
+                                    <lightning-button
+                                        label="Back to template settings"
+                                        icon-name="utility:back"
+                                        onclick={handleRecordBackFromDesigner}
+                                    ></lightning-button>
+                                </template>
+                                <template lwc:if={showRecordDesignerButton}>
+                                    <lightning-button
+                                        label="Open designer"
+                                        icon-name="utility:brush"
+                                        onclick={handleRecordOpenDesigner}
+                                    ></lightning-button>
+                                </template>
+                                <template lwc:if={showRecordGenerateButton}>
+                                    <lightning-button
+                                        variant="brand"
+                                        class="dg-rec-brand"
+                                        label={recordGenerateLabel}
+                                        title={recordGenerateTitle}
+                                        icon-name="utility:page"
+                                        disabled={recordGenerateDisabled}
+                                        onclick={handleRecordGenerate}
+                                    ></lightning-button>
+                                </template>
+                                <template lwc:if={showRecordHubButton}>
+                                    <lightning-button
+                                        variant="base"
+                                        label={recordHubLabel}
+                                        icon-name="utility:new_window"
+                                        title="Opens this template in the Portwood Command Hub"
+                                        onclick={handleRecordOpenHub}
+                                    ></lightning-button>
+                                </template>
+                            </div>
+                        </template>
+                    </div>
+
+                    <template lwc:if={showRecordReadOnlyBanner}>
+                        <div class="dg-rec-banner" role="note">
+                            <lightning-icon icon-name="utility:lock" size="x-small"></lightning-icon>
+                            <p>
+                                <strong>View only.</strong> You can see how this template is set up and generate a test
+                                document. Editing needs the Portwood Admin permission set — ask your Salesforce admin.
+                            </p>
+                        </div>
+                    </template>
+
+                    <!-- Read-only summary: users without edit rights, wide region -->
+                    <template lwc:if={showRecordFullSummary}>
+                        <div class="dg-rec-body">
+                            <template lwc:if={isRealObject}>
+                                <div class="dg-rec-sample">
+                                    <lightning-record-picker
+                                        label="Sample record"
+                                        object-api-name={editTemplateObject}
+                                        value={editTemplateTestRecordId}
+                                        onchange={handleEditTestRecordChange}
+                                        placeholder="Pick a record to generate from…"
+                                    ></lightning-record-picker>
+                                </div>
+                            </template>
+                            <div class="dg-rec-grid">
+                                <section class="dg-rec-section" aria-labelledby="dg-rec-settings">
+                                    <h3 id="dg-rec-settings" class="dg-rec-section__title">Settings</h3>
+                                    <dl class="dg-rec-dl">
+                                        <dt>Category</dt>
+                                        <dd>{editTemplateCategory}</dd>
+                                        <dt>Base object</dt>
+                                        <dd class="dg-rec-mono">{recordHeader.baseObject}</dd>
+                                        <dt>Output</dt>
+                                        <dd>{recordHeader.outputLabel}</dd>
+                                        <dt>Title format</dt>
+                                        <dd class="dg-rec-mono">{editTemplateTitleFormat}</dd>
+                                        <template lwc:if={recordHasDescription}>
+                                            <dt>Description</dt>
+                                            <dd>{editTemplateDesc}</dd>
+                                        </template>
+                                    </dl>
+                                </section>
+                                <section class="dg-rec-section" aria-labelledby="dg-rec-data">
+                                    <h3 id="dg-rec-data" class="dg-rec-section__title">Data it reads</h3>
+                                    <pre class="dg-rec-query">{recordQuerySummary}</pre>
+                                </section>
+                            </div>
+                            <section class="dg-rec-section dg-rec-section_rule" aria-labelledby="dg-rec-versions">
+                                <h3 id="dg-rec-versions" class="dg-rec-section__title">Versions</h3>
+                                <template lwc:if={hasRecordVersions}>
+                                    <div class="dg-rec-table-wrap">
+                                        <table class="dg-rec-table">
+                                            <thead>
+                                                <tr>
+                                                    <th scope="col">Version</th>
+                                                    <th scope="col">Saved</th>
+                                                    <th scope="col">By</th>
+                                                    <th scope="col">Status</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                <template for:each={recordVersionRows} for:item="v">
+                                                    <tr key={v.id}>
+                                                        <td><strong>{v.name}</strong></td>
+                                                        <td>
+                                                            <lightning-formatted-date-time
+                                                                value={v.createdDate}
+                                                                year="numeric"
+                                                                month="short"
+                                                                day="numeric"
+                                                                hour="2-digit"
+                                                                minute="2-digit"
+                                                            ></lightning-formatted-date-time>
+                                                        </td>
+                                                        <td>{v.createdBy}</td>
+                                                        <td><span class={v.statusClass}>{v.statusLabel}</span></td>
+                                                    </tr>
+                                                </template>
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </template>
+                                <template lwc:else>
+                                    <p class="dg-rec-muted">No versions yet.</p>
+                                </template>
+                            </section>
+                            <section class="dg-rec-section dg-rec-section_rule" aria-labelledby="dg-rec-tags">
+                                <h3 id="dg-rec-tags" class="dg-rec-section__title">Copy-paste tags</h3>
+                                <template lwc:if={editTemplateTags}>
+                                    <template for:each={editTemplateTags} for:item="section">
+                                        <div key={section.name} class="dg-rec-tag-group">
+                                            <h4 class="dg-rec-tag-group__name">{section.name}</h4>
+                                            <template lwc:if={section.isLoop}>
+                                                <button
+                                                    type="button"
+                                                    class="dg-rec-tag"
+                                                    data-tag={section.loopStart}
+                                                    onclick={handleCopyEditTag}
+                                                    title="Copy"
+                                                >
+                                                    {section.loopStart} … {section.loopEnd}
+                                                </button>
+                                            </template>
+                                            <template for:each={section.tags} for:item="tag">
+                                                <button
+                                                    key={tag.code}
+                                                    type="button"
+                                                    class="dg-rec-tag"
+                                                    data-tag={tag.code}
+                                                    onclick={handleCopyEditTag}
+                                                    title="Copy"
+                                                >
+                                                    {tag.code}
+                                                </button>
+                                            </template>
+                                        </div>
+                                    </template>
+                                </template>
+                                <template lwc:else>
+                                    <p class="dg-rec-muted">No tags yet — this template has no data configured.</p>
+                                </template>
+                            </section>
+                        </div>
+                    </template>
+
+                    <!-- Phone, or a region too narrow for the editor -->
+                    <template lwc:if={showRecordCompactCard}>
+                        <div class="dg-rec-body">
+                            <dl class="dg-rec-dl">
+                                <dt>Active version</dt>
+                                <dd>{recordActiveVersionLabel}</dd>
+                                <dt>Category</dt>
+                                <dd>{editTemplateCategory}</dd>
+                                <dt>Title format</dt>
+                                <dd class="dg-rec-mono">{editTemplateTitleFormat}</dd>
+                            </dl>
+                            <template lwc:if={isRealObject}>
+                                <div class="dg-rec-sample">
+                                    <lightning-record-picker
+                                        label="Sample record"
+                                        object-api-name={editTemplateObject}
+                                        value={editTemplateTestRecordId}
+                                        onchange={handleEditTestRecordChange}
+                                        placeholder="Pick a record…"
+                                    ></lightning-record-picker>
+                                </div>
+                            </template>
+                            <div class="dg-rec-stack">
+                                <template lwc:if={isRealObject}>
+                                    <lightning-button
+                                        variant="brand"
+                                        class="dg-rec-brand"
+                                        stretch
+                                        label="Generate test document"
+                                        icon-name="utility:page"
+                                        disabled={recordGenerateDisabled}
+                                        onclick={handleRecordGenerate}
+                                    ></lightning-button>
+                                </template>
+                                <template lwc:if={showRecordHubButton}>
+                                    <lightning-button
+                                        stretch
+                                        label={recordHubLabel}
+                                        icon-name="utility:new_window"
+                                        onclick={handleRecordOpenHub}
+                                    ></lightning-button>
+                                </template>
+                            </div>
+                            <p class="dg-rec-muted dg-rec-note">{recordCompactNote}</p>
+                        </div>
+                    </template>
+                </template>
+            </div>
+        </template>
+        <lightning-tabset variant="scoped" active-tab-value={activeMainTab} lwc:if={showMainTabset}>
+            <lightning-tab
+                label="Create New"
+                value="new_template"
+                onactive={handleWizardTabActive}
+                lwc:if={isHubVariant}
+            >
                 <div class="slds-var-p-around_large">
                     <div class="wizard-header">
                         <lightning-progress-indicator current-step={wizardProgressStep} type="base" variant="base">
@@ -1553,7 +1847,7 @@
                 </div>
             </lightning-tab>
 
-            <lightning-tab label="Your Templates" value="list" onactive={handleTabActive}>
+            <lightning-tab label="Your Templates" value="list" onactive={handleTabActive} lwc:if={isHubVariant}>
                 <div class="slds-var-p-around_large">
                     <div class="slds-grid slds-grid_vertical-align-end slds-var-m-bottom_large">
                         <div class="slds-col slds-size_1-of-3">
@@ -1749,6 +2043,8 @@
                             onqueryupdated={handleCanvasQueryUpdated}
                             onsaved={handleCanvasSaved}
                             onback={handleCanvasBack}
+                            onpointerup={handleRecordCanvasActivity}
+                            onkeyup={handleRecordCanvasActivity}
                         ></c-doc-gen-canvas>
                     </template>
                     <template if:true={showFlowDesignerTab}>
@@ -1761,7 +2057,7 @@
                                         title="The visual designer is in beta — rough edge? Report a Bug in the sidebar or email support@portwood.dev."
                                         >BETA</span
                                     >
-                                    <div class="dg-designer-template-switch">
+                                    <div class="dg-designer-template-switch" lwc:if={isHubVariant}>
                                         <lightning-combobox
                                             variant="label-hidden"
                                             value={editTemplateId}
@@ -1844,10 +2140,10 @@
                                 <div class="dg-designer-toolbar__actions">
                                     <lightning-button
                                         variant="neutral"
-                                        label="Back to Library"
+                                        label={designerBackLabel}
                                         icon-name="utility:back"
                                         onclick={handleCloseDesigner}
-                                        title="Return to the template library"
+                                        title={designerBackTitle}
                                     ></lightning-button>
                                     <lightning-button
                                         variant="brand"
@@ -3570,16 +3866,19 @@
 
     <!-- Edit Template Modal -->
     <template if:true={isEditModalOpen}>
+        <!-- #596 — the same markup renders inline on a record page: the getters swap the
+             modal classes and roles, and the modal's own header/footer/backdrop step aside. -->
         <section
-            role="dialog"
+            role={editSurfaceRole}
             tabindex="-1"
-            aria-modal="true"
+            aria-modal={editSurfaceAriaModal}
             aria-labelledby="edit-template-modal-title"
+            aria-label={editSurfaceAriaLabel}
             onkeydown={handleEditModalKeydown}
-            class="slds-modal slds-fade-in-open slds-modal_large"
+            class={editSurfaceClass}
         >
-            <div class="slds-modal__container modern-modal">
-                <header class="slds-modal__header">
+            <div class={editContainerClass}>
+                <header class="slds-modal__header" lwc:if={isHubVariant}>
                     <lightning-button-icon
                         icon-name="utility:close"
                         alternative-text="Close"
@@ -3623,6 +3922,7 @@
                                 variant="brand"
                                 onclick={handleTestGenerate}
                                 disabled={editGenerateSampleDisabled}
+                                lwc:if={isHubVariant}
                             ></lightning-button>
                             <template if:true={isLoadingVersions}>
                                 <lightning-spinner
@@ -3634,7 +3934,11 @@
                         </div>
                     </template>
 
-                    <lightning-tabset variant="scoped" active-tab-value={activeEditTab}>
+                    <lightning-tabset
+                        variant={editTabsetVariant}
+                        class="dg-edit-tabset"
+                        active-tab-value={activeEditTab}
+                    >
                         <!-- Tab 1: Settings -->
                         <lightning-tab label="Settings" value="details" onactive={handleTemplateSettingsActive}>
                             <!-- Grouped into balanced sections so the tab fits without heavy scrolling -->
@@ -3879,6 +4183,32 @@
                                             max-length="4000"
                                             field-level-help="Default text for the {Message} token in signature request emails sent from this template. Pre-filled for the sender; a message typed at send time always wins. Blank uses the generic default."
                                         ></lightning-textarea>
+                                        <lightning-combobox
+                                            class="slds-var-m-top_medium"
+                                            label="Default Signing Order"
+                                            value={editTemplateDefaultSigningOrder}
+                                            options={defaultSigningOrderOptions}
+                                            onchange={handleDefaultSigningOrderChange}
+                                        ></lightning-combobox>
+                                        <lightning-input
+                                            class="slds-var-m-top_medium"
+                                            label="Default Signed Document Title"
+                                            value={editTemplateDefaultSignedTitle}
+                                            onchange={handleDefaultSignedTitleChange}
+                                            max-length="255"
+                                            field-level-help="Supports merge tags. Leave blank to use the template name."
+                                        ></lightning-input>
+                                        <lightning-input
+                                            class="slds-var-m-top_medium"
+                                            type="number"
+                                            label="Default Link Expiration in Days"
+                                            value={editTemplateDefaultSignatureExpiryDays}
+                                            onchange={handleDefaultSignatureExpiryDaysChange}
+                                            min="1"
+                                            max="365"
+                                            step="1"
+                                            field-level-help="Leave blank to use the organization setting."
+                                        ></lightning-input>
                                     </div>
                                 </div>
                             </div>
@@ -4772,6 +5102,7 @@
                                                                 <lightning-input
                                                                     type="text"
                                                                     variant="label-hidden"
+                                                                    label="Signer field label"
                                                                     value={row.label}
                                                                     data-index={row.index}
                                                                     placeholder="Field label"
@@ -4842,6 +5173,14 @@
                                                                 ></lightning-input>
                                                             </td>
                                                             <td>
+                                                                <lightning-input
+                                                                    type="text"
+                                                                    label="Merge tag key"
+                                                                    variant="label-hidden"
+                                                                    value={row.key}
+                                                                    data-index={row.index}
+                                                                    onblur={handleSignerFieldKeyChange}
+                                                                ></lightning-input>
                                                                 <code
                                                                     class="tag-click"
                                                                     data-tag={row.mergeTag}
@@ -5160,6 +5499,90 @@
                             </lightning-tab>
                         </template>
 
+                        <lightning-tab
+                            label="PDF Attachments"
+                            value="pdfAttachments"
+                            onactive={handlePdfAttachmentsActive}
+                        >
+                            <div class="slds-var-p-around_small">
+                                <p class="slds-var-m-bottom_small">
+                                    These file versions are included automatically in PDF output. Use the arrows to set
+                                    the order of files on each side of the generated document.
+                                </p>
+                                <lightning-input
+                                    type="search"
+                                    label="Find a PDF in Salesforce Files"
+                                    value={pdfAttachmentSearch}
+                                    onchange={handlePdfAttachmentSearchChange}
+                                ></lightning-input>
+                                <lightning-button
+                                    label="Find PDFs"
+                                    onclick={handleFindPdfAttachments}
+                                    disabled={disablePdfAttachmentSearch}
+                                ></lightning-button>
+                                <lightning-combobox
+                                    label="PDF file version"
+                                    options={pdfAttachmentOptions}
+                                    value={pdfAttachmentSelected}
+                                    onchange={handlePdfAttachmentSelection}
+                                ></lightning-combobox>
+                                <lightning-button
+                                    label="Add PDF"
+                                    onclick={handleAddPdfAttachment}
+                                    disabled={disableAddPdfAttachment}
+                                ></lightning-button>
+                                <ul class="slds-var-m-vertical_medium">
+                                    <template for:each={templatePdfAttachments} for:item="attachment">
+                                        <li key={attachment.key} class="slds-box slds-var-m-bottom_x-small">
+                                            <p>{attachment.title}</p>
+                                            <lightning-input
+                                                label="Pinned version ID"
+                                                value={attachment.versionId}
+                                                read-only
+                                            ></lightning-input>
+                                            <lightning-combobox
+                                                data-key={attachment.key}
+                                                label="Placement"
+                                                value={attachment.placement}
+                                                options={pdfAttachmentPlacements}
+                                                onchange={handlePdfAttachmentPlacement}
+                                                disabled={pdfAttachmentsBusy}
+                                            ></lightning-combobox>
+                                            <lightning-button-icon
+                                                data-key={attachment.key}
+                                                data-step="-1"
+                                                alternative-text="Move PDF up"
+                                                icon-name="utility:up"
+                                                onclick={handleMovePdfAttachment}
+                                                disabled={pdfAttachmentsBusy}
+                                            ></lightning-button-icon>
+                                            <lightning-button-icon
+                                                data-key={attachment.key}
+                                                data-step="1"
+                                                alternative-text="Move PDF down"
+                                                icon-name="utility:down"
+                                                onclick={handleMovePdfAttachment}
+                                                disabled={pdfAttachmentsBusy}
+                                            ></lightning-button-icon>
+                                            <lightning-button-icon
+                                                data-key={attachment.key}
+                                                alternative-text="Remove PDF"
+                                                icon-name="utility:delete"
+                                                onclick={handleRemovePdfAttachment}
+                                                disabled={pdfAttachmentsBusy}
+                                            ></lightning-button-icon>
+                                        </li>
+                                    </template>
+                                </ul>
+                                <lightning-button
+                                    label="Save PDF Attachments"
+                                    variant="brand"
+                                    onclick={handleSavePdfAttachments}
+                                    disabled={disableSavePdfAttachments}
+                                ></lightning-button>
+                            </div>
+                        </lightning-tab>
+
                         <!-- Tab 4: Document & History -->
                         <lightning-tab label="Document & History" value="document">
                             <div class="slds-var-p-around_small">
@@ -5461,7 +5884,7 @@
                         </lightning-tab>
                     </lightning-tabset>
                 </div>
-                <footer class="slds-modal__footer slds-theme_default">
+                <footer class="slds-modal__footer slds-theme_default" lwc:if={isHubVariant}>
                     <div class="slds-grid slds-grid_align-end">
                         <div class="slds-col">
                             <lightning-button
@@ -5480,7 +5903,37 @@
                 </footer>
             </div>
         </section>
-        <div class="slds-backdrop slds-backdrop_open"></div>
+        <div class="slds-backdrop slds-backdrop_open" lwc:if={isHubVariant}></div>
+    </template>
+
+    <!-- #596 — record page: appears only with unsaved changes, pinned to the bottom of
+         the viewport while the editor is on screen. -->
+    <template lwc:if={showRecordSaveBar}>
+        <div class="dg-rec-savebar" role="region" aria-label="Unsaved changes">
+            <div class="dg-rec-savebar__msg">
+                <span class="dg-rec-savebar__dot" aria-hidden="true"></span>
+                <div>
+                    <p class="dg-rec-savebar__title">You have unsaved changes</p>
+                    <p class="dg-rec-savebar__hint">
+                        Saving creates a new version, the same as in the Command Hub. Ctrl+S saves.
+                    </p>
+                </div>
+            </div>
+            <div class="dg-rec-actions">
+                <lightning-button
+                    label="Discard"
+                    disabled={recordSaving}
+                    onclick={handleRecordDiscard}
+                ></lightning-button>
+                <lightning-button
+                    variant="brand"
+                    class="dg-rec-brand"
+                    label={recordSaveLabel}
+                    disabled={recordSaving}
+                    onclick={handleRecordSave}
+                ></lightning-button>
+            </div>
+        </div>
     </template>
 
     <!-- Preview Modal -->

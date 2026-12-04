@@ -63,6 +63,9 @@ const SUITES = [
     { id: 'ui-admin', file: './suites/ui-admin.mjs', needsOrg: true, heavy: true },
     { id: 'ui-runner', file: './suites/ui-runner.mjs', needsOrg: true, heavy: true },
     { id: 'record-pages', file: './suites/record-pages.mjs', needsOrg: true, heavy: false },
+    // #596 — the template editor inline on a Portwood Template record page. Needs
+    // the QA fixture page; reports a named skip without it.
+    { id: 'ui-template-record', file: './suites/ui-template-record.mjs', needsOrg: true, heavy: true },
     // Reads the generated PDF's TEXT. The only suite that can see the
     // v2.5.0 missing-chrome class of regression, which produced a valid
     // PDF of a plausible size with its title and headers silently gone.

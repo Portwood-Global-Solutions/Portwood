@@ -470,6 +470,10 @@ try {
         '{"key":"wbdesc","fieldApiName":"Description","type":"text","writeback":true},' +
         '{"key":"caponly","type":"text","writeback":false}]}';
     update new DocGen_Template__c(Id = tmplId, Form_Fields_Config__c = wbCfg);
+    // #539: a sent request writes back from its snapshot.
+    String origSnap = [SELECT Form_Fields_Snapshot__c FROM DocGen_Signature_Request__c WHERE Id = :sigReqId]
+    .Form_Fields_Snapshot__c;
+    update new DocGen_Signature_Request__c(Id = sigReqId, Form_Fields_Snapshot__c = wbCfg);
     update new Account(Id = acctId, Description = null);
 
     String wbMarker = 'WB ' + Datetime.now().getTime();
@@ -489,6 +493,7 @@ try {
         System.debug('WRITEBACK ROUND-TRIP: FAIL — dropOk=' + dropOk + ' Description=' + wbAcct.Description);
     }
     update new DocGen_Template__c(Id = tmplId, Form_Fields_Config__c = origCfg);
+    update new DocGen_Signature_Request__c(Id = sigReqId, Form_Fields_Snapshot__c = origSnap);
     update new DocGen_Signer__c(Id = signerId, Field_Data_Json__c = null);
 } catch (Exception e) {
     fail++;

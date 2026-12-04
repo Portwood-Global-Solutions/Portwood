@@ -587,7 +587,7 @@ export function buildAiPrompt(shape, options) {
         '- Page numbers: {PageNumber} and {TotalPages} work ONLY in the template’s Header HTML / Footer HTML fields, never in the body — do not put them in the document you write; mention them to the user instead if they ask for page numbering.'
     );
     lines.push(
-        '- E-signature placeholders (only if asked for a signable document): {@Signature_RoleName:1:Full}, {@Signature_RoleName:1:Initials}, {@Signature_RoleName:1:Date}, {@Signature_RoleName:1:DatePick}. Role is any string (underscores become spaces), then the signing order, then the type. Add :inline as a final suffix for a compact in-place mark instead of a stamp card. When the number of signers varies, use the {#Signatures} ... {/Signatures} loop instead of fixed role tags.'
+        '- E-signature placeholders (only if asked for a signable document): {@Signature_RoleName:1:Full}, {@Signature_RoleName:1:Initials}, {@Signature_RoleName:1:Date}, {@Signature_RoleName:1:DatePick}. Role is any string (underscores become spaces), then the signing order, then the type. Add :inline as a final suffix for a compact in-place mark instead of a stamp card. On a Date tag, add :local to print the date in the format of each signer browser language (e.g. 13 November 2026 for a UK browser), or a locale code such as :en-GB to use one format for every signer. When the number of signers varies, use the {#Signatures} ... {/Signatures} loop instead of fixed role tags.'
     );
     lines.push(
         '- Put each signature placement directly in the main template body. Portwood discovers signing fields before expanding shared snippets. Use the snippet for shared wording and record data, then put signature, initials and date tags alongside it in the template. Remove duplicate placement tags from the shared fragment.'
@@ -835,6 +835,29 @@ export function prettyPrintHtml(html) {
 // Inline preview (Code ⇄ Preview toggle)
 // ---------------------------------------------------------------------------
 
+/** Keep merge boundaries between table rows/cells out of HTML foster parenting. */
+export function protectTableMergeTags(html) {
+    const tables = [];
+    return String(html || '').replace(
+        /<!--[\s\S]*?-->|<style\b[^>]*>[\s\S]*?<\/style\s*>|<script\b[^>]*>[\s\S]*?<\/script\s*>|<\/?([a-z][\w:-]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>|(\{(?:[#^/~][^{}]+|:else(?:\s[^{}]*)?)\})/gi,
+        (text, element, tag) => {
+            if (element) {
+                const name = element.toLowerCase();
+                const closing = text.startsWith('</');
+                if (name === 'table') {
+                    if (closing) tables.pop();
+                    else tables.push(false);
+                } else if (tables.length && ['td', 'th', 'caption'].includes(name)) {
+                    tables[tables.length - 1] = !closing;
+                }
+            }
+            // Comments remain at their exact position on every DOM round trip.
+            // The merge engine evaluates their tags before the PDF parses HTML.
+            return tag && tables.length && !tables[tables.length - 1] ? '<!--' + tag + '-->' : text;
+        }
+    );
+}
+
 /**
  * Prepare template HTML for INLINE rendering inside the admin UI.
  *
@@ -846,7 +869,53 @@ export function prettyPrintHtml(html) {
  * are stripped. Merge tags render as-is — this is a layout preview, not a
  * data merge.
  */
+// Static Resource fonts can be requested from Lightning itself. Use the current
+// origin for same-org URLs; the inert authored stylesheet keeps the original URL.
+function scopePreviewFontResources(css) {
+    const origin = typeof window !== 'undefined' ? window.location.origin : null;
+    const orgIdentity = (host) => {
+        const match = host.match(/^(.*?)\.(?:my\.salesforce\.com|lightning\.force\.com)$/i);
+        return match ? match[1].toLowerCase() : null;
+    };
+
+    return css.replace(/@font-face\b\s*\{[^{}]*\}/gi, (face) => {
+        const rule = face.replace(/\/\*[\s\S]*?\*\//g, '');
+        if (!origin || rule.includes('\\')) {
+            return '';
+        }
+        const current = new URL(origin);
+        const currentOrg = orgIdentity(current.hostname);
+        return rule.replace(/url\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi, (_url, double, single, raw) => {
+            const value = (double ?? single ?? raw ?? '').trim();
+            // Keep embedded fonts and root-relative assets used by existing templates.
+            if (/^data:/i.test(value) || (value.startsWith('/') && !value.startsWith('//'))) {
+                return _url;
+            }
+            try {
+                const source = new URL(value, current);
+                if (
+                    source.protocol !== 'https:' ||
+                    source.username ||
+                    source.password ||
+                    (source.origin !== origin &&
+                        (!currentOrg ||
+                            orgIdentity(source.hostname) !== currentOrg ||
+                            source.port ||
+                            current.port ||
+                            !/^\/resource\//i.test(source.pathname)))
+                ) {
+                    return 'local("")';
+                }
+                return 'url("' + (source.pathname + source.search + source.hash).replace(/"/g, '%22') + '")';
+            } catch {
+                return 'local("")';
+            }
+        });
+    });
+}
+
 export function scopeHtmlForInlinePreview(html) {
+    html = protectTableMergeTags(html);
     let work = (html || '').replace(/<script\b[\s\S]*?<\/script\s*>/gi, '').replace(/<link\b[^>]*>/gi, '');
     const styles = [];
     work = work.replace(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi, (m, css) => {
@@ -862,7 +931,7 @@ export function scopeHtmlForInlinePreview(html) {
     // Strip inline event handlers (on*="...") — static preview only.
     content = content.replace(/\son\w+\s*=\s*(["'])[\s\S]*?\1/gi, '');
 
-    let css = styles.join('\n').replace(/@page\b[^{]*{[^}]*}/gi, '');
+    let css = scopePreviewFontResources(styles.join('\n')).replace(/@page\b[^{]*{[^}]*}/gi, '');
     // Prefix every selector with the scope class. Handles the flat CSS 2.1
     // rules templates use; at-rule headers (@media etc.) pass through and
     // their inner rules get scoped by the same pass.
@@ -1467,7 +1536,19 @@ export function buildTagPalette(shape) {
                 key: 'sig_date',
                 label: 'Signed date (Customer)',
                 snippet: '{@Signature_Customer:1:Date}',
-                title: 'Auto-filled when signed'
+                title: 'Auto-filled when signed — November 13, 2026'
+            },
+            {
+                key: 'sig_date_local',
+                label: "Signed date (signer's format)",
+                snippet: '{@Signature_Customer:1:Date:local}',
+                title: "Auto-filled in each signer's browser language — 13 November 2026 (UK), November 13, 2026 (US)"
+            },
+            {
+                key: 'sig_date_fixed',
+                label: 'Signed date (UK format)',
+                snippet: '{@Signature_Customer:1:Date:en-GB}',
+                title: 'Auto-filled in one fixed format for every signer — 13 November 2026. Change en-GB to en-US, fr, de, es, it, pt or nl.'
             },
             {
                 key: 'sig_init',

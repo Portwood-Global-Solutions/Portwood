@@ -4573,6 +4573,33 @@ private class DocGenMiscTests {
     }
 
     @IsTest
+    static void testCurrencyIsoModifier() {
+        Map<String, Object> data = new Map<String, Object>{
+            'Amount' => 50,
+            'CurrencyIsoCode' => 'DKK',
+            'BillingCurrency__c' => 'SEK',
+            'Items' => new List<Object>{ new Map<String, Object>{ 'Price' => 50 } }
+        };
+        System.assertEquals('SEK 50.00', DocGenService.processXmlForTest('{Amount:currency:SEK:iso}', data));
+        System.assertEquals('DKK 50.00', DocGenService.processXmlForTest('{Amount:currency:DKK:iso}', data));
+        System.assertEquals('kr 50.00', DocGenService.processXmlForTest('{Amount:currency:SEK}', data));
+        System.assertEquals('50,00 DKK', DocGenService.processXmlForTest('{Amount:currency:auto:de_DE:iso}', data));
+        System.assertEquals(
+            '50,00 SEK',
+            DocGenService.processXmlForTest('{Amount:currency:auto=BillingCurrency__c:de_DE:iso}', data)
+        );
+        System.assertEquals(
+            '50,00 DKK',
+            DocGenService.processXmlForTest('{SUM:Items.Price:currency:auto:de_DE:iso}', data)
+        );
+        System.assertEquals(
+            '50,00 DKK',
+            DocGenService.processXmlForTest('{Amount:currency:DKK:de_DE:iso:convert}', data)
+        );
+        System.assertEquals('JPY 50', DocGenService.processXmlForTest('{Amount:currency:JPY:iso}', data));
+    }
+
+    @IsTest
     static void testAggregateCurrencyAuto() {
         Map<String, Object> data = new Map<String, Object>{
             'CurrencyIsoCode' => 'GBP',
@@ -4805,6 +4832,47 @@ private class DocGenMiscTests {
         Test.stopTest();
 
         System.assertNotEquals(null, result.get('blob'), 'Excel document should be generated');
+    }
+
+    @IsTest
+    static void testExcelNumericMergeValuesAreNumericCells() {
+        // #639: numbers were written as inline strings, so SUM and COUNT ignored them.
+        String xml =
+            '<worksheet><sheetData><row r="2">' +
+            '<c r="B2" s="3" t="inlineStr"><is><t>{NumberOfEmployees}</t></is></c>' +
+            '<c r="C2" t="inlineStr"><is><t>Staff: {NumberOfEmployees}</t></is></c>' +
+            '<c r="D2" t="inlineStr"><is><t>{AnnualRevenue:#,##0}</t></is></c>' +
+            '<c r="E2" t="inlineStr"><is><t>{AccountNumber}</t></is></c>' +
+            '<c r="F2" t="inlineStr"><is><t xml:space="preserve">{Rate}</t></is></c>' +
+            '<c r="G2" t="inlineStr"><is><t>{AnnualRevenue}</t></is></c>' +
+            '<c r="H2" t="inlineStr"><is><t>{Delta}</t></is></c>' +
+            '</row></sheetData></worksheet>';
+        Map<String, Object> data = new Map<String, Object>{
+            'NumberOfEmployees' => 2,
+            'AnnualRevenue' => 1250000.50,
+            'AccountNumber' => '00123',
+            'Rate' => Double.valueOf('0.125'),
+            'Delta' => -3L
+        };
+
+        String result = DocGenService.processXmlForTest(xml, data, 'Excel');
+
+        System.assertEquals(null, parseXmlError(result), 'Well-formed: ' + result);
+        System.assert(result.contains('<c r="B2" s="3"><v>2</v></c>'), 'Integer is numeric, style kept: ' + result);
+        System.assert(result.contains('<t>Staff: 2</t>'), 'Number inside text stays text: ' + result);
+        System.assert(
+            result.contains('<c r="D2" t="inlineStr"><is><t>1,250,00'),
+            'Formatted number stays text: ' + result
+        );
+        System.assert(result.contains('<t>00123</t>'), 'Numeric-looking string stays text: ' + result);
+        System.assert(result.contains('<c r="F2"><v>0.125</v></c>'), 'Double is numeric: ' + result);
+        System.assert(result.contains('<c r="G2"><v>1250000.50</v></c>'), 'Decimal is numeric: ' + result);
+        System.assert(result.contains('<c r="H2"><v>-3</v></c>'), 'Negative Long is numeric: ' + result);
+        System.assert(
+            !result.contains(String.fromCharArray(new List<Integer>{ 57344 })) &&
+            !result.contains(String.fromCharArray(new List<Integer>{ 57345 })),
+            'No internal markers leak: ' + result
+        );
     }
 
     /**
@@ -6701,6 +6769,45 @@ private class DocGenMiscTests {
         System.assert(out.contains('“'), 'left double quote literal present: ' + out);
         System.assert(out.contains('—'), 'em dash literal present: ' + out);
         System.assert(out.contains('é'), 'e-acute literal present: ' + out);
+    }
+
+    @IsTest
+    static void testRichTextInheritsTokenRunFormatting() {
+        String tokenProperties = '<w:rPr><w:rFonts w:ascii="Arial"/><w:sz w:val="19"/><w:color w:val="6B6660"/></w:rPr>';
+        String template = '<w:p><w:r>' + tokenProperties + '<w:t>{Description__c} after</w:t></w:r></w:p>';
+        Map<String, Object> data = new Map<String, Object>{ 'Description__c' => '<div>Hello</div><div>Again</div>' };
+        String merged = DocGenService.processXmlForTest(template, data);
+        for (String text : new List<String>{ 'Hello', 'Again', ' after' }) {
+            System.assert(
+                merged.contains('<w:r>' + tokenProperties + '<w:t xml:space="preserve">' + text + '</w:t></w:r>'),
+                'Expected inherited run formatting for ' + text + ': ' + merged
+            );
+        }
+    }
+
+    @IsTest
+    static void testRichTextInlineFormattingOverridesTokenProperties() {
+        String template =
+            '<w:p><w:r><w:rPr><w:rFonts w:ascii="Arial"/><w:sz w:val="19"/><w:color w:val="6B6660"/>' +
+            '<w:b w:val="0"/><w:bCs/></w:rPr><w:t>{Description__c}</w:t></w:r></w:p>';
+        Map<String, Object> data = new Map<String, Object>{
+            'Description__c' => '<div><b><span style="color: #123456">Styled</span></b> plain</div>'
+        };
+        String merged = DocGenService.processXmlForTest(template, data);
+        System.assert(
+            merged.contains(
+                '<w:r><w:rPr><w:rFonts w:ascii="Arial"/><w:sz w:val="19"/><w:bCs/><w:b/>' +
+                '<w:color w:val="123456"/></w:rPr><w:t xml:space="preserve">Styled</w:t></w:r>'
+            ),
+            'Inline markup should override matching properties and retain the rest: ' + merged
+        );
+        System.assert(
+            merged.contains(
+                '<w:r><w:rPr><w:rFonts w:ascii="Arial"/><w:sz w:val="19"/><w:color w:val="6B6660"/>' +
+                '<w:b w:val="0"/><w:bCs/></w:rPr><w:t xml:space="preserve"> plain</w:t></w:r>'
+            ),
+            'Closing the inline markup should restore inherited properties: ' + merged
+        );
     }
 
     @IsTest
@@ -10975,6 +11082,510 @@ private class DocGenMiscTests {
             result.contains('<row r="3"><c r="A3" t="inlineStr"><is><t>Footer</t></is></c></row>'),
             'Footer keeps its authored position: ' + result
         );
+    }
+
+    private static Map<String, Object> excelItemsData() {
+        return new Map<String, Object>{
+            'Items' => new Map<String, Object>{
+                'records' => new List<Object>{
+                    new Map<String, Object>{ 'Product' => 'Pen', 'Qty' => 2, 'Price' => 5 },
+                    new Map<String, Object>{ 'Product' => 'Binder', 'Qty' => 3, 'Price' => 11 },
+                    new Map<String, Object>{ 'Product' => 'Tape', 'Qty' => 4, 'Price' => 7 }
+                },
+                'totalSize' => 3
+            }
+        };
+    }
+
+    @IsTest
+    static void testExcelNumbersBeyondFifteenDigitsStayText() {
+        // Fix H: Excel rounds past 15 significant digits, so those values stay text.
+        System.assertEquals('123456789012345', DocGenService.toExcelNumberLiteral(123456789012345L));
+        System.assertEquals(null, DocGenService.toExcelNumberLiteral(1234567890123456L), '16 digits stay text');
+        System.assertEquals('1.50', DocGenService.toExcelNumberLiteral(Decimal.valueOf('1.50')));
+        System.assertEquals(null, DocGenService.toExcelNumberLiteral(Decimal.valueOf('0.1234567890123456')));
+        System.assertEquals(
+            2,
+            DocGenService.excelSignificantDigits('-0.00120'),
+            'leading and trailing zeros do not count'
+        );
+    }
+
+    @IsTest
+    static void testExcelTableColumnReferencesAreNotShifted() {
+        // Fix I: a table column named like a cell (Sales[FY2026], Sales[Q1]) is a name.
+        // Rows pushed down by the loop must not rewrite it as if it were a cell address.
+        String xml =
+            '<worksheet><dimension ref="A1:D3"/><sheetData>' +
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>Product</t></is></c></row>' +
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>{#Items}{Product}</t></is></c>' +
+            '<c r="B2" t="inlineStr"><is><t>{Qty}</t></is></c>' +
+            '<c r="C2" t="inlineStr"><is><t>{Price}{/Items}</t></is></c>' +
+            '<c r="D2"><f>B2*C2</f></c></row>' +
+            '<row r="3"><c r="A3"><f>SUM(Sales[FY2026])+Sales[[#Totals],[Q1]]</f></c>' +
+            '<c r="D3"><f>SUM(D2:D2)</f></c></row>' +
+            '</sheetData></worksheet>';
+
+        String result = DocGenService.renumberExcelRows(
+            DocGenService.processXmlForTest(xml, excelItemsData(), 'Excel')
+        );
+
+        System.assert(
+            result.contains('<f>SUM(Sales[FY2026])+Sales[[#Totals],[Q1]]</f>'),
+            'Table column names stay as written: ' + result
+        );
+        System.assert(result.contains('<c r="D5"><f>SUM(D2:D4)</f></c>'), 'Cell ranges still follow: ' + result);
+    }
+
+    @IsTest
+    static void testExcelLoopFormulasFollowClonedRows() {
+        // #623: every clone of a loop row kept the template row's formula (=B2*C2
+        // three times) and the total stayed =SUM(D2:D2), so a 71 invoice totalled 10.
+        String xml =
+            '<worksheet><dimension ref="A1:D3"/><sheetData>' +
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>Product</t></is></c></row>' +
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>{#Items}{Product}</t></is></c>' +
+            '<c r="B2" t="inlineStr"><is><t>{Qty}</t></is></c>' +
+            '<c r="C2" t="inlineStr"><is><t>{Price}{/Items}</t></is></c>' +
+            '<c r="D2"><f>B2*C2</f><v>10</v></c></row>' +
+            '<row r="3"><c r="A3" t="inlineStr"><is><t>TOTAL</t></is></c>' +
+            '<c r="D3"><f>SUM(D2:D2)</f><v>10</v></c></row>' +
+            '</sheetData></worksheet>';
+
+        String result = DocGenService.renumberExcelRows(
+            DocGenService.processXmlForTest(xml, excelItemsData(), 'Excel')
+        );
+
+        System.assertEquals(null, parseXmlError(result), 'Well-formed: ' + result);
+        System.assert(result.contains('<c r="D2"><f>B2*C2</f></c>'), 'First line: ' + result);
+        System.assert(result.contains('<c r="D3"><f>B3*C3</f></c>'), 'Second line follows its row: ' + result);
+        System.assert(result.contains('<c r="D4"><f>B4*C4</f></c>'), 'Third line follows its row: ' + result);
+        System.assert(result.contains('<c r="D5"><f>SUM(D2:D4)</f></c>'), 'Total covers every line: ' + result);
+        System.assert(!result.contains('<v>10</v>'), 'Stale cached results are dropped: ' + result);
+    }
+
+    @IsTest
+    static void testExcelFormulaRemapSharedAbsoluteAndRunningTotals() {
+        // Shared formulas are how Excel stores a fill-right (a totals row); their
+        // dependents carry no text and must be expanded before rows move. Absolute
+        // refs stay on the authored row, running totals chain clone to clone, and
+        // string literals / other-sheet refs are never rewritten.
+        String xml =
+            '<worksheet><sheetData>' +
+            '<row r="1"><c r="A1"><v>0.1</v></c><c r="E1"><v>100</v></c></row>' +
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>{#Items}{Qty}</t></is></c>' +
+            '<c r="B2" t="inlineStr"><is><t>{Price}{/Items}</t></is></c>' +
+            '<c r="C2"><f>A2*B2*(1-$A$1)</f><v>9</v></c>' +
+            '<c r="D2" t="str"><f>IF(A2&gt;2,"A2",Sheet2!A2)</f><v>x</v></c>' +
+            '<c r="E2"><f>E1+C2</f><v>109</v></c></row>' +
+            '<row r="3"><c r="C3"><f t="shared" ref="C3:D3" si="0">SUM(C2:C2)</f><v>9</v></c>' +
+            '<c r="D3"><f t="shared" si="0"/><v>0</v></c></row>' +
+            '</sheetData></worksheet>';
+
+        String result = DocGenService.renumberExcelRows(
+            DocGenService.processXmlForTest(xml, excelItemsData(), 'Excel')
+        );
+
+        System.assertEquals(null, parseXmlError(result), 'Well-formed: ' + result);
+        System.assert(result.contains('<f>A3*B3*(1-$A$1)</f>'), 'Absolute row stays put: ' + result);
+        System.assert(result.contains('<f>IF(A4&gt;2,"A2",Sheet2!A2)</f>'), 'Literal and sheet ref kept: ' + result);
+        System.assert(result.contains('<c r="E2"><f>E1+C2</f></c>'), 'Running total, first line: ' + result);
+        System.assert(result.contains('<c r="E3"><f>E2+C3</f></c>'), 'Running total chains: ' + result);
+        System.assert(result.contains('<c r="E4"><f>E3+C4</f></c>'), 'Running total chains: ' + result);
+        System.assert(result.contains('<c r="C5"><f>SUM(C2:C4)</f></c>'), 'Shared master expanded: ' + result);
+        System.assert(result.contains('<c r="D5"><f>SUM(D2:D4)</f></c>'), 'Shared dependent expanded: ' + result);
+        System.assert(!result.contains('t="shared"'), 'No shared group survives the move: ' + result);
+    }
+
+    @IsTest
+    static void testExcelAggregateOfSingleLoopCellGrows() {
+        // Workbooks migrated from other generators total a loop column as =SUM(E18):
+        // a lone cell argument to an aggregate must cover every generated line.
+        // A bare reference or a non-aggregate call keeps pointing at one cell.
+        String xml =
+            '<worksheet><sheetData>' +
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>{#Items}{Qty}</t></is></c>' +
+            '<c r="B2" t="inlineStr"><is><t>{Price}{/Items}</t></is></c>' +
+            '<c r="D2"><f>TRUNC(A2*B2)</f></c></row>' +
+            '<row r="3"><c r="A3"><f>SUM(D2)</f></c><c r="B3"><f>MAX( $D$2 ,0)</f></c>' +
+            '<c r="C3"><f>D2</f></c><c r="D3"><f>ROUND(D2,2)</f></c><c r="E3"><f>SUM(D2*2)</f></c>' +
+            '<c r="F3"><f>SUBTOTAL(9,D2)</f></c></row>' +
+            '</sheetData></worksheet>';
+
+        String result = DocGenService.renumberExcelRows(
+            DocGenService.processXmlForTest(xml, excelItemsData(), 'Excel')
+        );
+
+        System.assert(result.contains('<c r="A5"><f>SUM(D2:D4)</f></c>'), 'SUM of one cell grows: ' + result);
+        System.assert(result.contains('<c r="B5"><f>MAX( $D$2:$D$4 ,0)</f></c>'), 'Absolute grows too: ' + result);
+        System.assert(result.contains('<c r="C5"><f>D2</f></c>'), 'Bare reference stays one cell: ' + result);
+        System.assert(result.contains('<c r="D5"><f>ROUND(D2,2)</f></c>'), 'Non-aggregate stays: ' + result);
+        System.assert(result.contains('<c r="E5"><f>SUM(D2*2)</f></c>'), 'Expression argument stays: ' + result);
+        System.assert(result.contains('<c r="F5"><f>SUBTOTAL(9,D2:D4)</f></c>'), 'SUBTOTAL grows: ' + result);
+    }
+
+    @IsTest
+    static void testExcelWholeRowRangesFollowLoopRows() {
+        // Whole-row ranges behave like cell ranges: on the loop row they follow each
+        // line, and below it they grow over every generated line.
+        String xml =
+            '<worksheet><sheetData>' +
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>{#Items}{Qty}</t></is></c>' +
+            '<c r="B2" t="inlineStr"><is><t>{Price}{/Items}</t></is></c><c r="C2"><f>COUNT(2:2)</f></c></row>' +
+            '<row r="5"><c r="A5"><f>SUM($2:$2)</f></c></row>' +
+            '</sheetData></worksheet>';
+
+        String result = DocGenService.renumberExcelRows(
+            DocGenService.processXmlForTest(xml, excelItemsData(), 'Excel')
+        );
+
+        System.assert(
+            result.contains('<c r="C3"><f>COUNT(3:3)</f></c>'),
+            'Row range on the loop row is per line: ' + result
+        );
+        System.assert(result.contains('<c r="A7"><f>SUM($2:$4)</f></c>'), 'Row range grows over the lines: ' + result);
+    }
+
+    @IsTest
+    static void testExcelSheetWithoutClonesKeepsFormulasAndCache() {
+        // A sheet whose rows did not move is not rewritten.
+        String xml =
+            '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>{Name}</t></is></c>' +
+            '<c r="B1"><f t="shared" ref="B1:C1" si="0">LEN(A1)</f><v>4</v></c>' +
+            '<c r="C1"><f t="shared" si="0"/><v>0</v></c></row></sheetData></worksheet>';
+        String result = DocGenService.renumberExcelRows(
+            DocGenService.processXmlForTest(xml, new Map<String, Object>{ 'Name' => 'Acme' }, 'Excel')
+        );
+        System.assert(result.contains('<f t="shared" ref="B1:C1" si="0">LEN(A1)</f><v>4</v>'), result);
+        System.assert(result.contains('<f t="shared" si="0"/><v>0</v>'), result);
+    }
+
+    @IsTest
+    static void testEnsureExcelFullCalcOnLoad() {
+        System.assertEquals(
+            '<workbook><calcPr fullCalcOnLoad="1" calcId="191029"/></workbook>',
+            DocGenService.ensureExcelFullCalcOnLoad('<workbook><calcPr calcId="191029"/></workbook>')
+        );
+        System.assertEquals(
+            '<workbook><calcPr calcId="1" fullCalcOnLoad="1"/></workbook>',
+            DocGenService.ensureExcelFullCalcOnLoad('<workbook><calcPr calcId="1" fullCalcOnLoad="0"/></workbook>')
+        );
+        System.assertEquals(
+            '<workbook><sheets/><calcPr fullCalcOnLoad="1"/><extLst/></workbook>',
+            DocGenService.ensureExcelFullCalcOnLoad('<workbook><sheets/><extLst/></workbook>')
+        );
+    }
+
+    @IsTest
+    static void testExcelGenerationRecalculatesAndDropsCalcChain() {
+        // End to end: a loop with a total, cached values and a calc chain, the way
+        // Excel saves it. The output must recalculate on open, reference no stale
+        // calc chain, and total every generated line.
+        DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+        tpl.Type__c = 'Excel';
+        tpl.Query_Config__c = 'Name, (SELECT Name, Amount FROM Opportunities)';
+        Database.update(tpl, AccessLevel.SYSTEM_MODE);
+        Account acc = TestDataFactory.getTestAccount();
+        delete [SELECT Id FROM Opportunity WHERE AccountId = :acc.Id];
+        insert new List<Opportunity>{
+            new Opportunity(
+                Name = 'XL One',
+                AccountId = acc.Id,
+                Amount = 100,
+                StageName = 'Prospecting',
+                CloseDate = Date.today()
+            ),
+            new Opportunity(
+                Name = 'XL Two',
+                AccountId = acc.Id,
+                Amount = 250,
+                StageName = 'Prospecting',
+                CloseDate = Date.today()
+            )
+        };
+
+        String sheetXml =
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>{#Opportunities}{Name}</t></is></c>' +
+            '<c r="B1" t="inlineStr"><is><t>{Amount}{/Opportunities}</t></is></c></row>' +
+            '<row r="2"><c r="B2"><f>SUM(B1:B1)</f><v>0</v></c></row>' +
+            '</sheetData></worksheet>';
+        String relsNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
+        Compression.ZipWriter zw = new Compression.ZipWriter();
+        zw.addEntry(
+            '[Content_Types].xml',
+            Blob.valueOf(
+                '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+                    '<Default Extension="xml" ContentType="application/xml"/>' +
+                    '<Override PartName="/xl/calcChain.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.calcChain+xml"/>' +
+                    '</Types>'
+            )
+        );
+        zw.addEntry(
+            'xl/_rels/workbook.xml.rels',
+            Blob.valueOf(
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+                    '<Relationship Id="rId1" Type="' +
+                    relsNs +
+                    'worksheet" Target="worksheets/sheet1.xml"/>' +
+                    '<Relationship Id="rId9" Type="' +
+                    relsNs +
+                    'calcChain" Target="calcChain.xml"/></Relationships>'
+            )
+        );
+        zw.addEntry(
+            'xl/workbook.xml',
+            Blob.valueOf('<workbook><sheets><sheet name="S" sheetId="1"/></sheets><calcPr calcId="191029"/></workbook>')
+        );
+        zw.addEntry('xl/calcChain.xml', Blob.valueOf('<calcChain><c r="B2" i="1"/></calcChain>'));
+        zw.addEntry('xl/worksheets/sheet1.xml', Blob.valueOf(sheetXml));
+        ContentVersion cv = new ContentVersion(
+            Title = 'ExcelRecalc',
+            PathOnClient = 'ExcelRecalc.xlsx',
+            VersionData = zw.getArchive()
+        );
+        insert cv;
+        Id conDocId = [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :cv.Id].ContentDocumentId;
+        insert new ContentDocumentLink(LinkedEntityId = tpl.Id, ContentDocumentId = conDocId, ShareType = 'V');
+
+        Test.startTest();
+        Map<String, Object> result = DocGenService.processDocument(tpl.Id, acc.Id);
+        Test.stopTest();
+
+        Compression.ZipReader out = new Compression.ZipReader((Blob) result.get('blob'));
+        Set<String> names = new Set<String>();
+        for (Compression.ZipEntry e : out.getEntries()) {
+            names.add(e.getName());
+        }
+        System.assert(!names.contains('xl/calcChain.xml'), 'Stale calc chain removed: ' + names);
+        System.assert(out.extract('xl/workbook.xml').toString().contains('fullCalcOnLoad="1"'), 'Recalc on open');
+        System.assert(!out.extract('xl/_rels/workbook.xml.rels').toString().contains('calcChain'), 'Rel removed');
+        System.assert(!out.extract('[Content_Types].xml').toString().contains('calcChain'), 'Override removed');
+        String sheet = out.extract('xl/worksheets/sheet1.xml').toString();
+        System.assertEquals(null, parseXmlError(sheet), 'Well-formed: ' + sheet);
+        System.assert(sheet.contains('<c r="B3"><f>SUM(B1:B2)</f></c>'), 'Total covers both lines: ' + sheet);
+    }
+
+    @IsTest
+    static void testExcelSheetRangesFollowLoopRows() {
+        // A loop on row 2 renders three lines. Everything after </sheetData> that
+        // addresses rows must follow, or a merge lands on unrelated rows and hides them.
+        String xml =
+            '<worksheet><sheetData>' +
+            '<row r="1"><c r="A1"><v>5</v></c></row>' +
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>{#Items}{Qty}</t></is></c>' +
+            '<c r="B2" t="inlineStr"><is><t>{Product}{/Items}</t></is></c></row>' +
+            '<row r="4"><c r="A4" t="inlineStr"><is><t>Notes</t></is></c></row>' +
+            '<row r="5"><c r="A5"><v>1</v></c></row>' +
+            '</sheetData>' +
+            '<autoFilter ref="A1:D2"/>' +
+            '<mergeCells count="2"><mergeCell ref="B2:C2"/><mergeCell ref="A4:C5"/></mergeCells>' +
+            '<conditionalFormatting sqref="D2"><cfRule type="expression" priority="1"><formula>D2&gt;10</formula></cfRule></conditionalFormatting>' +
+            '<conditionalFormatting sqref="A5"><cfRule type="expression" priority="2"><formula>A5&gt;$A$1</formula></cfRule></conditionalFormatting>' +
+            '<dataValidations count="1"><dataValidation type="whole" sqref="A2"><formula1>$A$1</formula1></dataValidation></dataValidations>' +
+            '<hyperlinks><hyperlink ref="B4" location="A1"/></hyperlinks>' +
+            '<rowBreaks count="1" manualBreakCount="1"><brk id="3" max="16383" man="1"/></rowBreaks>' +
+            '</worksheet>';
+
+        String result = DocGenService.renumberExcelRows(
+            DocGenService.processXmlForTest(xml, excelItemsData(), 'Excel')
+        );
+
+        System.assertEquals(null, parseXmlError(result), 'Well-formed: ' + result);
+        System.assert(
+            result.contains(
+                '<mergeCells count="4"><mergeCell ref="B2:C2"/><mergeCell ref="B3:C3"/>' +
+                '<mergeCell ref="B4:C4"/><mergeCell ref="A6:C7"/></mergeCells>'
+            ),
+            'Row-local merge repeats per line; the notes merge moves down: ' + result
+        );
+        System.assert(result.contains('<autoFilter ref="A1:D4"/>'), 'Autofilter covers every line: ' + result);
+        System.assert(
+            result.contains(
+                '<conditionalFormatting sqref="D2:D4"><cfRule type="expression" priority="1"><formula>D2&gt;10</formula>'
+            ),
+            'Rule on the loop row applies to every line, anchored on the first: ' + result
+        );
+        System.assert(
+            result.contains(
+                '<conditionalFormatting sqref="A7"><cfRule type="expression" priority="2"><formula>A7&gt;$A$1</formula>'
+            ),
+            'Rule below the loop moves with its row and its formula: ' + result
+        );
+        System.assert(
+            result.contains('sqref="A2:A4"><formula1>$A$1</formula1>'),
+            'Validation covers every line: ' + result
+        );
+        System.assert(result.contains('<hyperlink ref="B6" location="A1"/>'), 'Hyperlink moves: ' + result);
+        System.assert(result.contains('<brk id="5" max="16383" man="1"/>'), 'Page break follows its row: ' + result);
+    }
+
+    @IsTest
+    static void testExcelSheetViewsFollowLoopRows() {
+        // Rows 1-3 are frozen and the loop on row 2 renders three lines: the frozen
+        // area grows with the inserted rows and the saved selection follows its cell.
+        String xml =
+            '<worksheet><sheetViews><sheetView workbookViewId="0">' +
+            '<pane ySplit="3" topLeftCell="A4" activePane="bottomLeft" state="frozen"/>' +
+            '<selection pane="bottomLeft" activeCell="A5" sqref="A5"/></sheetView></sheetViews>' +
+            '<sheetData>' +
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>{#Items}{Qty}</t></is></c>' +
+            '<c r="B2" t="inlineStr"><is><t>{Price}{/Items}</t></is></c></row>' +
+            '<row r="5"><c r="A5" t="inlineStr"><is><t>End</t></is></c></row>' +
+            '</sheetData></worksheet>';
+
+        String result = DocGenService.renumberExcelRows(
+            DocGenService.processXmlForTest(xml, excelItemsData(), 'Excel')
+        );
+
+        System.assert(
+            result.contains('<pane ySplit="5" topLeftCell="A6" activePane="bottomLeft" state="frozen"/>'),
+            'Frozen rows grow with the inserted lines: ' + result
+        );
+        System.assert(result.contains('activeCell="A7" sqref="A7"'), 'Selection follows its cell: ' + result);
+    }
+
+    @IsTest
+    static void testExcelGenerationMovesPrintAreaAndTables() {
+        // The print area (a defined name in workbook.xml) and a table part must
+        // follow a loop-expanded sheet, or rows below the loop stop printing and
+        // the table excludes the generated lines.
+        DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+        tpl.Type__c = 'Excel';
+        tpl.Query_Config__c = 'Name, (SELECT Name, Amount FROM Opportunities)';
+        Database.update(tpl, AccessLevel.SYSTEM_MODE);
+        Account acc = TestDataFactory.getTestAccount();
+        delete [SELECT Id FROM Opportunity WHERE AccountId = :acc.Id];
+        insert new List<Opportunity>{
+            new Opportunity(
+                Name = 'T1',
+                AccountId = acc.Id,
+                Amount = 1,
+                StageName = 'Prospecting',
+                CloseDate = Date.today()
+            ),
+            new Opportunity(
+                Name = 'T2',
+                AccountId = acc.Id,
+                Amount = 2,
+                StageName = 'Prospecting',
+                CloseDate = Date.today()
+            )
+        };
+        String ns = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
+        Compression.ZipWriter zw = new Compression.ZipWriter();
+        zw.addEntry(
+            '[Content_Types].xml',
+            Blob.valueOf('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+        );
+        zw.addEntry(
+            'xl/_rels/workbook.xml.rels',
+            Blob.valueOf(
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+                    '<Relationship Id="rId1" Type="' +
+                    ns +
+                    'worksheet" Target="worksheets/sheet1.xml"/></Relationships>'
+            )
+        );
+        zw.addEntry(
+            'xl/workbook.xml',
+            Blob.valueOf(
+                '<workbook xmlns:r="' +
+                    ns.removeEnd('/') +
+                    '">' +
+                    '<sheets><sheet name="Bob&apos;s Sheet" sheetId="1" r:id="rId1"/></sheets>' +
+                    '<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">\'Bob\'\'s Sheet\'!$A$1:$B$3</definedName>' +
+                    '<definedName name="_xlnm.Print_Titles" localSheetId="0">\'Bob\'\'s Sheet\'!$1:$1</definedName>' +
+                    '<definedName name="LineRows">\'Bob\'\'s Sheet\'!$2:$2</definedName></definedNames>' +
+                    '<calcPr calcId="191029"/></workbook>'
+            )
+        );
+        zw.addEntry(
+            'xl/worksheets/sheet1.xml',
+            Blob.valueOf(
+                '<worksheet><sheetData>' +
+                    '<row r="1"><c r="A1" t="inlineStr"><is><t>Name</t></is></c><c r="B1" t="inlineStr"><is><t>Amount</t></is></c></row>' +
+                    '<row r="2"><c r="A2" t="inlineStr"><is><t>{#Opportunities}{Name}</t></is></c>' +
+                    '<c r="B2" t="inlineStr"><is><t>{Amount}{/Opportunities}</t></is></c></row>' +
+                    '<row r="3"><c r="B3"><f>SUM(B2)</f></c></row>' +
+                    '</sheetData><tableParts count="1"><tablePart r:id="rId1"/></tableParts></worksheet>'
+            )
+        );
+        zw.addEntry(
+            'xl/worksheets/_rels/sheet1.xml.rels',
+            Blob.valueOf(
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+                    '<Relationship Id="rId1" Type="' +
+                    ns +
+                    'table" Target="../tables/table1.xml"/>' +
+                    '<Relationship Id="rId2" Type="' +
+                    ns +
+                    'drawing" Target="../drawings/drawing1.xml"/></Relationships>'
+            )
+        );
+        zw.addEntry(
+            'xl/tables/table1.xml',
+            Blob.valueOf('<table id="1" name="Lines" ref="A1:B2"><autoFilter ref="A1:B2"/></table>')
+        );
+        // Zero-based anchor rows: a chart from the total row (row 3) to row 5, and a
+        // one-cell image at row 4.
+        zw.addEntry(
+            'xl/drawings/drawing1.xml',
+            Blob.valueOf(
+                '<xdr:wsDr xmlns:xdr="x"><xdr:twoCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:row>2</xdr:row></xdr:from>' +
+                    '<xdr:to><xdr:col>3</xdr:col><xdr:row>4</xdr:row></xdr:to></xdr:twoCellAnchor>' +
+                    '<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:row>3</xdr:row></xdr:from></xdr:oneCellAnchor></xdr:wsDr>'
+            )
+        );
+        zw.addEntry(
+            'xl/charts/chart1.xml',
+            Blob.valueOf(
+                '<c:chartSpace xmlns:c="c"><c:val><c:numRef><c:f>\'Bob\'\'s Sheet\'!$B$2</c:f>' +
+                '<c:numCache><c:ptCount val="1"/></c:numCache></c:numRef></c:val></c:chartSpace>'
+            )
+        );
+        ContentVersion cv = new ContentVersion(
+            Title = 'ExcelRanges',
+            PathOnClient = 'ExcelRanges.xlsx',
+            VersionData = zw.getArchive()
+        );
+        insert cv;
+        Id conDocId = [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :cv.Id].ContentDocumentId;
+        insert new ContentDocumentLink(LinkedEntityId = tpl.Id, ContentDocumentId = conDocId, ShareType = 'V');
+
+        Test.startTest();
+        Map<String, Object> result = DocGenService.processDocument(tpl.Id, acc.Id);
+        Test.stopTest();
+
+        Compression.ZipReader out = new Compression.ZipReader((Blob) result.get('blob'));
+        String workbook = out.extract('xl/workbook.xml').toString();
+        System.assert(
+            workbook.contains('>\'Bob\'\'s Sheet\'!$A$1:$B$4</definedName>'),
+            'Print area grows: ' + workbook
+        );
+        System.assert(workbook.contains('>\'Bob\'\'s Sheet\'!$1:$1</definedName>'), 'Print titles stay: ' + workbook);
+        System.assert(
+            workbook.contains('>\'Bob\'\'s Sheet\'!$2:$3</definedName>'),
+            'Row-range name grows: ' + workbook
+        );
+        String drawing = out.extract('xl/drawings/drawing1.xml').toString();
+        System.assert(
+            drawing.contains('<xdr:row>3</xdr:row></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:row>5</xdr:row>'),
+            'Chart anchored below the loop moves down a row: ' + drawing
+        );
+        System.assert(
+            drawing.contains('<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:row>4</xdr:row>'),
+            'One-cell image moves down a row: ' + drawing
+        );
+        String chart = out.extract('xl/charts/chart1.xml').toString();
+        System.assert(
+            chart.contains('<c:f>\'Bob\'\'s Sheet\'!$B$2:$B$3</c:f></c:numRef>'),
+            'Series covers both lines and the stale cache is dropped: ' + chart
+        );
+        String table = out.extract('xl/tables/table1.xml').toString();
+        System.assert(table.contains('ref="A1:B3"><autoFilter ref="A1:B3"/>'), 'Table covers both lines: ' + table);
+        String sheet = out.extract('xl/worksheets/sheet1.xml').toString();
+        System.assert(sheet.contains('<c r="B4"><f>SUM(B2:B3)</f></c>'), 'Total covers both lines: ' + sheet);
     }
 
     /**
