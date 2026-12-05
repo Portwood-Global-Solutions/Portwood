@@ -146,14 +146,14 @@
                                     <p class="slds-text-body_small slds-var-m-bottom_x-small">Select PDFs to append:</p>
                                     <div class="checkbox-list">
                                         <template for:each={recordPdfOptions} for:item="pdf">
-                                            <div key={pdf.value} class="checkbox-item">
+                                            <label key={pdf.value} class="checkbox-item">
                                                 <input
                                                     type="checkbox"
                                                     value={pdf.value}
                                                     onchange={handlePdfSelectionInternal}
                                                 />
                                                 <span>{pdf.label}</span>
-                                            </div>
+                                            </label>
                                         </template>
                                     </div>
                                 </template>
