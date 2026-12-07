@@ -4552,6 +4552,120 @@ private class DocGenSignatureTests {
         System.assertEquals('Already Done', result[0].get('signedValue'));
     }
 
+    // #617 — a drawn placement stores only the marker; the image is lost if the signer reloads.
+    // While the signer is still signing, the page reopens the field and signPlacement must take
+    // the new value instead of keeping the marker.
+    private static DocGen_Signature_Placement__c insertSignedPlacement(
+        DocGen_Signer__c signer,
+        String placementType,
+        String signedValue
+    ) {
+        DocGen_Signature_Placement__c plc = new DocGen_Signature_Placement__c(
+            Signer__c = signer.Id,
+            Signature_Request__c = signer.Signature_Request__c,
+            Document_Index__c = 0,
+            Sequence_Order__c = 1,
+            Placement_Type__c = placementType,
+            Status__c = 'Signed',
+            Signed_Value__c = signedValue,
+            Tag_Text__c = '{@Signature_Signer:1:' + placementType + '}'
+        );
+        insert plc;
+        return plc;
+    }
+
+    @isTest
+    static void testSignPlacement_drawnMarkerCanBeRedrawnWhileSigning() {
+        DocGen_Signer__c signer = getTestSigner();
+        signer.PIN_Verified_At__c = System.now();
+        signer.Status__c = 'Viewed';
+        Database.update(signer, AccessLevel.SYSTEM_MODE);
+        DocGen_Signature_Placement__c plc = insertSignedPlacement(
+            signer,
+            'Full',
+            DocGenSignatureController.DRAWN_MARKER
+        );
+        String signerToken = [SELECT Secure_Token__c FROM DocGen_Signer__c WHERE Id = :signer.Id].Secure_Token__c;
+
+        Test.startTest();
+        List<Map<String, Object>> result = DocGenSignatureController.signPlacement(
+            signerToken,
+            plc.Id,
+            'Alice Johnson'
+        );
+        Test.stopTest();
+
+        System.assertEquals('Signed', result[0].get('status'));
+        System.assertEquals('Alice Johnson', result[0].get('signedValue'), 'A lost drawing must accept a new value');
+    }
+
+    @isTest
+    static void testSignPlacement_drawnMarkerKeptAfterSignerFinished() {
+        DocGen_Signer__c signer = getTestSigner();
+        signer.PIN_Verified_At__c = System.now();
+        signer.Status__c = 'Signed';
+        Database.update(signer, AccessLevel.SYSTEM_MODE);
+        DocGen_Signature_Placement__c plc = insertSignedPlacement(
+            signer,
+            'Full',
+            DocGenSignatureController.DRAWN_MARKER
+        );
+
+        System.assert(
+            !DocGenSignatureController.isRedrawableDrawnPlacement(plc, signer),
+            'A finished signer must not be able to change a placement'
+        );
+    }
+
+    @isTest
+    static void testSignPlacement_redrawOnlyForDrawnSignatureFields() {
+        DocGen_Signer__c signer = getTestSigner();
+        signer.Status__c = 'Pending';
+        DocGen_Signature_Placement__c typed = new DocGen_Signature_Placement__c(
+            Placement_Type__c = 'Full',
+            Signed_Value__c = 'Alice Johnson'
+        );
+        DocGen_Signature_Placement__c drawnInitials = new DocGen_Signature_Placement__c(
+            Placement_Type__c = 'Initials',
+            Signed_Value__c = DocGenSignatureController.DRAWN_MARKER
+        );
+        DocGen_Signature_Placement__c markerOnDate = new DocGen_Signature_Placement__c(
+            Placement_Type__c = 'Date',
+            Signed_Value__c = DocGenSignatureController.DRAWN_MARKER
+        );
+
+        System.assert(!DocGenSignatureController.isRedrawableDrawnPlacement(typed, signer), 'Typed stays');
+        System.assert(DocGenSignatureController.isRedrawableDrawnPlacement(drawnInitials, signer), 'Initials redraw');
+        System.assert(!DocGenSignatureController.isRedrawableDrawnPlacement(markerOnDate, signer), 'Date stays');
+    }
+
+    @isTest
+    static void testBuildPlacementText_neverPrintsDrawnMarker() {
+        DocGen_Signature_Placement__c full = new DocGen_Signature_Placement__c(
+            Placement_Type__c = 'Full',
+            Signed_Value__c = DocGenSignatureController.DRAWN_MARKER,
+            Signed_At__c = System.now()
+        );
+        DocGen_Signature_Placement__c initials = new DocGen_Signature_Placement__c(
+            Placement_Type__c = 'Initials',
+            Signed_Value__c = DocGenSignatureController.DRAWN_MARKER
+        );
+        DocGen_Signature_Placement__c typed = new DocGen_Signature_Placement__c(
+            Placement_Type__c = 'Full',
+            Signed_Value__c = 'Alice Johnson',
+            Signed_At__c = System.now()
+        );
+
+        String fullText = DocGenSignatureService.buildPlacementText(full);
+        System.assert(!fullText.contains(DocGenSignatureController.DRAWN_MARKER), fullText);
+        System.assert(fullText.startsWith('Electronically signed on '), fullText);
+        System.assertEquals('Initialed', DocGenSignatureService.buildPlacementText(initials));
+        System.assert(
+            DocGenSignatureService.buildPlacementText(typed).startsWith('Electronically signed by Alice Johnson on '),
+            'Typed signatures keep the signer name'
+        );
+    }
+
     @isTest
     static void testGetImageBase64_invalidToken() {
         Map<String, String> result = DocGenSignatureController.getImageBase64('bad', '068xx');

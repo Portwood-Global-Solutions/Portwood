@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A drawn signature no longer turns into the text "Signed (drawn)" after a page reload
+  (#617).** On the guided PDF signing page, a drawn signature is kept in the browser until the
+  signer finishes, and the server only records that the field was drawn. If the signer saved a
+  drawn field and then reloaded the page, the drawing was lost. The field stayed locked, and
+  the signed PDF showed the words "Signed (drawn)" in the signature box with no image and no
+  error. Now a drawn signature or initials field comes back open after a reload, with a
+  message asking the signer to sign it again, and the new signature replaces the old one.
+  Signing can't be finished while a drawn field has no image, so the words are never stamped
+  on the document. This applies only while the signer is still signing. Once they have
+  signed, declined or been cancelled, their fields stay as recorded. If the document is
+  produced on the server, a drawn field reads "Electronically signed on <date>" (or
+  "Initialed") instead of "Electronically signed by Signed (drawn)". The Screen Flow signing
+  component is unchanged: after a reload it still puts the signer's typed name in place of a
+  lost drawing.
+  [Issue #617](https://github.com/Portwood-Global-Solutions/Portwood/issues/617)
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage

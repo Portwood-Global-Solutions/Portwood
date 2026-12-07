@@ -1090,17 +1090,22 @@ public without sharing class DocGenSignatureService {
     /**
      * Builds the replacement text for a signed placement based on its type.
      */
+    @TestVisible
     private static String buildPlacementText(DocGen_Signature_Placement__c plc) {
         String value = plc.Signed_Value__c;
         String pType = plc.Placement_Type__c;
+        // #617 — a drawn mark is stored as a marker, not a name. Never print the marker itself.
+        Boolean drawn = value == DocGenSignatureController.DRAWN_MARKER;
 
         if (pType == 'Full') {
             String dateStr = plc.Signed_At__c != null
                 ? plc.Signed_At__c.format('yyyy-MM-dd HH:mm:ss z')
                 : System.now().format('yyyy-MM-dd HH:mm:ss z');
-            return 'Electronically signed by ' + value + ' on ' + dateStr;
+            return drawn
+                ? 'Electronically signed on ' + dateStr
+                : 'Electronically signed by ' + value + ' on ' + dateStr;
         } else if (pType == 'Initials') {
-            return value; // Just the initials
+            return drawn ? 'Initialed' : value; // Just the initials
         } else if (pType == 'Date') {
             // signPlacement already stamped the date in the signer's time zone and format (#549).
             // Re-formatting Signed_At__c here would use whichever user runs finalization (often the
