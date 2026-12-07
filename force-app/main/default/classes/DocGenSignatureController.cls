@@ -11,6 +11,11 @@ public without sharing class DocGenSignatureController {
     private static final Integer PIN_EXPIRATION_MINUTES = 10;
     private static final Integer MAX_PIN_ATTEMPTS = 3;
 
+    // #617 — what signPlacement stores for a drawn Full/Initials mark. The image itself
+    // lives only in the signer's browser until the composited PDF is saved, so this value
+    // is a marker, never text to print on the document.
+    public static final String DRAWN_MARKER = 'Signed (drawn)';
+
     // #576 — large documents. The signing page used to move the whole PDF through ONE
     // Visualforce remoting call in each direction, so a document failed against the
     // remoting limits (15 MB response, a few MB request) — and the signer only found out
@@ -2428,11 +2433,11 @@ public without sharing class DocGenSignatureController {
         // Verify the placement belongs to this signer
         DocGenFlsGuard.guestAssertAccessible(
             DocGen_Signature_Placement__c.sObjectType,
-            new Set<String>{ 'Signer__c', 'Status__c', 'Placement_Type__c', 'Date_Format__c' }
+            new Set<String>{ 'Signer__c', 'Status__c', 'Placement_Type__c', 'Date_Format__c', 'Signed_Value__c' }
         );
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signature_Placement__c> plcs = [
-            SELECT Id, Signer__c, Status__c, Placement_Type__c, Date_Format__c
+            SELECT Id, Signer__c, Status__c, Placement_Type__c, Date_Format__c, Signed_Value__c
             FROM DocGen_Signature_Placement__c
             WHERE Id = :placementId AND Signer__c = :signer.Id
             WITH SYSTEM_MODE
@@ -2444,7 +2449,7 @@ public without sharing class DocGenSignatureController {
         }
 
         DocGen_Signature_Placement__c plc = plcs[0];
-        if (plc.Status__c == 'Signed') {
+        if (plc.Status__c == 'Signed' && !isRedrawableDrawnPlacement(plc, signer)) {
             // Already signed — return current state (idempotent)
             return getSignerPlacements(token);
         }
@@ -2454,7 +2459,7 @@ public without sharing class DocGenSignatureController {
             plc.Placement_Type__c == 'Initials') &&
             requiresTypedSignature(signer.Signature_Request__r) &&
             (String.isBlank(value) ||
-            value == 'Signed (drawn)' ||
+            value == DRAWN_MARKER ||
             value.startsWith('data:image/'))
         ) {
             throw new AuraHandledException('Please type your signature or initials. Drawing is disabled.');
@@ -2483,6 +2488,22 @@ public without sharing class DocGenSignatureController {
         requireDmlSuccess(Database.update(plc, false, AccessLevel.SYSTEM_MODE), 'Save signature placement', plc.Id);
 
         return getSignerPlacements(token);
+    }
+
+    /**
+     * #617 — a drawn Full/Initials placement stores only DRAWN_MARKER; the image stays in the
+     * signer's browser until the composited PDF is saved. A signer who reloads before finishing
+     * has lost that image, so the signing page asks them to draw again and this placement must
+     * accept the new value. Only while the signer is still signing: once they have signed,
+     * declined or been cancelled, every placement stays as recorded.
+     */
+    @TestVisible
+    private static Boolean isRedrawableDrawnPlacement(DocGen_Signature_Placement__c plc, DocGen_Signer__c signer) {
+        return plc.Signed_Value__c == DRAWN_MARKER &&
+            (plc.Placement_Type__c == 'Full' ||
+            plc.Placement_Type__c == 'Initials') &&
+            (signer.Status__c == 'Pending' ||
+            signer.Status__c == 'Viewed');
     }
 
     /**
