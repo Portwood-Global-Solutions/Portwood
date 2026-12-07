@@ -24,6 +24,18 @@ Example inputs for the downloadable Account Brief template:
 
 Use your own filter for real work. **Sort Order** contains field names and direction, without the words `ORDER BY`.
 
+#### Choose which files to create
+
+For server-side output, leave **Merge PDFs in Browser** off if your version has that option. The two output inputs work together:
+
+| Output | Combined PDF Only | Also Keep Individual Files |
+| --- | --- | --- |
+| One merged PDF | True or unset | False or unset |
+| One merged PDF and one file per record | Any value | True |
+| One file per record, no merged PDF | False | False or unset |
+
+Turning off **Combined PDF Only** does not turn off merging if **Also Keep Individual Files** is still on. To create individual files without a merged PDF, set both inputs to **False**.
+
 #### Avoid launching the same run repeatedly
 
 If a scheduled Flow starts once per matching record, adding a bulk action that already queries all records can launch the entire run many times. Design one launch per intended batch, or pass the intended record IDs with a deliberate batching strategy.
