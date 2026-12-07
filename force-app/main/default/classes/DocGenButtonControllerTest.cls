@@ -755,4 +755,60 @@ private class DocGenButtonControllerTest {
         System.assertEquals('PREVIEW', modes.get('WO_Preview'), 'The headless preview action picks buttons by this');
         System.assertEquals('DOWNLOAD', modes.get('WO_Default'), 'A blank Delivery Mode reports as DOWNLOAD');
     }
+
+    private static DocGen_Template__c filteredUserTemplate(String apiName, String recordFilter) {
+        DocGen_Template__c tpl = new DocGen_Template__c(
+            Name = apiName,
+            Base_Object_API__c = 'User',
+            Type__c = 'HTML',
+            Output_Format__c = 'PDF',
+            API_Name__c = apiName,
+            Record_Filter__c = recordFilter
+        );
+        Database.insert(tpl, AccessLevel.SYSTEM_MODE);
+        return tpl;
+    }
+
+    @IsTest
+    static void getButtons_hidesButtonsWhoseTemplateFilterExcludesRecord() {
+        String me = UserInfo.getUserId();
+        DocGen_Template__c mine = filteredUserTemplate('Mine_Template', 'Id = \'' + me + '\'');
+        filteredUserTemplate('Not_Mine_Template', 'Id != \'' + me + '\'');
+        DocGen_Button__mdt byId = cfg('Mine_By_Id', OBJ, mine.Id, true);
+        DocGen_Button__mdt byApiName = cfg('Not_Mine_By_Key', OBJ, null, true);
+        byApiName.Template_API_Name__c = 'not_mine_template';
+        DocGen_Button__mdt unfiltered = cfg('No_Template_Record', OBJ, me, true);
+        DocGenButtonController.configOverride = new List<DocGen_Button__mdt>{ byId, byApiName, unfiltered };
+
+        Test.startTest();
+        List<DocGenButtonController.ButtonOption> opts = DocGenButtonController.getButtons(me);
+        Test.stopTest();
+
+        Set<String> names = new Set<String>();
+        for (DocGenButtonController.ButtonOption o : opts) {
+            names.add(o.developerName);
+        }
+        System.assertEquals(
+            new Set<String>{ 'Mine_By_Id', 'No_Template_Record' },
+            names,
+            'A button whose template Record Filter excludes the record should be hidden'
+        );
+    }
+
+    @IsTest
+    static void generate_templateFilterExcludesRecord_fails() {
+        String me = UserInfo.getUserId();
+        DocGen_Template__c other = filteredUserTemplate('Not_Mine_Template', 'Id != \'' + me + '\'');
+        lastRequest = null;
+        DocGenButtonController.generator = new MockGenerator();
+        DocGenButtonController.configOverride = new List<DocGen_Button__mdt>{ cfg('Not_Mine', OBJ, other.Id, true) };
+
+        Test.startTest();
+        DocGenButtonController.GenerateResultDTO dto = DocGenButtonController.generate(me, 'Not_Mine');
+        Test.stopTest();
+
+        System.assertEquals(false, dto.success, 'generate should refuse a record the template excludes');
+        System.assert(dto.errorMessage.contains('Record Filter'), dto.errorMessage);
+        System.assertEquals(null, lastRequest, 'No document should be generated');
+    }
 }

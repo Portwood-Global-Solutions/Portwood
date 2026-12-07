@@ -2249,6 +2249,33 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         }
     }
 
+    /**
+     * Returns the templates whose Record Filter or Specific Record Ids exclude this
+     * record. It uses the same rule as the runner picker, so callers that already know
+     * their template (the Portwood Button) agree with the runner. Ids that are not
+     * Portwood templates are ignored.
+     */
+    public static Set<Id> templatesExcludingRecord(Set<Id> templateIds, Id recordId) {
+        Set<Id> excluded = new Set<Id>();
+        if (templateIds == null || templateIds.isEmpty() || recordId == null) {
+            return excluded;
+        }
+        String recordId18 = String.valueOf(recordId);
+        Map<String, Boolean> filterCache = new Map<String, Boolean>();
+        /* code-analyzer-suppress ApexCRUDViolation, ApexFlsViolation */
+        for (DocGen_Template__c t : [
+            SELECT Id, Base_Object_API__c, Record_Filter__c, Specific_Record_Ids__c
+            FROM DocGen_Template__c
+            WHERE Id IN :templateIds
+            WITH SYSTEM_MODE
+        ]) {
+            if (!templateMatchesRecord(t, recordId18, filterCache)) {
+                excluded.add(t.Id);
+            }
+        }
+        return excluded;
+    }
+
     private static final String TEMPLATE_PICKER_SHARING_MESSAGE =
         'Unable to load Portwood templates. Ask an admin to verify that at least one active Portwood Template is shared ' +
         'with you for this object. If Portwood Template sharing is Private, share the template record directly or set ' +
