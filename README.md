@@ -17,7 +17,7 @@ Generate PDF, Word, Excel, and PowerPoint documents from any Salesforce record. 
 
 ## Install
 
-[Get the managed package on Salesforce AppExchange](https://appexchange.salesforce.com/appxListingDetail?listingId=5a580bd8-2745-41e5-b62c-c495957857d3). Choose your production org or sandbox during installation. [3.66 release notes and install links](https://github.com/Portwood-Global-Solutions/Portwood/releases/tag/v3.66.0).
+[Get the base Portwood package on Salesforce AppExchange](https://appexchange.salesforce.com/appxListingDetail?listingId=5a580bd8-2745-41e5-b62c-c495957857d3). Choose your production org or sandbox during installation. [3.66 release notes and install links](https://github.com/Portwood-Global-Solutions/Portwood/releases/tag/v3.66.0).
 
 **Then:** Assign **Portwood Admin** permission set | Enable **Blob.toPdf() Release Update** | Open the **Portwood** app
 
@@ -46,12 +46,14 @@ sf org assign permset --name DocGen_Admin --target-org portwood-test
 
 ### Optional — AI template authoring
 
+For standard installs and upgrades, use the base Portwood links under [Install](#install). You do not need the Agentforce Extension.
+
 **Portwood Agentforce Extension** `04tVx000000zxUbIAI` adds _Generate with
 Agentforce_: describe a document and Portwood writes the template, or ask for a
 change in plain English and it revises the one you have. Requires Portwood 3.46+
 and Einstein/Prompt Builder. **Free, and no installation key** as of v1.1.0.
 
-[Install extension in Production](https://login.salesforce.com/packaging/installPackage.apexp?p0=04tVx000000zxUbIAI) | [Install extension in Sandbox](https://test.salesforce.com/packaging/installPackage.apexp?p0=04tVx000000zxUbIAI)
+[Install optional Agentforce Extension in Production](https://login.salesforce.com/packaging/installPackage.apexp?p0=04tVx000000zxUbIAI) | [Install optional Agentforce Extension in Sandbox](https://test.salesforce.com/packaging/installPackage.apexp?p0=04tVx000000zxUbIAI)
 
 It ships separately because a package containing `ConnectApi.EinsteinLLM` or a
 `GenAiPromptTemplate` is refused at install in any org without Einstein. Keeping
