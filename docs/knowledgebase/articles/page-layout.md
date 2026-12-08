@@ -18,13 +18,13 @@ Leave enough margin for the content. An oversized logo can collide with the docu
 
 #### Number the pages
 
-Use the supported header/footer tags:
+Add the page-number tags to the Header HTML or Footer HTML field:
 
 ```text
 Page {PageNumber} of {TotalPages}
 ```
 
-Keep page-number tags in the Header/Footer HTML fields, where page numbering is supported. They are different from a field such as `{AccountNumber}`.
+The tags work in any letter case, and `{PageTotal}` is another name for `{TotalPages}`. A header or footer with a logo or formatting keeps its design. In an HTML or Canvas template, the tags also work in the body, where `{PageNumber}` prints the page that text lands on. They are different from a field such as `{AccountNumber}`. [Rich headers and footers](#running-headers-footers)
 
 #### Add a watermark or background
 

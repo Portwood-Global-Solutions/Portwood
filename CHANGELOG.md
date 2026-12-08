@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased — Page numbers in any letter case, styled headers and footers, and page numbers in the body
+
+Page numbers in HTML and Canvas templates now work the way the rest of Portwood's merge tags do. `{pagenumber}` works as well as `{PageNumber}`, a header or footer with a page number keeps its own layout, and a page number in the body prints the real page. [Issue #683](https://github.com/Portwood-Global-Solutions/Portwood/issues/683)
+
+### Fixed
+
+- **Page-number tags in any letter case (#683).** `{pagenumber}`, `{TOTALPAGES}` and
+  `{ PageNumber }` used to print as raw text in the PDF because only the exact spelling
+  `{PageNumber}` / `{TotalPages}` was recognised. They now print the page number like
+  every other merge tag, which has always ignored case.
+- **`{PageTotal}` works (#683).** It's accepted as another name for `{TotalPages}`. Before,
+  `Page {PageNumber} of {PageTotal}` printed "Page 1 of" with nothing after it and no
+  warning. The template designer's **Total pages** button was internally named
+  `pagetotal`, which suggested a tag that didn't exist.
+- **Headers and footers keep their design when they show a page number (#683).** Adding
+  `{PageNumber}` or `{TotalPages}` to a header or footer used to turn the whole band into
+  centred, grey, 9pt plain text, dropping images, tables, colours, bold and alignment. The
+  band now renders as you wrote it, for example a logo on the left and "Page 2 of 5" on
+  the right. A plain-text footer such as `Page {PageNumber} of {TotalPages}` still prints
+  centred, grey and 9pt, so existing footers look the same as before.
+- **Page numbers in the body (#683).** `{PageNumber}` and `{TotalPages}` in the main
+  document used to print as raw tags. They now print the page the text lands on and the
+  total page count. To print the tag text itself, write `&#123;PageNumber&#125;`.
+- **A font tag can share a header or footer with a page number (#683).** This combination
+  used to stop generation with "A font tag cannot share a header with a page-counter
+  token". It now renders.
+- Generated documents with more than 2,000 child rows (the Giant Query path) get the same
+  page-number behaviour. Word templates are unchanged: they keep using Word's own PAGE and
+  NUMPAGES fields.
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage
