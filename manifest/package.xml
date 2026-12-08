@@ -477,6 +477,7 @@
         <members>DocGenRunner_DocumentPacket</members>
         <members>DocGenRunner_Download</members>
         <members>DocGenRunner_OutputDestination</members>
+        <members>DocGenRunner_OutputFormat</members>
         <members>DocGenRunner_SaveAndDownload</members>
         <members>DocGenRunner_SaveToRecord</members>
         <members>DocGenRunner_SearchRecords</members>
