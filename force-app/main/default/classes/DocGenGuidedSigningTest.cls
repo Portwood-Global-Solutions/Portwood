@@ -491,6 +491,11 @@ private class DocGenGuidedSigningTest {
         System.assert(out.contains('@@FF-favColor@@'), 'locatable form-field sentinel present');
         System.assert(out.contains('@@FF-size@@'), 'fallback variant reduces to the bare-key sentinel');
         System.assert(out.contains('color:#ffffff'), 'sentinel wrapped white (invisible in the viewing PDF)');
+        // #601 — 1px sentinel so no hidden text lingers under the stamped answer,
+        // with an empty inline-block keeping the answer's horizontal room.
+        System.assert(out.contains('font-size:1px'), 'sentinel drawn at 1px');
+        System.assert(out.contains('display:inline-block;width:'), 'room reserved for the stamped answer');
+        System.assert(!out.contains('{?'), 'no raw signer-input tag left in the viewing html');
     }
 
     @IsTest
