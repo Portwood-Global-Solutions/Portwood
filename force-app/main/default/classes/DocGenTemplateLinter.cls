@@ -41,6 +41,7 @@ public with sharing class DocGenTemplateLinter {
         'NOW',
         'PAGENUMBER',
         'TOTALPAGES',
+        'PAGETOTAL', // #683 — alias of TotalPages
         'ROWNUMBER',
         'GROUPNAME'
     };

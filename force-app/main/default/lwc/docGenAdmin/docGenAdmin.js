@@ -15186,7 +15186,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         const TOKS = {
             pagexy: 'Page {PageNumber} of {TotalPages}',
             pagenum: '{PageNumber}',
-            pagetotal: '{TotalPages}',
+            // Keyed by the tag's real name — the old `pagetotal` key suggested a
+            // {pagetotal} tag that does not exist (#683).
+            totalpages: '{TotalPages}',
             today: '{Today:MMMM d, yyyy}',
             name: '{Name}'
         };

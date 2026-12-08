@@ -3541,7 +3541,7 @@ function blockToBox(node, geo, cursorIn, report, measure) {
 
 /** Tags that resolve without being queried, so they must never reach the SELECT. */
 const NON_FIELD_TAGS =
-    /^(Today|Now|PageNumber|TotalPages|RowNumber|RunningUser(\.[A-Za-z0-9_]+)?|SUM|COUNT|AVG|MIN|MAX|IF|ELSE)/i;
+    /^(Today|Now|PageNumber|TotalPages|PageTotal|RowNumber|RunningUser(\.[A-Za-z0-9_]+)?|SUM|COUNT|AVG|MIN|MAX|IF|ELSE)/i;
 
 /**
  * Matches a merge tag, capturing an optional structural prefix (#, /, ^, %) and the

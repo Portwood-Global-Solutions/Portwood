@@ -795,15 +795,8 @@ public with sharing class DocGenAiHtmlValidator {
             );
         }
 
-        Integer page = countMatches('\\{(?:PageNumber|TotalPages)\\}');
-        if (page > 0) {
-            note(
-                'warning',
-                '{PageNumber} in the body',
-                page,
-                'Page counters only resolve inside the template\'s Header HTML / Footer HTML fields. In the body they render as empty text. Move them, or delete them.'
-            );
-        }
+        // #683 — {PageNumber}/{TotalPages} in the body now resolve to real page numbers
+        // (DocGenService.wrapHtmlForPdf), so they are no longer flagged here.
 
         Integer opens = countMatches('\\{');
         Integer closes = countMatches('\\}');
