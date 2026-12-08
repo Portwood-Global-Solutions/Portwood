@@ -3,7 +3,9 @@ import { ShowToastEvent } from 'lightning/platformShowToastEvent';
 import getTemplatesForObject from '@salesforce/apex/DocGenController.getTemplatesForObjectAndRecord';
 import generateDocumentParts from '@salesforce/apex/DocGenController.generateDocumentParts';
 import getContentVersionBase64 from '@salesforce/apex/DocGenController.getContentVersionBase64';
+import getContentVersionImageDataUri from '@salesforce/apex/DocGenController.getContentVersionImageDataUri';
 import generatePdf from '@salesforce/apex/DocGenController.generatePdf';
+import generateHtml from '@salesforce/apex/DocGenController.generateHtml';
 import saveGeneratedDocument from '@salesforce/apex/DocGenController.saveGeneratedDocument';
 import generatePdfAsync from '@salesforce/apex/DocGenController.generatePdfAsync';
 import getPdfSampleGenerationStatus from '@salesforce/apex/DocGenController.getPdfSampleGenerationStatus';
@@ -22,7 +24,7 @@ import launchGiantQueryPdfBatch from '@salesforce/apex/DocGenController.launchGi
 import getSortedChildIds from '@salesforce/apex/DocGenController.getSortedChildIds';
 import getChildRecordsByIds from '@salesforce/apex/DocGenController.getChildRecordsByIds';
 import { NavigationMixin } from 'lightning/navigation';
-import { downloadBase64 as downloadBase64Util } from 'c/docGenUtils';
+import { downloadBase64 as downloadBase64Util, downloadBlob as downloadBlobUtil } from 'c/docGenUtils';
 import prepareChartImages from '@salesforce/apex/DocGenChartImageController.prepareChartImages';
 import getChartTagsForTemplate from '@salesforce/apex/DocGenChartImageController.getChartTagsForTemplate';
 import uploadChartImage from '@salesforce/apex/DocGenChartImageController.uploadChartImage';
@@ -53,6 +55,7 @@ import LBL_CATEGORY from '@salesforce/label/c.DocGenRunner_Category';
 import LBL_SELECT_TEMPLATE from '@salesforce/label/c.DocGenRunner_SelectTemplate';
 import LBL_CHOOSE_TEMPLATE from '@salesforce/label/c.DocGenRunner_ChooseTemplate';
 import LBL_OUTPUT_DESTINATION from '@salesforce/label/c.DocGenRunner_OutputDestination';
+import LBL_OUTPUT_FORMAT from '@salesforce/label/c.DocGenRunner_OutputFormat';
 import LBL_CREATE_DOCUMENT from '@salesforce/label/c.DocGenRunner_CreateDocument';
 import LBL_DOCUMENT_PACKET from '@salesforce/label/c.DocGenRunner_DocumentPacket';
 import LBL_COMBINE_PDFS from '@salesforce/label/c.DocGenRunner_CombinePdfs';
@@ -84,6 +87,7 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
         selectTemplate: LBL_SELECT_TEMPLATE,
         chooseTemplate: LBL_CHOOSE_TEMPLATE,
         outputDestination: LBL_OUTPUT_DESTINATION,
+        outputFormat: LBL_OUTPUT_FORMAT,
         download: LBL_DOWNLOAD,
         saveToRecord: LBL_SAVE_TO_RECORD,
         saveAndDownload: LBL_SAVE_AND_DOWNLOAD,
@@ -151,17 +155,13 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     @track templateOptions = [];
     @track selectedTemplateId = '';
     @track selectedCategory = '__ALL__'; // 1.47 — category filter
-    // 1.74 — runtime output format override removed. Templates render in
-    // the format they were saved with. To offer both PDF and DOCX from the
-    // same source, save the template twice with different Output Format
-    // values. Cross-format override produced subtle corruption in either
-    // direction (PDF→DOCX gave Word "file is corrupt" errors; DOCX→PDF blew
-    // sync heap on real templates) and is no longer worth the maintenance
-    // burden against a clean one-template-one-format model.
+    // The saved format remains authoritative except for the Download-only
+    // PDF/HTML choice offered on HTML-source templates.
     // null = the user hasn't picked yet, so the admin's configured default applies.
     // Set to a concrete mode by handleOutputModeChange and by the giant-query router.
     // Always read through resolvedOutputMode, never directly.
     @track outputMode = null;
+    @track selectedOutputFormat = 'PDF';
     @track isLoading = false;
     @track error = '';
     @track loadingMessage = '';
@@ -234,6 +234,22 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     }
     get canUseCombineWithExistingPdfs() {
         return this._isEnabled(this.showCombineWithExistingPdfsOption);
+    }
+
+    get isHtmlSourceTemplate() {
+        return this.selectedTemplate?.[TYPE_FIELD.fieldApiName] === 'HTML';
+    }
+
+    get showOutputFormatSelector() {
+        return this.isHtmlSourceTemplate && this.resolvedOutputMode === 'download';
+    }
+
+    get outputFormatOptions() {
+        return ['PDF', 'HTML'].map((value) => ({
+            label: value,
+            value,
+            selected: value === this.selectedOutputFormat
+        }));
     }
 
     get modernModeOptions() {
@@ -569,7 +585,7 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     }
 
     get showMergeOption() {
-        return this.templateOutputFormat === 'PDF' && this.canUseCombineWithExistingPdfs;
+        return this.effectiveOutputFormat === 'PDF' && this.canUseCombineWithExistingPdfs;
     }
     get progressBarStyle() {
         return `width: ${this.progressPercent}%`;
@@ -699,12 +715,13 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     }
 
     /**
-     * Effective Output_Format__c value for THIS run. As of 1.74 the runtime
-     * format override picker is gone — the template's saved Output_Format__c
-     * is binding. To offer both PDF and DOCX from one source, save the
-     * template twice with different Output Format values.
+     * The saved format is authoritative except for the HTML-source download
+     * selector. HTML downloads do not change record-save behavior.
      */
     get effectiveOutputFormat() {
+        if (this.showOutputFormatSelector) {
+            return this.selectedOutputFormat;
+        }
         return this.templateOutputFormat;
     }
 
@@ -761,9 +778,14 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
         this.outputMode = event.currentTarget.dataset.value;
     }
 
+    handleOutputFormatChangeInternal(event) {
+        this.selectedOutputFormat = event.target.value;
+    }
+
     handleTemplateChangeInternal(event) {
         this.selectedTemplateId = event.target.value;
         this.selectedPdfCvIds = [];
+        this.selectedOutputFormat = 'PDF';
         // Keep templateOptions.selected in sync so the <select> re-renders
         // correctly when the Generate section is destroyed/recreated by lwc:if
         this.templateOptions = this.templateOptions.map((t) => ({
@@ -894,8 +916,17 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             const giantRel = Object.entries(counts).find(([rel]) => useGiantPath[rel]);
             if (giantRel) {
                 this.isGiantQueryMode = true;
+                const requestedFormat = this.effectiveOutputFormat;
                 this.outputMode = 'download';
-                const isPdf = this.templateOutputFormat === 'PDF';
+                if (requestedFormat === 'HTML') {
+                    this.isLoading = false;
+                    this.loadingMessage = '';
+                    this.error =
+                        `This record has ${giantRel[1].toLocaleString()} ${giantRel[0]} records — ` +
+                        'too large for HTML download. Choose PDF instead.';
+                    return;
+                }
+                const isPdf = requestedFormat === 'PDF';
                 if (isPdf) {
                     await this._assembleGiantQueryPdf(giantRel[0], counts, childNodes[giantRel[0]]);
                     return;
@@ -934,9 +965,19 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             const templateType = selected ? selected[TYPE_FIELD.fieldApiName] : 'Word';
             const isPPT = templateType === 'PowerPoint';
             const isExcel = templateType === 'Excel';
+            const isHtml = this.effectiveOutputFormat === 'HTML' && templateType === 'HTML';
             const isPDF = this.effectiveOutputFormat === 'PDF' && !isPPT && !isExcel;
             const saveToRecord = this.wantsSaveToRecord;
             const shouldMerge = isPDF && this.mergeEnabled && this.selectedPdfCvIds.length > 0;
+
+            if (isHtml) {
+                if (saveToRecord) {
+                    this.error = 'HTML download is only available with the Download destination.';
+                    return;
+                }
+                await this._generateHtmlDownload();
+                return;
+            }
 
             if (isPDF) {
                 // Pre-flight size check: attached images >30MB will fail the
@@ -1043,6 +1084,91 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             this.isLoading = false;
             this.loadingMessage = '';
         }
+    }
+
+    async _generateHtmlDownload() {
+        this.showToast('Info', 'Generating HTML...', 'info');
+        const chartContext = await this._prepareCharts();
+        try {
+            const result = await generateHtml({
+                templateId: this.selectedTemplateId,
+                recordId: this.recordId,
+                chartCvMap: chartContext.map,
+                chartBucketMap: chartContext.bucketMap || null
+            });
+
+            if (!result || typeof result.html !== 'string') {
+                throw new Error('The HTML generation endpoint returned no document.');
+            }
+
+            const html = await this._inlineContentVersionImages(result.html);
+            const baseName = (result.title || 'Document').replace(/\.(html?|pdf)$/i, '');
+            const fileName = `${baseName}.html`;
+            downloadBlobUtil(new Blob([html], { type: 'text/html' }), fileName);
+
+            const hasUnembeddedAssets =
+                /<img\b[^>]*\bsrc\s*=\s*(['"])(?!data:image\/)[^'"]+\1/i.test(html) ||
+                /url\(\s*(?!(?:['"])?data:image\/)[^)]+\)/i.test(html);
+            if (hasUnembeddedAssets) {
+                this.showToast(
+                    'Info',
+                    'HTML downloaded. Some linked images or fonts still require Salesforce or network access.',
+                    'info'
+                );
+            } else {
+                this.showToast('Success', 'HTML downloaded.', 'success');
+            }
+        } finally {
+            await this._cleanupCharts(chartContext.cvIds);
+        }
+    }
+
+    async _inlineContentVersionImages(html) {
+        const contentVersionUrl =
+            /(?:https?:\/\/[^/'"()<>\s]+)?\/sfc\/servlet\.shepherd\/version\/download\/(068[A-Za-z0-9]{12}(?:[A-Za-z0-9]{3})?)(?:\?[^'"()<>\s]*)?/gi;
+        const replacements = [];
+        const collectUrls = (source, offset) => {
+            for (const match of source.matchAll(contentVersionUrl)) {
+                replacements.push({
+                    contentVersionId: match[1],
+                    start: offset + match.index,
+                    end: offset + match.index + match[0].length
+                });
+            }
+        };
+
+        for (const match of html.matchAll(/<img\b[^>]*>/gi)) {
+            const srcAttribute = /\bsrc\s*=\s*(['"])(.*?)\1/i.exec(match[0]);
+            if (srcAttribute) {
+                const srcOffset = match.index + srcAttribute.index + srcAttribute[0].indexOf(srcAttribute[2]);
+                collectUrls(srcAttribute[2], srcOffset);
+            }
+        }
+        for (const match of html.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)) {
+            const urlOffset = match.index + match[0].indexOf(match[2]);
+            collectUrls(match[2], urlOffset);
+        }
+
+        const dataUris = new Map();
+        const contentVersionIds = new Set(replacements.map((replacement) => replacement.contentVersionId));
+        for (const contentVersionId of contentVersionIds) {
+            // eslint-disable-next-line no-await-in-loop
+            const dataUri = await getContentVersionImageDataUri({ contentVersionId });
+            if (typeof dataUri !== 'string' || !dataUri.startsWith('data:image/')) {
+                throw new Error(`Could not embed image ${contentVersionId} in the HTML document.`);
+            }
+            dataUris.set(contentVersionId, dataUri);
+        }
+
+        let output = html;
+        replacements.sort((left, right) => right.start - left.start);
+        for (const replacement of replacements) {
+            output =
+                output.slice(0, replacement.start) +
+                dataUris.get(replacement.contentVersionId) +
+                output.slice(replacement.end);
+        }
+        return output;
     }
 
     /**

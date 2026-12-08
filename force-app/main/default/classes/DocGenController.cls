@@ -610,7 +610,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
      *      this isn't a managed file.
      *
      * @param contentVersionId The CV Id under inspection
-     * @param fields Comma-separated SELECT list (e.g. 'Id, VersionData' or 'Id, ContentSize')
+     * @param fields Comma-separated SELECT list (e.g. 'Id, VersionData, FileExtension' or 'Id, ContentSize')
      * @return The single CV row, or throws AuraHandledException if access denied / not found.
      */
     private static SObject fetchAuthorizedContentVersion(Id contentVersionId, String fields) {
@@ -621,6 +621,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         String safeFields = fields;
         if (
             safeFields != 'Id, VersionData' &&
+            safeFields != 'Id, VersionData, FileExtension' &&
             safeFields != 'Id, ContentSize' &&
             safeFields != 'Id, ContentDocumentId'
         ) {
@@ -629,7 +630,15 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
 
         // Step 1: USER_MODE — does the caller have sharing-based access?
         List<SObject> userScope;
-        if (safeFields == 'Id, VersionData') {
+        if (safeFields == 'Id, VersionData, FileExtension') {
+            userScope = [
+                SELECT Id, VersionData, FileExtension
+                FROM ContentVersion
+                WHERE Id = :contentVersionId
+                WITH USER_MODE
+                LIMIT 1
+            ];
+        } else if (safeFields == 'Id, VersionData') {
             userScope = [
                 SELECT Id, VersionData
                 FROM ContentVersion
@@ -663,7 +672,15 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         // HTML body/images). Anything else is denied.
         List<SObject> sysScope;
         /* code-analyzer-suppress ApexFlsViolation */
-        if (safeFields == 'Id, VersionData') {
+        if (safeFields == 'Id, VersionData, FileExtension') {
+            sysScope = [
+                SELECT Id, VersionData, FileExtension
+                FROM ContentVersion
+                WHERE Id = :contentVersionId AND Title LIKE 'docgen_%'
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ];
+        } else if (safeFields == 'Id, VersionData') {
             sysScope = [
                 SELECT Id, VersionData
                 FROM ContentVersion
@@ -713,6 +730,47 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         }
         ContentVersion cv = (ContentVersion) fetchAuthorizedContentVersion(contentVersionId, 'Id, VersionData');
         return EncodingUtil.base64Encode(cv.VersionData);
+    }
+
+    @AuraEnabled
+    public static String getContentVersionImageDataUri(Id contentVersionId) {
+        if (contentVersionId == null) {
+            throw DocGenService.ahe('Content Version Id is required.');
+        }
+        DocGenFlsGuard.assertAccessible(ContentVersion.sObjectType, new Set<String>{ 'FileExtension' });
+        ContentVersion cv = (ContentVersion) fetchAuthorizedContentVersion(
+            contentVersionId,
+            'Id, VersionData, FileExtension'
+        );
+        String extension = cv.FileExtension == null ? '' : cv.FileExtension.toLowerCase();
+        String mimeType;
+        switch on extension {
+            when 'png' {
+                mimeType = 'image/png';
+            }
+            when 'jpg', 'jpeg' {
+                mimeType = 'image/jpeg';
+            }
+            when 'gif' {
+                mimeType = 'image/gif';
+            }
+            when 'svg' {
+                mimeType = 'image/svg+xml';
+            }
+            when 'webp' {
+                mimeType = 'image/webp';
+            }
+            when 'bmp' {
+                mimeType = 'image/bmp';
+            }
+            when 'ico' {
+                mimeType = 'image/x-icon';
+            }
+            when else {
+                throw DocGenService.ahe('The referenced file is not a supported image format.');
+            }
+        }
+        return 'data:' + mimeType + ';base64,' + EncodingUtil.base64Encode(cv.VersionData);
     }
 
     @AuraEnabled
@@ -5471,6 +5529,23 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 return heapPressureSignal(null);
             }
             throw DocGenService.ahe(e, 'Error generating PDF document. Please check the template configuration.');
+        } finally {
+            DocGenService.endChartContext();
+        }
+    }
+
+    @AuraEnabled
+    public static Map<String, String> generateHtml(
+        Id templateId,
+        Id recordId,
+        Map<String, String> chartCvMap,
+        Map<String, String> chartBucketMap
+    ) {
+        DocGenService.beginChartContext(chartCvMap, chartBucketMap);
+        try {
+            return DocGenService.generateHtmlDocument(templateId, recordId);
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error generating HTML document. Please check the template configuration.');
         } finally {
             DocGenService.endChartContext();
         }

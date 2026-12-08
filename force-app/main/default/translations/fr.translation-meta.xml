@@ -64,4 +64,8 @@
         <label>Recherchez un enregistrement ci-dessus pour commencer.</label>
         <name>DocGenRunner_ChooseRecordPrompt</name>
     </customLabels>
+    <customLabels>
+        <label>Format de sortie</label>
+        <name>DocGenRunner_OutputFormat</name>
+    </customLabels>
 </Translations>

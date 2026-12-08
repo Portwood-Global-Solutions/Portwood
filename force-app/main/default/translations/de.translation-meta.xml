@@ -64,4 +64,8 @@
         <label>Suchen Sie oben nach einem Datensatz, um zu beginnen.</label>
         <name>DocGenRunner_ChooseRecordPrompt</name>
     </customLabels>
+    <customLabels>
+        <label>Ausgabeformat</label>
+        <name>DocGenRunner_OutputFormat</name>
+    </customLabels>
 </Translations>

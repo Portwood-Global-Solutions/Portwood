@@ -3063,6 +3063,34 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     }
 
     /**
+     * Generates a filled HTML document for download from an HTML-source template.
+     * The runtime merge follows the PDF path, but stops before Blob.toPdf().
+     */
+    public static Map<String, String> generateHtmlDocument(Id templateId, Id recordId) {
+        DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Type__c' });
+        /* code-analyzer-suppress ApexFlsViolation */
+        List<DocGen_Template__c> templates = [
+            SELECT Type__c
+            FROM DocGen_Template__c
+            WHERE Id = :templateId
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        if (templates.isEmpty()) {
+            throw new DocGenException('Template not found.');
+        }
+        if (templates[0].Type__c != 'HTML') {
+            throw new DocGenException('HTML download is only supported for HTML-source templates.');
+        }
+
+        MergeResult mr = mergeTemplate(templateId, recordId, null, 'PDF');
+        applyWatermarkOverride(templateId);
+        String html = DocGenHtmlRenderer.injectAdminWatermarkIntoHtml(mr.documentXml);
+        html = DocGenFontService.injectCss(html, DocGenFontService.cssForSource(html));
+        return new Map<String, String>{ 'html' => html, 'title' => mr.docTitle };
+    }
+
+    /**
      * Generates a PDF Blob and title without saving to record.
      * Used by DocGenController for download mode.
      * @param templateId The DocGen_Template__c record ID

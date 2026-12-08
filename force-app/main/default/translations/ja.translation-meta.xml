@@ -64,4 +64,8 @@
         <label>上でレコードを検索して開始してください。</label>
         <name>DocGenRunner_ChooseRecordPrompt</name>
     </customLabels>
+    <customLabels>
+        <label>出力形式</label>
+        <name>DocGenRunner_OutputFormat</name>
+    </customLabels>
 </Translations>

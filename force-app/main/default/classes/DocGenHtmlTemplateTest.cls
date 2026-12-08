@@ -167,6 +167,86 @@ private class DocGenHtmlTemplateTest {
     }
 
     @IsTest
+    static void generateHtmlEndpointReturnsMergedHtmlAndTitle() {
+        Account acct = [SELECT Id FROM Account LIMIT 1];
+        Id tmplId = createHtmlTemplate(
+            '<div>Hdr</div>',
+            '<div>Ftr</div>',
+            '<html><head><style>.title{color:red}</style></head><body><h1 class="title">{Name}</h1></body></html>'
+        );
+
+        Test.startTest();
+        Map<String, String> result = DocGenController.generateHtml(tmplId, acct.Id, null, null);
+        Test.stopTest();
+
+        System.assert(result.get('html').contains('HTMLTpl Test Co'), 'Endpoint should return merged HTML');
+        System.assert(result.get('html').contains('.title{color:red}'), 'Endpoint should preserve source styles');
+        System.assertNotEquals(null, result.get('title'), 'Endpoint should return the generated document title');
+    }
+
+    @IsTest
+    static void generateHtmlEndpointRejectsNonHtmlTemplates() {
+        List<DocGen_Template__c> templates = new List<DocGen_Template__c>{
+            new DocGen_Template__c(
+                Name = 'Word source ' + Datetime.now().getTime(),
+                Type__c = 'Word',
+                Output_Format__c = 'PDF',
+                Base_Object_API__c = 'Account',
+                Query_Config__c = 'Name'
+            ),
+            new DocGen_Template__c(
+                Name = 'Canvas source ' + Datetime.now().getTime(),
+                Type__c = 'Canvas',
+                Output_Format__c = 'PDF',
+                Base_Object_API__c = 'Account',
+                Query_Config__c = 'Name'
+            )
+        };
+        insert templates;
+        Account acct = [SELECT Id FROM Account LIMIT 1];
+
+        Test.startTest();
+        List<Boolean> threwForTemplate = new List<Boolean>();
+        for (DocGen_Template__c tmpl : templates) {
+            Boolean threw = false;
+            try {
+                DocGenController.generateHtml(tmpl.Id, acct.Id, null, null);
+            } catch (AuraHandledException e) {
+                threw = true;
+            }
+            threwForTemplate.add(threw);
+        }
+        Test.stopTest();
+
+        System.assertEquals(
+            new List<Boolean>{ true, true },
+            threwForTemplate,
+            'The endpoint must reject Word and Canvas templates, even though Canvas shares the HTML render pipeline'
+        );
+    }
+
+    @IsTest
+    static void contentVersionImageDataUriReturnsEmbeddedImage() {
+        Blob imageBytes = Blob.valueOf('test image bytes');
+        ContentVersion image = new ContentVersion(
+            Title = 'docgen_html_image_test',
+            PathOnClient = 'image.png',
+            VersionData = imageBytes
+        );
+        insert image;
+
+        Test.startTest();
+        String dataUri = DocGenController.getContentVersionImageDataUri(image.Id);
+        Test.stopTest();
+
+        System.assertEquals(
+            'data:image/png;base64,' + EncodingUtil.base64Encode(imageBytes),
+            dataUri,
+            'HTML download should receive an inline image with the source MIME type'
+        );
+    }
+
+    @IsTest
     static void extractsImagesFromGoogleDocsZip() {
         Account acct = [SELECT Id FROM Account LIMIT 1];
         DocGen_Template__c tmpl = new DocGen_Template__c(

@@ -127,6 +127,19 @@
                         </template>
                     </div>
 
+                    <div lwc:if={showOutputFormatSelector} class="slds-form-element slds-var-m-bottom_medium">
+                        <label class="slds-form-element__label">{label.outputFormat}</label>
+                        <div class="slds-form-element__control">
+                            <select class="custom-select" onchange={handleOutputFormatChangeInternal}>
+                                <template for:each={outputFormatOptions} for:item="format">
+                                    <option key={format.value} value={format.value} selected={format.selected}>
+                                        {format.label}
+                                    </option>
+                                </template>
+                            </select>
+                        </div>
+                    </div>
+
                     <!-- PDF Merge Toggle -->
                     <template lwc:if={showMergeOption}>
                         <div class="slds-var-m-bottom_medium">

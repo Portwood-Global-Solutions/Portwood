@@ -64,4 +64,8 @@
         <label>請在上方搜尋記錄以開始。</label>
         <name>DocGenRunner_ChooseRecordPrompt</name>
     </customLabels>
+    <customLabels>
+        <label>輸出格式</label>
+        <name>DocGenRunner_OutputFormat</name>
+    </customLabels>
 </Translations>
