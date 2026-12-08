@@ -1395,13 +1395,13 @@ Leave enough margin for the content. An oversized logo can collide with the docu
 
 #### Number the pages
 
-Use the supported header/footer tags:
+Add the page-number tags to the Header HTML or Footer HTML field:
 
 ```text
 Page {PageNumber} of {TotalPages}
 ```
 
-Keep page-number tags in the Header/Footer HTML fields, where page numbering is supported. They are different from a field such as `{AccountNumber}`.
+The tags work in any letter case, and `{PageTotal}` is another name for `{TotalPages}`. A header or footer with a logo or formatting keeps its design. In an HTML or Canvas template, the tags also work in the body, where `{PageNumber}` prints the page that text lands on. They are different from a field such as `{AccountNumber}`. [Rich headers and footers](#running-headers-footers)
 
 #### Add a watermark or background
 
@@ -4245,7 +4245,7 @@ _Advanced template builders · 9 min read_
 
 ### Build rich headers and two-line page footers
 
-Use a simple page-number tag for a simple footer. Use CSS counters when you need page numbers alongside multiple formatted lines, logos, or other HTML.
+Show page numbers in a header or footer that also has a logo, several formatted lines, or other HTML. Portwood keeps the band's layout and fills in the page numbers on every page.
 
 #### The simple footer
 
@@ -4255,14 +4255,32 @@ In **Footer HTML**, enter:
 Page {PageNumber} of {TotalPages}
 ```
 
-In the current engine, literal `{PageNumber}` or `{TotalPages}` in a header/footer selects a text-based page-margin path. The engine converts that HTML to text, so separate lines, images, and rich formatting can flatten. That explains a footer that looks right in the editor but loses its layout in the PDF.
+A plain-text footer like this prints centred in small grey text. The tags work in any letter case, so `{pagenumber}` is the same as `{PageNumber}`. `{PageTotal}` is another name for `{TotalPages}`.
 
 #### The rich footer
 
+Put the page-number tags straight into your formatted HTML. Portwood keeps the layout, colours, fonts and images, and replaces each tag with the page number.
+
+1. Put the following HTML in the template's **Footer HTML** field.
+2. Save a new active version and generate a multi-page PDF.
+
+```html
+<div style="text-align:center;font-family:Helvetica,Arial,sans-serif;line-height:1.3;">
+    <div style="font-size:9pt;">Page {PageNumber} of {TotalPages}</div>
+    <div style="font-size:7pt;color:#7d7d7d;">Northstar Bikes | 317-555-0142 | hello@example.com</div>
+</div>
+```
+
+The same works in a header. For example, a table with a logo in the left cell and `Page {PageNumber} of {TotalPages}` in a right-aligned cell keeps both on every page.
+
+Generate a document long enough to cross a page. Check that both footer lines stay visible and that `Page 1 of 4` advances all the way to `Page 4 of 4` in a four-page file.
+
+#### Use your own counter spans
+
+You can also place the numbers with CSS. This gives you a class name to style the number on its own.
+
 1. Put these rules inside the main template body's `<head><style>…</style></head>`.
-2. Put the following HTML in the template's **Footer HTML** field.
-3. Keep literal `{PageNumber}` and `{TotalPages}` out of that header/footer.
-4. Save a new active version and generate a multi-page PDF.
+2. Use `<span class="pw-page-number"></span>` and `<span class="pw-total-pages"></span>` where the numbers should appear.
 
 ```css
 .pw-page-number:before {
@@ -4280,23 +4298,23 @@ In the current engine, literal `{PageNumber}` or `{TotalPages}` in a header/foot
 </div>
 ```
 
-With this setup, Portwood repeats your formatted footer and CSS supplies the page numbers. Generate a document long enough to cross a page. Keep both footer lines visible and check that `Page 1 of 4` advances all the way to `Page 4 of 4` in a four-page file.
+Footers built this way before the tags kept their formatting still work unchanged.
 
 #### Make room for it
 
 Set enough top/bottom margin for the actual logo, line height, and number of lines. Choose one owner for page size and margins. Imported `@page` rules, the designer's page setup, and header/footer controls can otherwise compete.
 
-Keep counters in page furniture. These are PDF layout counters, not record fields or row numbers. A packet assembled from separately rendered PDFs can retain numbering from each original document; test whether that meets your requirement for the final packet.
+Page numbers are PDF layout counters, not record fields or row numbers. In the body, `{PageNumber}` prints the page that text lands on. A packet assembled from separately rendered PDFs can retain numbering from each original document; test whether that meets your requirement for the final packet.
 
 #### When something still looks wrong
 
-| Symptom                               | Check                                                                            |
-| ------------------------------------- | -------------------------------------------------------------------------------- |
-| Everything becomes one line           | Remove literal page-number tags from that header/footer and use counter spans    |
-| Footer overlaps the body              | Increase the bottom margin and reduce oversized content                          |
-| Page number is blank                  | Keep the CSS in the main body stylesheet; verify exact class names and final PDF |
-| Custom font and literal counters fail | Use running HTML plus CSS counters and test the approved font specimen           |
-| Header image is missing               | Confirm image access and dimensions in the actual render path                    |
+| Symptom                             | Check                                                                                 |
+| ----------------------------------- | ------------------------------------------------------------------------------------- |
+| The tag prints as text              | Check the spelling: `{PageNumber}`, `{TotalPages}` or `{PageTotal}`, in any case      |
+| `&#123;PageNumber&#125;` is literal | That spelling prints the tag text on purpose; use real braces for a page number       |
+| Footer overlaps the body            | Increase the bottom margin and reduce oversized content                               |
+| Page number is blank                | For counter spans, keep the CSS in the main body stylesheet and check the class names |
+| Header image is missing             | Confirm image access and dimensions in the actual render path                         |
 
 This recipe adapts Dave's [two-line footer answer in Portwood Community](https://portwoodcommunity.slack.com/archives/C0B37JT11RA/p1792162191491549). You can compare the layout with the [finished service schedule](#css-print-lab).
 
@@ -4815,7 +4833,7 @@ The appendix starts on a fresh page. Compare a zero-row account with a long sche
 
 #### Choose how the footer is drawn
 
-The main stylesheet supplies `content: counter(page)` and `counter(pages)` on the two footer spans. The footer field supplies the HTML. This keeps a second line of text and its styling together with the counter. For a single line, enter `Page {PageNumber} of {TotalPages}` in Footer HTML. Check the last page after changing a margin or font. [Running headers and footers](#running-headers-footers)
+The main stylesheet supplies `content: counter(page)` and `counter(pages)` on the two footer spans. The footer field supplies the HTML. `{PageNumber}` and `{TotalPages}` in the formatted footer give the same result without the CSS, and keep the second line and its styling too. For a single line, enter `Page {PageNumber} of {TotalPages}` in Footer HTML. Check the last page after changing a margin or font. [Running headers and footers](#running-headers-footers)
 
 #### Extend the design
 

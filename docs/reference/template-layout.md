@@ -199,7 +199,7 @@ DOCGEN MERGE TAGS — use these as plain text:
 - Signature fields (main template body only, next to any shared wording):
                       {@Signature_Customer:1:Full}, {@Signature_Customer:2:Initials},
                       {@Signature_Customer:3:Date}, {@Signature_Customer:4:DatePick}
-- Page counters:      {PageNumber}, {TotalPages}   (only inside header/footer fields, not body)
+- Page counters:      {PageNumber}, {TotalPages}   (usually in the header/footer fields; any letter case)
 - Charts for HTML→PDF: {Chart:Line_Items__r:Product2.Family} (default CSS bar),
                       {Chart:Line_Items__r:Product2.Family:pivot:groupBy=Region__c} (CSS table)
 - Loop IN A TABLE:    put the tags INSIDE the cells — open in the first cell of the
@@ -212,7 +212,7 @@ DOCGEN MERGE TAGS — use these as plain text:
                       This is the same pattern Word (<w:tr>) and Excel (<row>) use.
 - Conditional:        {#IF Field = "Value"} ... {:else} ... {/IF}
                       Use double quotes around string literals; numeric needs no quotes.
-- Page counters:      {PageNumber}, {TotalPages}   (only inside header/footer fields, not body)
+- Page counters:      {PageNumber}, {TotalPages}   (usually in the header/footer fields; any letter case)
 
 DATA AND TAG RULES:
 - Treat every tag above as literal Portwood syntax. Do not rename, escape, or invent field names.
@@ -512,7 +512,7 @@ Each field has a WYSIWYG rich-text editor with a **Show HTML** / **Show Editor**
 
 #### 5.7.5 Page numbers
 
-Put `{PageNumber}` and `{TotalPages}` in the Header HTML or Footer HTML field. These compile to Flying Saucer CSS page counters inside the PDF's `@page` margin boxes — "Page 3 of 17" renders correctly on every page automatically.
+Put `{PageNumber}` and `{TotalPages}` in the Header HTML or Footer HTML field. Portwood replaces each tag with an empty `<span>` and adds a `:before { content: counter(page) }` / `counter(pages)` rule, which Flying Saucer fills in on every page — "Page 3 of 17" renders correctly automatically.
 
 Example footer HTML:
 
@@ -520,7 +520,11 @@ Example footer HTML:
 <div style="text-align:center; font-size:9pt; color:#888;">Page {PageNumber} of {TotalPages}</div>
 ```
 
-**Flying Saucer limitation:** page counters only resolve inside `@page` rules, not on DOM elements. When a header/footer contains counter tokens, Portwood renders that margin as plain text (no inline images or rich formatting). A header _without_ counters stays rich HTML via CSS running elements. Practical workaround: logo in the header (no counters), page count in the footer (counters only). Both fields can be populated simultaneously.
+- **Any letter case.** `{pagenumber}` and `{ TotalPages }` work like the exact spelling, as every other merge tag does. `{PageTotal}` is an alias of `{TotalPages}`.
+- **Rich headers and footers keep their markup.** A header/footer with counters is a normal CSS running element, so images, tables, colours and alignment survive — e.g. a logo on the left and the page count on the right. A _plain-text_ band (no images, tables, or `style`/`class`/`align` attributes) prints centred in 9pt `#444`, as it did before #683.
+- **Counters in the body** print the page the text lands on and the total page count. `&#123;PageNumber&#125;` in the body still prints the literal tag text.
+
+Before #683, a header/footer with counter tokens was flattened into an `@page` margin-box `content:` string, which dropped all markup, and only the exact case was recognised.
 
 #### 5.7.6 Images
 
@@ -574,7 +578,7 @@ HTML templates work with every generation path: single-record, bulk (individual 
 - **Barcodes / QR codes** — `{*Field:qr}` / `{*Field:code128}` render in both Word **and** HTML templates (HTML support added in v3.15). They render as crisp CSS in the PDF — no external services.
 - **DOCX output** — not applicable. HTML templates are PDF-only.
 - **Signatures** — fully supported on HTML templates (as well as Word). `{@Signature_Role:Order:Type}` tags, guided field-to-field signing, draw-or-type, multi-signer, and the Certificate of Completion all work on HTML; HTML is in fact the recommended format for signature templates because the stamp-card layout has the most room to breathe.
-- **Page counters + rich header/footer content** — see §5.7.5. Flying Saucer flattens the margin to text when counters are present.
+- **Page counters + rich header/footer content** — supported since #683; see §5.7.5.
 
 #### 5.7.10 Troubleshooting
 
