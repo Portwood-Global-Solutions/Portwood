@@ -5542,7 +5542,7 @@ To collect the same kind of answer from several signers, add one input per signe
 
 #### Inputs that are not placed
 
-An input whose tag is not in the document is not shown to the signer, so an input you added but never placed does not appear. The exception is an input with **Write Back** to a mapped field or **On Certificate** turned on: it has a purpose without a tag, so the signer still sees it. Requests sent with a template that uses only the `{#Signatures}` loop show every input.
+An input whose tag is not in the document is not shown to the signer, so an input you added but never placed does not appear. This holds whatever its **Required**, **Write Back**, and **On Certificate** settings: an unplaced input is never asked for, written back, or listed on the certificate. To collect an answer, place its tag in the document. Requests sent with a template that uses only the `{#Signatures}` loop show every input.
 
 If an input's assigned role or position is not on a request, the input goes to the first signer.
 

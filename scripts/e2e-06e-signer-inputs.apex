@@ -9,7 +9,8 @@
 // same {?key} spot, and writeback was skipped whenever there was more than one
 // signer. This proves, through the public entry points, that:
 //   1. validateToken serves each signer ONLY the inputs assigned to them, and
-//      hides an input whose {?key} tag is not placed in the document,
+//      hides an input whose {?key} tag is not placed in the document, whatever
+//      its Required, Write Back or On Certificate settings,
 //   2. an input with a Mapped Field arrives pre-filled with the record value
 //      (and never exposes the field API name),
 //   3. collectValues takes each answer from its owning signer only, and
@@ -24,7 +25,9 @@ String cfg =
     '"fieldApiName":"Description","writeback":true,"signerRole":"Seller"},' +
     '{"key":"buyer_site","label":"Buyer site","type":"text",' +
     '"fieldApiName":"Website","writeback":true,"signerRole":"Buyer"},' +
-    '{"key":"shared_note","label":"Note","type":"text"}]}';
+    '{"key":"shared_note","label":"Note","type":"text"},' +
+    '{"key":"unplaced_all","label":"Unplaced","type":"text","required":true,' +
+    '"fieldApiName":"Phone","writeback":true,"listOnCertificate":true,"signerRole":"Seller"}]}';
 
 Account acct = new Account(Name = 'E2E 06e Signer Inputs', Description = 'On the record');
 insert acct;
@@ -43,7 +46,8 @@ DocGen_Signature_Request__c req = new DocGen_Signature_Request__c(
     Secure_Token__c = EncodingUtil.convertToHex(Crypto.generateDigest('SHA-256', Crypto.generateAesKey(256))),
     Expires_At__c = System.now().addDays(30),
     // The send-time frozen document: {?seller_po} and {?buyer_site} are placed,
-    // {?shared_note} is not — so shared_note must not be shown to anyone.
+    // {?shared_note} and {?unplaced_all} are not — so neither is shown to anyone,
+    // even though unplaced_all has Required, Write Back and On Certificate on.
     Frozen_Document__c = '{"v":1,"docs":[{"combinedDocumentXml":"<p>PO {?seller_po}</p><p>Site {?buyer_site|n/a}</p>"}]}'
 );
 insert req;
@@ -113,6 +117,13 @@ if (!sellerFields.containsKey('shared_note') && !buyerFields.containsKey('shared
     fail++;
     System.debug('UNPLACED INPUT HIDDEN: FAIL — shared_note was served to a signer');
 }
+if (!sellerFields.containsKey('unplaced_all') && !buyerFields.containsKey('unplaced_all')) {
+    pass++;
+    System.debug('UNPLACED INPUT HIDDEN WHATEVER ITS TOGGLES: PASS');
+} else {
+    fail++;
+    System.debug('UNPLACED INPUT HIDDEN WHATEVER ITS TOGGLES: FAIL — unplaced_all was served to a signer');
+}
 
 // ===== 2. A Mapped Field pre-fills from the record; the API name never leaves =====
 Map<String, Object> sellerPo = sellerFields.get('seller_po');
@@ -161,8 +172,9 @@ if (
 
 // ===== 4. Writeback runs on a multi-signer request =====
 DocGenFieldWritebackService.performWriteback(req.Id);
-Account after = [SELECT Description, Website FROM Account WHERE Id = :acct.Id];
-if (after.Description == 'PO-SELLER-1' && after.Website == 'https://buyer.example.com') {
+// Phone belongs to the unplaced input: it was never shown, so it is not written.
+Account after = [SELECT Description, Website, Phone FROM Account WHERE Id = :acct.Id];
+if (after.Description == 'PO-SELLER-1' && after.Website == 'https://buyer.example.com' && after.Phone == null) {
     pass++;
     System.debug('MULTI-SIGNER WRITEBACK: PASS');
 } else {

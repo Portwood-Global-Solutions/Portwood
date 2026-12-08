@@ -476,14 +476,17 @@ private class DocGenSignatureServiceCoverageTest {
     static void certificateListsSingleSignerFormFieldResponses() {
         DocGen_Signature_Request__c req = insertRequest(null, null, 'Sent');
         DocGen_Signer__c s = newSigner(req.Id, 'Form Filler', 'Buyer', 'Signed', 1);
-        s.Field_Data_Json__c = '{"agree":true,"company":"Acme <Co>","hidden":"top-secret","optin":"false"}';
+        s.Field_Data_Json__c = '{"agree":true,"company":"Acme <Co>","nolabel":null,"hidden":"top-secret","optin":"false"}';
         insert s;
         List<DocGenFieldWritebackService.FormFieldDef> defs = new List<DocGenFieldWritebackService.FormFieldDef>{
             fieldDef('agree', 'Agree to terms', 'checkbox', true),
             fieldDef('company', 'Company', 'text', true),
             fieldDef('nolabel', null, 'text', true),
             fieldDef('hidden', 'Hidden', 'text', false),
-            fieldDef('optin', 'Opt in', 'checkbox', true)
+            fieldDef('optin', 'Opt in', 'checkbox', true),
+            // On Certificate, but never given to the signer (e.g. its {?key} tag is not
+            // placed), so it is not in their saved answers.
+            fieldDef('unplaced', 'Unplaced', 'text', true)
         };
 
         Test.startTest();
@@ -501,8 +504,9 @@ private class DocGenSignatureServiceCoverageTest {
         System.assert(html.contains('>Company:' + VALUE_CELL + 'Acme &lt;Co&gt;</td>'), 'Text value HTML-escaped');
         System.assert(
             html.contains('>nolabel:' + VALUE_CELL + '</td>'),
-            'Unlabelled field falls back to its key; missing answer renders blank'
+            'Unlabelled field falls back to its key; blank answer renders blank'
         );
+        System.assert(!html.contains('Unplaced:'), 'A field the signer was never given is not printed');
         System.assert(!html.contains('top-secret'), 'Fields not flagged listOnCertificate must not be printed');
         System.assert(!html.contains(FIELD_HEADER_PREFIX), 'Single signer: no per-signer sub-heading');
     }
@@ -565,10 +569,19 @@ private class DocGenSignatureServiceCoverageTest {
             new List<DocGenFieldWritebackService.FormFieldDef>{ fieldDef('agree', 'Agree', 'checkbox', true) },
             null
         );
+        // A single signer who was given no inputs (e.g. every {?key} tag removed from
+        // the document) has no saved answers: no empty rows, no section.
+        String singleNoInputs = DocGenSignatureService.buildVerificationBlockHtml(
+            req.Id,
+            new List<DocGen_Signer__c>{ b },
+            new List<DocGenFieldWritebackService.FormFieldDef>{ fieldDef('agree', 'Agree', 'checkbox', true) },
+            null
+        );
         Test.stopTest();
 
         System.assert(!unlisted.contains('Form Field Responses'), 'No section when no field is listOnCertificate');
         System.assert(!unanswered.contains('Form Field Responses'), 'No section when no signer answered');
+        System.assert(!singleNoInputs.contains('Form Field Responses'), 'No section for a signer given no inputs');
     }
 
     @IsTest

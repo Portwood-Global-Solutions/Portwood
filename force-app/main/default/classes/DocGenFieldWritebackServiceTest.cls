@@ -582,14 +582,15 @@ private class DocGenFieldWritebackServiceTest {
     }
 
     @IsTest
-    static void shownDefs_hidesUnplacedUnlessWritebackOrCertificate() {
+    static void shownDefs_hidesEveryUnplacedInputWhateverItsToggles() {
         String cfg =
             '{"formFields":[' +
-            '{"key":"placed","type":"text"},' +
+            '{"key":"placed","type":"text","required":true,"writeback":true,"fieldApiName":"Site","listOnCertificate":true},' +
             '{"key":"plain","type":"text","required":true},' +
             '{"key":"wb","type":"text","writeback":true,"fieldApiName":"Description"},' +
             '{"key":"wbNoField","type":"text","writeback":true},' +
-            '{"key":"cert","type":"text","listOnCertificate":true}]}';
+            '{"key":"cert","type":"text","listOnCertificate":true},' +
+            '{"key":"all","type":"text","required":true,"writeback":true,"fieldApiName":"Phone","listOnCertificate":true}]}';
         List<DocGenFieldWritebackService.FormFieldDef> defs = DocGenFieldWritebackService.parseConfig(cfg);
         Test.startTest();
         List<DocGenFieldWritebackService.FormFieldDef> shown = DocGenFieldWritebackService.shownDefs(
@@ -605,7 +606,11 @@ private class DocGenFieldWritebackServiceTest {
         for (DocGenFieldWritebackService.FormFieldDef d : shown) {
             shownKeys.add(d.key);
         }
-        System.assertEquals(new Set<String>{ 'placed', 'wb', 'cert' }, shownKeys, 'unplaced plain inputs hidden');
+        System.assertEquals(
+            new Set<String>{ 'placed' },
+            shownKeys,
+            'only the placed input is shown; Required, Write Back and On Certificate do not keep an unplaced one'
+        );
         System.assertEquals(defs.size(), unknown.size(), 'unknown placement keeps every input');
         System.assertEquals(defs.size(), DocGenFieldWritebackService.shownDefs(defs, null).size());
     }

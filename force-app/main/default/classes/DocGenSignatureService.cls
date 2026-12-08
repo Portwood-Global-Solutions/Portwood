@@ -357,11 +357,13 @@ public without sharing class DocGenSignatureService {
                             who.escapeHtml4() +
                             '</td></tr>';
                     }
+                    String signerRows = '';
                     for (DocGenFieldWritebackService.FormFieldDef def : shown) {
-                        // #601 — each input is owned by one signer, so on a multi-signer
-                        // request list only the inputs this signer was given (their saved
-                        // payload carries exactly those keys).
-                        if (multi && !sVals.containsKey(def.key)) {
+                        // #601 — list only the inputs this signer was given (their saved
+                        // payload carries exactly those keys). An input owned by another
+                        // signer, or one hidden because its {?key} tag is not placed in
+                        // the document, is not listed.
+                        if (!sVals.containsKey(def.key)) {
                             continue;
                         }
                         Object raw = sVals.get(def.key);
@@ -375,13 +377,16 @@ public without sharing class DocGenSignatureService {
                             display = raw == null ? '' : String.valueOf(raw);
                         }
                         String fieldLabel = String.isNotBlank(def.label) ? def.label : def.key;
-                        fieldRows +=
+                        signerRows +=
                             '<tr><td style="width:140px;padding:3px 0;font-weight:bold;color:#555;vertical-align:top;">' +
                             fieldLabel.escapeHtml4() +
                             ':</td>';
-                        fieldRows += '<td style="padding:3px 0;">' + display.escapeHtml4() + '</td></tr>';
+                        signerRows += '<td style="padding:3px 0;">' + display.escapeHtml4() + '</td></tr>';
                     }
-                    anyRendered = true;
+                    if (signerRows.length() > 0) {
+                        fieldRows += signerRows;
+                        anyRendered = true;
+                    }
                 }
                 if (anyRendered) {
                     html += '<tr><td colspan="2" style="padding-top:16px;padding-bottom:6px;font-size:10pt;font-weight:bold;border-bottom:1px solid #ddd;">Form Field Responses</td></tr>';

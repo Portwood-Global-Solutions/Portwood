@@ -573,10 +573,11 @@ global without sharing class DocGenFieldWritebackService { // NOPMD AvoidGlobalM
     }
 
     /**
-     * The inputs to show the signer. An input whose {?key} tag is not placed in the
-     * document is hidden, unless it still has a purpose without a tag: Write Back to a
-     * mapped field, or On Certificate. A null placed set (no frozen document) or an
-     * unknown placement keeps all.
+     * The inputs to show the signer: only those whose {?key} tag is placed in the
+     * document. An unplaced input is hidden whatever its Required, Write Back or On
+     * Certificate settings, so it is never asked for, saved, written back or listed on
+     * the certificate. A null placed set (no frozen document) or an unknown placement
+     * keeps all.
      */
     public static List<FormFieldDef> shownDefs(List<FormFieldDef> defs, Set<String> placed) {
         if (defs == null || placed == null || placed.contains(PLACEMENT_UNKNOWN)) {
@@ -584,8 +585,7 @@ global without sharing class DocGenFieldWritebackService { // NOPMD AvoidGlobalM
         }
         List<FormFieldDef> shown = new List<FormFieldDef>();
         for (FormFieldDef def : defs) {
-            Boolean writesBack = def.writeback && String.isNotBlank(def.fieldApiName);
-            if (placed.contains(def.key) || writesBack || def.listOnCertificate) {
+            if (placed.contains(def.key)) {
                 shown.add(def);
             }
         }

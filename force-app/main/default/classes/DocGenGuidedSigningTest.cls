@@ -13,6 +13,11 @@ private class DocGenGuidedSigningTest {
 
     // HTML template with three placement tags (initials / full / date).
     private static Id createTaggedTemplate() {
+        return createTaggedTemplate('');
+    }
+
+    // extraBody is added to the template body, e.g. a {?key} signer input tag.
+    private static Id createTaggedTemplate(String extraBody) {
         DocGen_Template__c tmpl = new DocGen_Template__c(
             Name = 'Guided ' + Datetime.now().getTime(),
             Type__c = 'HTML',
@@ -28,6 +33,7 @@ private class DocGenGuidedSigningTest {
             '<p>Initials: {@Signature_Member:1:Initials}</p>' +
             '<p>Signature: {@Signature_Member:2:Full}</p>' +
             '<p>Date: {@Signature_Member:3:Date}</p>' +
+            extraBody +
             '</body></html>';
         ContentVersion cv = new ContentVersion(
             Title = tmpl.Name + ' Body',
@@ -295,7 +301,9 @@ private class DocGenGuidedSigningTest {
         // it must publish DocGen_Field_Writeback__e itself. Before the fix it didn't, so
         // signer form-field writeback silently no-op'd for every drawn signature. Driving
         // the real save method inside start/stopTest flushes the event through the trigger.
-        Id tplId = createTaggedTemplate();
+        // The {?wbdesc} tag is placed in the document: an input whose tag is not placed
+        // is hidden from the signer and so is never written back (#601).
+        Id tplId = createTaggedTemplate('<p>Note: {?wbdesc}</p>');
         update new DocGen_Template__c(
             Id = tplId,
             Form_Fields_Config__c = '{"formFields":[{"key":"wbdesc","fieldApiName":"Description","type":"text","writeback":true}]}'

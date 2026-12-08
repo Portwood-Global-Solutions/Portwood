@@ -6790,12 +6790,12 @@ private class DocGenSignatureTests {
     }
 
     // An input whose {?key} tag is not placed in the frozen document is not shown and
-    // not required — unless it Writes Back or goes On Certificate.
+    // not required, whatever its Write Back or On Certificate settings.
     private static final String PLACEMENT_CFG =
         '{"formFields":[' +
         '{"key":"shown","type":"text"},' +
         '{"key":"hidden","type":"text","required":true},' +
-        '{"key":"wb","type":"text","fieldApiName":"Description","writeback":true}]}';
+        '{"key":"wb","type":"text","fieldApiName":"Description","writeback":true,"listOnCertificate":true}]}';
 
     private static Id setupPlacementRequest() {
         Id reqId = setupFormFieldRequest(PLACEMENT_CFG);
@@ -6817,9 +6817,9 @@ private class DocGenSignatureTests {
             keys.add((String) ((Map<String, Object>) o).get('key'));
         }
         System.assertEquals(
-            new Set<String>{ 'shown', 'wb' },
+            new Set<String>{ 'shown' },
             keys,
-            'unplaced plain input hidden; unplaced Write Back input kept'
+            'unplaced inputs hidden, including one with Write Back and On Certificate on'
         );
     }
 
@@ -6829,13 +6829,21 @@ private class DocGenSignatureTests {
         DocGen_Signer__c s = [SELECT Id FROM DocGen_Signer__c WHERE Secure_Token__c = :FF_TOKEN LIMIT 1];
         Test.startTest();
         // "hidden" is required but was never shown, and a value sent for it is dropped.
-        DocGenSignatureController.captureFormFieldData(s.Id, reqId, FF_TOKEN, '{"shown":"A","hidden":"SNEAK"}');
+        // "wb" (Write Back + On Certificate) was never shown either, so it is not saved
+        // and so is never written back or listed on the certificate.
+        DocGenSignatureController.captureFormFieldData(
+            s.Id,
+            reqId,
+            FF_TOKEN,
+            '{"shown":"A","hidden":"SNEAK","wb":"SNEAK"}'
+        );
         Test.stopTest();
         Map<String, Object> stored = (Map<String, Object>) JSON.deserializeUntyped(
             [SELECT Field_Data_Json__c FROM DocGen_Signer__c WHERE Id = :s.Id].Field_Data_Json__c
         );
         System.assertEquals('A', stored.get('shown'));
         System.assert(!stored.containsKey('hidden'), 'an unplaced input is neither required nor saved');
+        System.assert(!stored.containsKey('wb'), 'an unplaced Write Back input is not saved');
     }
 
     @IsTest

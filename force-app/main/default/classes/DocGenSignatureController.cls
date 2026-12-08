@@ -1023,8 +1023,8 @@ public without sharing class DocGenSignatureController {
             List<DocGenFieldWritebackService.FormFieldDef> allDefs = DocGenFieldWritebackService.parseConfig(
                 DocGenFieldWritebackService.requestConfig(parentReq)
             );
-            // Inputs whose {?key} tag is not placed in the document are hidden too
-            // (unless they Write Back or go On Certificate — see shownDefs).
+            // Inputs whose {?key} tag is not placed in the document are hidden too,
+            // whatever their toggles (see shownDefs).
             List<DocGenFieldWritebackService.FormFieldDef> myDefs = allDefs.isEmpty()
                 ? allDefs
                 : DocGenFieldWritebackService.shownDefs(
