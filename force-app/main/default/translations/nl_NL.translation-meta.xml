@@ -64,4 +64,8 @@
         <label>Zoek hierboven naar een record om te beginnen.</label>
         <name>DocGenRunner_ChooseRecordPrompt</name>
     </customLabels>
+    <customLabels>
+        <label>Uitvoerformaat</label>
+        <name>DocGenRunner_OutputFormat</name>
+    </customLabels>
 </Translations>

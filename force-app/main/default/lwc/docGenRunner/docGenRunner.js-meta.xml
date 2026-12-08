@@ -4,7 +4,7 @@
     <isExposed>true</isExposed>
     <masterLabel>Portwood Runner</masterLabel>
     <description
-    >Generate documents from any record — PDF, Word, Excel, PowerPoint. Works on desktop and mobile.</description>
+    >Generate documents from any record — PDF, HTML, Word, Excel, PowerPoint. Works on desktop and mobile.</description>
     <targets>
         <target>lightning__RecordPage</target>
         <target>lightning__AppPage</target>

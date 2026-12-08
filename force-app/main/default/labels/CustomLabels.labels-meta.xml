@@ -41,6 +41,14 @@
         <value>Output Destination</value>
     </labels>
     <labels>
+        <fullName>DocGenRunner_OutputFormat</fullName>
+        <categories>DocGenRunner</categories>
+        <language>en_US</language>
+        <protected>false</protected>
+        <shortDescription>Runner output format label</shortDescription>
+        <value>Output Format</value>
+    </labels>
+    <labels>
         <fullName>DocGenRunner_CreateDocument</fullName>
         <categories>DocGenRunner</categories>
         <language>en_US</language>

@@ -4,7 +4,7 @@ Choose based on what you want to make and where you prefer to design it.
 | ---------------------------------------------------- | ------------------------------------------ | ------------- |
 | Place text and pictures visually on a page           | **Canvas** — Beta                          | PDF           |
 | Keep editing my design in Microsoft Word             | **Word** (`.docx`)                         | PDF or Word   |
-| Use Google Docs, exported HTML, or the HTML designer | **HTML** (`.html`, `.htm`, or an HTML ZIP) | PDF           |
+| Use Google Docs, exported HTML, or the HTML designer | **HTML** (`.html`, `.htm`, or an HTML ZIP) | PDF or HTML   |
 | Fill an existing PDF form's fields                   | **PDF** — in testing                       | PDF           |
 | Fill a spreadsheet                                   | **Excel** (`.xlsx` or `.xlsm`) — Alpha     | Excel         |
 | Fill a slide deck                                    | **PowerPoint** (`.pptx`) — Alpha           | PowerPoint    |
@@ -21,6 +21,8 @@ Use **HTML** or **Word** for letters, contracts, and documents where paragraphs 
 Choose **PDF** when people should receive a finished document. Choose **Word** when they need to continue editing it.
 
 A Word template can have a default output format. If **Lock Output Format** is off, supported generation tools can override that choice. Lock it when users should receive only the selected format.
+
+For an **HTML-source template**, the Runner's **Download** destination also offers **HTML** alongside PDF. Salesforce ContentVersion images, including generated charts, are embedded in the downloaded file. Other linked images and fonts may still require Salesforce or network access. **Save to Record** and **Save & Download** continue to use the template's saved output format. HTML download currently requires a dataset that fits normal generation; choose PDF for very large related-record sets.
 
 #### What Beta, Alpha, and testing mean
 
