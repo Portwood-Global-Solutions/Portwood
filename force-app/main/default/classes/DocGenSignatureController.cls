@@ -344,6 +344,28 @@ public without sharing class DocGenSignatureController {
         List<DocGenFieldWritebackService.FormFieldDef> defs = DocGenFieldWritebackService.parseConfig(
             DocGenFieldWritebackService.requestConfig(reqs[0])
         );
+        // #601 — a signer may only answer the inputs they own; any other signer's
+        // keys in the payload are dropped by validateAndClean, so answers can never
+        // overwrite each other. Required-ness is likewise enforced only on own inputs.
+        if (!defs.isEmpty()) {
+            Set<String> placed = DocGenFieldWritebackService.placedKeys(requestId, defs);
+            defs = DocGenFieldWritebackService.defsForSigner(
+                defs,
+                DocGenFieldWritebackService.loadSignersInOrder(requestId),
+                signerId
+            );
+            if (placed != null && placed.contains(DocGenFieldWritebackService.PLACEMENT_UNKNOWN)) {
+                // The frozen document exists but could not be read here (e.g. not enough
+                // heap alongside the signed PDF). Never block signing on an input the page
+                // may have hidden: skip required inputs absent from the payload.
+                defs = keepSubmittedOrOptional(defs, formFieldJson);
+            } else {
+                // Same rule the signing page was served by: unplaced inputs were hidden,
+                // so they are neither required nor saved. Null (no frozen document)
+                // keeps every input, exactly as the page showed them.
+                defs = DocGenFieldWritebackService.shownDefs(defs, placed);
+            }
+        }
         // validateAndClean enforces required + coerces + drops unknown keys, and
         // returns null when there are no configured form fields.
         Map<String, Object> clean = DocGenFieldWritebackService.validateAndClean(defs, formFieldJson);
@@ -361,6 +383,33 @@ public without sharing class DocGenSignatureController {
             'Save signer form fields',
             signerId
         );
+    }
+
+    // Inputs that are optional, or whose key the signing page submitted. Used only when
+    // placement is unknown, so a required input the page hid can never block signing.
+    @TestVisible
+    private static List<DocGenFieldWritebackService.FormFieldDef> keepSubmittedOrOptional(
+        List<DocGenFieldWritebackService.FormFieldDef> defs,
+        String formFieldJson
+    ) {
+        Set<String> submitted = new Set<String>();
+        if (String.isNotBlank(formFieldJson)) {
+            try {
+                Object parsed = JSON.deserializeUntyped(formFieldJson);
+                if (parsed instanceof Map<String, Object>) {
+                    submitted = ((Map<String, Object>) parsed).keySet();
+                }
+            } catch (Exception e) {
+                return defs; // validateAndClean reports the malformed payload
+            }
+        }
+        List<DocGenFieldWritebackService.FormFieldDef> kept = new List<DocGenFieldWritebackService.FormFieldDef>();
+        for (DocGenFieldWritebackService.FormFieldDef def : defs) {
+            if (!def.required || submitted.contains(def.key)) {
+                kept.add(def);
+            }
+        }
+        return kept;
     }
 
     /**
@@ -964,11 +1013,31 @@ public without sharing class DocGenSignatureController {
         // Signer form fields (public-safe projection — key/label/type/required/choices
         // only). The writeback flags + base-field API names from the config never
         // leave the server; the writeback allowlist is re-derived at completion.
+        // #601 — only the inputs THIS signer owns (assigned role / position, else the
+        // first signer), each pre-filled with the related record's current value of its
+        // Mapped Field so the signer can confirm or edit it.
         if (parentReq.Template__c != null && parentReq.Template__r != null) {
-            // #539 — serve the configuration captured at send time (falls back to the live
-            // template for requests sent before snapshots).
-            res.formFields = DocGenFieldWritebackService.publicFormFields(
+            // #539 — read the configuration captured at send time (falls back to the live
+            // template for requests sent before snapshots), so a key renamed or an input
+            // reassigned after sending cannot change what this signer is served.
+            List<DocGenFieldWritebackService.FormFieldDef> allDefs = DocGenFieldWritebackService.parseConfig(
                 DocGenFieldWritebackService.requestConfig(parentReq)
+            );
+            // Inputs whose {?key} tag is not placed in the document are hidden too,
+            // whatever their toggles (see shownDefs).
+            List<DocGenFieldWritebackService.FormFieldDef> myDefs = allDefs.isEmpty()
+                ? allDefs
+                : DocGenFieldWritebackService.shownDefs(
+                      DocGenFieldWritebackService.defsForSigner(
+                          allDefs,
+                          DocGenFieldWritebackService.loadSignersInOrder(parentReq.Id),
+                          signer.Id
+                      ),
+                      DocGenFieldWritebackService.placedKeys(parentReq.Id, allDefs)
+                  );
+            res.formFields = DocGenFieldWritebackService.publicFormFields(
+                myDefs,
+                DocGenFieldWritebackService.prefillValues(myDefs, parentReq.Related_Record_Id__c)
             );
         }
 
@@ -3901,7 +3970,9 @@ public without sharing class DocGenSignatureController {
                 Signature_Request__c,
                 Signature_Request__r.Template__r.Name,
                 Signature_Request__r.Original_Document_CV_Id__c,
-                Signature_Request__r.Document_Title_Format__c
+                Signature_Request__r.Document_Title_Format__c,
+                Signature_Request__r.Template__r.Form_Fields_Config__c,
+                Signature_Request__r.Form_Fields_Snapshot__c
             FROM DocGen_Signer__c
             WHERE Secure_Token__c = :token
             WITH SYSTEM_MODE
@@ -3928,12 +3999,13 @@ public without sharing class DocGenSignatureController {
                 'Status__c',
                 'PIN_Verified_At__c',
                 'Sort_Order__c',
-                'Signature_Request__c'
+                'Signature_Request__c',
+                'Field_Data_Json__c'
             }
         );
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signer__c> allSigners = [
-            SELECT Id, Signer_Name__c, Role_Name__c, Signer_Email__c, Status__c, PIN_Verified_At__c
+            SELECT Id, Signer_Name__c, Role_Name__c, Signer_Email__c, Status__c, PIN_Verified_At__c, Field_Data_Json__c
             FROM DocGen_Signer__c
             WHERE Signature_Request__c = :reqId
             WITH SYSTEM_MODE
@@ -3993,6 +4065,42 @@ public without sharing class DocGenSignatureController {
             );
         }
 
+        // #601 — Form Field Responses for the drawn certificate. Each signer input is owned
+        // by one signer, so the completing signer's browser only holds its OWN answers; the
+        // other signers' saved answers (Field_Data_Json__c) are attached to their roster
+        // entries here so the certificate can list every signer's responses, as the server
+        // certificate does (DocGenSignatureService). Only fields flagged "On Certificate", and
+        // only once every other signer has signed: the certificate is drawn only then, and
+        // these are exactly the values that certificate shows to every party.
+        if (othersUnsigned == 0) {
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Template__c.sObjectType,
+                new Set<String>{ 'Form_Fields_Config__c' }
+            );
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Signature_Request__c.sObjectType,
+                new Set<String>{ 'Form_Fields_Snapshot__c' }
+            );
+            // #539 — list answers by the configuration captured when the request was sent.
+            String formConfig = me[0].Signature_Request__r != null
+                ? DocGenFieldWritebackService.requestConfig(me[0].Signature_Request__r)
+                : null;
+            List<DocGenFieldWritebackService.FormFieldDef> certDefs = new List<DocGenFieldWritebackService.FormFieldDef>();
+            for (DocGenFieldWritebackService.FormFieldDef def : DocGenFieldWritebackService.parseConfig(formConfig)) {
+                if (def.listOnCertificate == true) {
+                    certDefs.add(def);
+                }
+            }
+            if (!certDefs.isEmpty()) {
+                for (Integer i = 0; i < allSigners.size(); i++) {
+                    // The completing signer's answers are not saved yet; its browser adds them.
+                    if (allSigners[i].Id != myId) {
+                        roster[i].put('formFields', certificateAnswers(allSigners[i], certDefs));
+                    }
+                }
+            }
+        }
+
         return new Map<String, Object>{
             'documentTitle' => docTitle,
             'requestId' => reqId,
@@ -4004,5 +4112,54 @@ public without sharing class DocGenSignatureController {
             // cert then omits the link (file-drop verification still works).
             'verifyUrl' => DocGenSignatureService.buildVerifyUrl(reqId)
         };
+    }
+
+    /**
+     * #601 — one signer's "On Certificate" answers as [{label, value}] rows for the drawn
+     * certificate. Mirrors the server certificate (DocGenSignatureService): only the inputs
+     * this signer answered (their saved payload carries exactly the keys they own), with
+     * checkboxes shown as Yes/No.
+     */
+    @TestVisible
+    private static List<Map<String, Object>> certificateAnswers(
+        DocGen_Signer__c signer,
+        List<DocGenFieldWritebackService.FormFieldDef> certDefs
+    ) {
+        List<Map<String, Object>> rows = new List<Map<String, Object>>();
+        if (signer == null || String.isBlank(signer.Field_Data_Json__c) || certDefs == null) {
+            return rows;
+        }
+        Map<String, Object> vals;
+        try {
+            Object parsed = JSON.deserializeUntyped(signer.Field_Data_Json__c);
+            if (!(parsed instanceof Map<String, Object>)) {
+                return rows;
+            }
+            vals = (Map<String, Object>) parsed;
+        } catch (Exception e) {
+            return rows; // unparseable payload: list no answers for this signer
+        }
+        for (DocGenFieldWritebackService.FormFieldDef def : certDefs) {
+            if (!vals.containsKey(def.key)) {
+                continue;
+            }
+            Object raw = vals.get(def.key);
+            String display;
+            if (def.type == 'checkbox') {
+                Boolean checked = raw instanceof Boolean
+                    ? (Boolean) raw
+                    : (raw != null && String.valueOf(raw).equalsIgnoreCase('true'));
+                display = checked ? 'Yes' : 'No';
+            } else {
+                display = raw == null ? '' : String.valueOf(raw);
+            }
+            rows.add(
+                new Map<String, Object>{
+                    'label' => String.isNotBlank(def.label) ? def.label : def.key,
+                    'value' => display
+                }
+            );
+        }
+        return rows;
     }
 }

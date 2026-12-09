@@ -305,9 +305,9 @@ public without sharing class DocGenSignatureService {
         }
 
         // Form Field Responses — list configured fields flagged listOnCertificate,
-        // attributed PER SIGNER. Each signer fills the same template-scoped fields
-        // independently (their values live on DocGen_Signer__c.Field_Data_Json__c), so
-        // the certificate shows each signer's own answers. Single signer → a flat
+        // attributed PER SIGNER. Each input is owned by one signer (#601) and their
+        // values live on DocGen_Signer__c.Field_Data_Json__c, so the certificate
+        // shows each signer's own answers. Single signer → a flat
         // label:value list with no signer header (unchanged appearance). Multiple
         // signers → a per-signer sub-heading before each set. The merged formValues
         // param is intentionally not used here (it would be ambiguous across signers).
@@ -357,7 +357,15 @@ public without sharing class DocGenSignatureService {
                             who.escapeHtml4() +
                             '</td></tr>';
                     }
+                    String signerRows = '';
                     for (DocGenFieldWritebackService.FormFieldDef def : shown) {
+                        // #601 — list only the inputs this signer was given (their saved
+                        // payload carries exactly those keys). An input owned by another
+                        // signer, or one hidden because its {?key} tag is not placed in
+                        // the document, is not listed.
+                        if (!sVals.containsKey(def.key)) {
+                            continue;
+                        }
                         Object raw = sVals.get(def.key);
                         String display;
                         if (def.type == 'checkbox') {
@@ -369,13 +377,16 @@ public without sharing class DocGenSignatureService {
                             display = raw == null ? '' : String.valueOf(raw);
                         }
                         String fieldLabel = String.isNotBlank(def.label) ? def.label : def.key;
-                        fieldRows +=
+                        signerRows +=
                             '<tr><td style="width:140px;padding:3px 0;font-weight:bold;color:#555;vertical-align:top;">' +
                             fieldLabel.escapeHtml4() +
                             ':</td>';
-                        fieldRows += '<td style="padding:3px 0;">' + display.escapeHtml4() + '</td></tr>';
+                        signerRows += '<td style="padding:3px 0;">' + display.escapeHtml4() + '</td></tr>';
                     }
-                    anyRendered = true;
+                    if (signerRows.length() > 0) {
+                        fieldRows += signerRows;
+                        anyRendered = true;
+                    }
                 }
                 if (anyRendered) {
                     html += '<tr><td colspan="2" style="padding-top:16px;padding-bottom:6px;font-size:10pt;font-weight:bold;border-bottom:1px solid #ddd;">Form Field Responses</td></tr>';

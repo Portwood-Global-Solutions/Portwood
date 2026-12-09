@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased — Signer inputs on multi-signer requests
+
+Signer inputs now work on documents with more than one signer. Each input belongs to one signer, so answers no longer overwrite each other in the signed PDF. Inputs can start with the record's current value and save the signer's answer back to the record. [Issue #601](https://github.com/Portwood-Global-Solutions/Portwood/issues/601)
+
+### Fixed
+
+- **Answers no longer overwrite each other (#601).** Each signer input belongs to one signer, chosen by signature role or by position in signing order in the new **Signer** column on **Signer Inputs**. The default is Signer 1, the first signer. Only that signer sees the input, must fill it if it is required, and can save it, and its `{?key}` tag shows that signer's answer. Before, every signer was shown every input. The signed PDF stamped every signer's answer at the same spot, and the last signer's answer replaced the others.
+- **Write Back works on multi-signer requests (#601).** Each mapped field receives the answer of the signer who owns the input. Before, write back was skipped whenever a request had more than one signer.
+- **No highlighted bar under a stamped answer (#601).** The hidden placeholder that marks where an answer goes is now drawn at 1px. At full size it showed as a bar behind the value when the PDF text was selected or searched.
+- **Inputs that aren't placed are no longer shown (#601).** An input whose `{?key}` tag isn't in the document is hidden, whatever its **Required**, **Write Back** and **On Certificate** settings. It is not asked for, not written back and not listed on the certificate. Requests from templates that use only the `{#Signatures}` loop still show every input.
+- Turning on **Write Back** no longer clears a mapped field that can be written to.
+- **The certificate lists every signer's answers (#601).** On a multi-signer request, the Certificate of Completion now shows each signer's **On Certificate** answers under that signer's name and role. Before, it listed only the answers of the last signer, the one whose browser finished the document. A request with one signer shows the same flat list as before.
+- **Answers appear on the document right after Continue (#601).** When a signer fills in **Your information** and selects **Continue**, each answer now shows on the document at once, in its `{?key}` spot. Before, the spot stayed blank until the next signer opened the document or the signed PDF was generated. The answer that is saved and stamped into the PDF is unchanged. This works on the signing page and in **Portwood: Sign in Flow**.
+
+### Added
+
+- **Pre-fill from the mapped field (#601).** An input with a **Mapped Field** and **Write Back** on opens with the related record's current value. The signer can change it, and the change is saved back to the record. A blank field is left for the signer to fill, and clearing a pre-filled value does not blank the record. Inputs without **Write Back** start empty, so a record value is shown to an external signer only when their answer is meant to update it. Only the value is sent to the signing page, never the field name.
+- The template editor warns when a template has two or more signer roles and inputs are still assigned to Signer 1.
+- New end-to-end script `scripts/e2e-06e-signer-inputs.apex` in the QA sequence. It checks per-signer inputs, hidden unplaced inputs, pre-fill, answers from the right signer, and multi-signer write back.
+- More test coverage for the signing classes. New tests check that the certificate gets the other signers' answers only once everyone else has signed, and that missing or malformed saved answers are skipped.
+
+### Changed
+
+- On multi-signer requests, the signing certificate groups answers by signer. Each signer's answers come only from the inputs assigned to that signer.
+- **Existing templates:** an input with no signer chosen now goes to the first signer only. Before, every signer saw it. Open **Signer Inputs** and choose a signer for any input meant for someone else.
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage
