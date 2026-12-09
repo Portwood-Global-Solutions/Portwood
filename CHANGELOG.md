@@ -16,10 +16,10 @@ Signer inputs now work on documents with more than one signer. Each input belong
 
 ### Added
 
-- **Pre-fill from the mapped field (#601).** An input with a **Mapped Field** opens with the related record's current value. The signer can change it, and **Write Back** saves the change. A blank field is left for the signer to fill, and clearing a pre-filled value does not blank the record. Only the value is sent to the signing page, never the field name.
+- **Pre-fill from the mapped field (#601).** An input with a **Mapped Field** and **Write Back** on opens with the related record's current value. The signer can change it, and the change is saved back to the record. A blank field is left for the signer to fill, and clearing a pre-filled value does not blank the record. Inputs without **Write Back** start empty, so a record value is shown to an external signer only when their answer is meant to update it. Only the value is sent to the signing page, never the field name.
 - The template editor warns when a template has two or more signer roles and inputs are still assigned to Signer 1.
 - New end-to-end script `scripts/e2e-06e-signer-inputs.apex` in the QA sequence. It checks per-signer inputs, hidden unplaced inputs, pre-fill, answers from the right signer, and multi-signer write back.
-- More test coverage for the signing classes: signature controller 94%, sender controller 97%, writeback service over 99%. New tests check that the certificate gets the other signers' answers only once everyone else has signed, and that missing or malformed saved answers are skipped.
+- More test coverage for the signing classes. New tests check that the certificate gets the other signers' answers only once everyone else has signed, and that missing or malformed saved answers are skipped.
 
 ### Changed
 
