@@ -1,6 +1,29 @@
 # Changelog
 
-## Unreleased
+## Unreleased — Manage signature requests from the record page, and correct a signer's email
+
+Portwood Admins can now see and manage a record's signature requests without leaving the record, and fix a mistyped signer email without revoking the whole request. [Issue #404](https://github.com/Portwood-Global-Solutions/Portwood/issues/404)
+
+### Added
+
+- **Signature requests on the record page (#404).** A new **Portwood Signature Requests**
+  component for Lightning record pages lists the signature requests sent from that record,
+  newest first. Each request shows its status, created and expiry dates and email delivery
+  status, and each signer's name, role, status and email. Portwood Admins can view a request,
+  **Resend** it or **Revoke** it. Resend sends new links only to the signers whose turn it is
+  and makes their previous links stop working. Add the component to a page in Lightning App
+  Builder, where it's listed under Custom.
+- **Correct a signer's email and resend (#404).** On an active, unexpired request,
+  **Correct email** replaces a pending signer's address and sends a new link to the corrected
+  address only. The old link and any verification code stop working. An email that was already
+  delivered can't be recalled, but its link no longer opens the request. In a sequential
+  request, a signer whose turn hasn't come yet is emailed at the corrected address when it
+  does, and the signing order doesn't change. Other signers, including anyone who has already
+  signed, are untouched. A signer who has already completed a field can't be corrected:
+  revoke the request and send a new one instead.
+- **A record of every email correction (#404).** Each correction is saved as a **Portwood
+  Signer Email Change** with the old address, the new address, who made the change and when.
+  The Portwood Admin permission set can read these records but not edit or delete them.
 
 ## v3.62.0 — Resend and revoke signatures, reusable terms and snippets, PDF merge Flow action, and version-activation fixes
 
