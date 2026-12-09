@@ -2045,9 +2045,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         }
 
         Map<String, String> pdfImages = buildPdfImageMap(mr, templateId);
-        if (mr.processedXmlEntries.containsKey('word/styles.xml')) {
-            DocGenHtmlRenderer.stylesXml = mr.processedXmlEntries.get('word/styles.xml');
-        }
+        setStylesXml(mr);
         setNumberingXml(mr);
         applyWatermarkOverride(templateId);
         String html = DocGenHtmlRenderer.convertToHtml(combineXmlWithHeadersFooters(mr), pdfImages);
@@ -2535,9 +2533,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
 
                 // Build image map — image CVs were inserted above so SOQL can find them
                 Map<String, String> pdfImages = buildPdfImageMap(htmlMr, templateId);
-                if (htmlMr.processedXmlEntries.containsKey('word/styles.xml')) {
-                    DocGenHtmlRenderer.stylesXml = htmlMr.processedXmlEntries.get('word/styles.xml');
-                }
+                setStylesXml(htmlMr);
                 setNumberingXml(htmlMr);
                 applyWatermarkOverride(templateId);
 
@@ -2978,10 +2974,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             }
 
             Map<String, String> pdfImages = buildPdfImageMap(mr, templateId);
-            // Pass styles.xml to renderer for dynamic table style resolution
-            if (mr.processedXmlEntries != null && mr.processedXmlEntries.containsKey('word/styles.xml')) {
-                DocGenHtmlRenderer.stylesXml = mr.processedXmlEntries.get('word/styles.xml');
-            }
+            setStylesXml(mr);
             setNumberingXml(mr);
             applyWatermarkOverride(templateId);
             String sourceXml = combineXmlWithHeadersFooters(mr);
@@ -3056,6 +3049,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             }
         }
 
+        setStylesXml(mr);
         setNumberingXml(mr);
         applyWatermarkOverride(templateId);
         String sourceXml = combineXmlWithHeadersFooters(mr);
@@ -3124,6 +3118,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             }
         }
 
+        setStylesXml(mr);
         setNumberingXml(mr);
         applyWatermarkOverride(templateId);
         String html = DocGenHtmlRenderer.convertToHtml(combineXmlWithHeadersFooters(mr), mergedMap);
@@ -3361,6 +3356,24 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
      * Sets DocGenHtmlRenderer.numberingXml from the template's word/numbering.xml
      * passthrough entry, enabling accurate numbered vs bullet list detection.
      */
+    private static String extractStylesXml(MergeResult mr) {
+        if (mr == null) {
+            return null;
+        }
+        if (mr.processedXmlEntries != null && mr.processedXmlEntries.containsKey('word/styles.xml')) {
+            return mr.processedXmlEntries.get('word/styles.xml');
+        }
+        if (mr.passthroughEntries != null && mr.passthroughEntries.containsKey('word/styles.xml')) {
+            Blob stylesBlob = mr.passthroughEntries.get('word/styles.xml');
+            return stylesBlob != null ? stylesBlob.toString() : null;
+        }
+        return null;
+    }
+
+    private static void setStylesXml(MergeResult mr) {
+        DocGenHtmlRenderer.stylesXml = extractStylesXml(mr);
+    }
+
     private static void setNumberingXml(MergeResult mr) {
         DocGenHtmlRenderer.numberingXml = null;
         if (mr.passthroughEntries != null && mr.passthroughEntries.containsKey('word/numbering.xml')) {
@@ -3793,9 +3806,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         DocGenHtmlRenderer.customMarginsOverride = mr.customMargins;
         try {
             Map<String, String> pdfImages = buildPdfImageMap(mr, templateId);
-            if (mr.processedXmlEntries != null && mr.processedXmlEntries.containsKey('word/styles.xml')) {
-                DocGenHtmlRenderer.stylesXml = mr.processedXmlEntries.get('word/styles.xml');
-            }
+            setStylesXml(mr);
             setNumberingXml(mr);
             applyWatermarkOverride(templateId);
             return DocGenHtmlRenderer.convertToHtml(combineXmlWithHeadersFooters(mr), pdfImages);
@@ -12231,11 +12242,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         // convertToHtml immediately after. Also return the XMLs in the map so async callers
         // (queueables) can re-prime right before their convertToHtml call — statics can
         // silently fail to survive intermediate calls in some async execution contexts.
-        String stylesXml = null;
+        String stylesXml = extractStylesXml(mr);
         String numberingXml = null;
-        if (mr.processedXmlEntries != null && mr.processedXmlEntries.containsKey('word/styles.xml')) {
-            stylesXml = mr.processedXmlEntries.get('word/styles.xml');
-        }
         if (mr.passthroughEntries != null && mr.passthroughEntries.containsKey('word/numbering.xml')) {
             numberingXml = mr.passthroughEntries.get('word/numbering.xml').toString();
         }
