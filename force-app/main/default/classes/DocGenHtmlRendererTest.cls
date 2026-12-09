@@ -3524,13 +3524,28 @@ private class DocGenHtmlRendererTest {
                 '</w:body></w:document>';
 
             String body = DocGenHtmlRenderer.convertToHtml(xml).substringAfter('<body>');
-            System.assertEquals(1, body.countMatches('background-color:#D9D9D9'), 'Consecutive styled paragraphs should share one shaded container');
+            System.assertEquals(
+                1,
+                body.countMatches('background-color:#D9D9D9'),
+                'Consecutive styled paragraphs should share one shaded container'
+            );
             System.assertEquals(1, body.countMatches('border-top:'), 'Consecutive group should emit one top border');
-            System.assertEquals(1, body.countMatches('border-bottom:'), 'Consecutive group should emit one bottom border');
+            System.assertEquals(
+                1,
+                body.countMatches('border-bottom:'),
+                'Consecutive group should emit one bottom border'
+            );
             System.assert(body.contains('padding-top:6pt'), 'Should honor w:space on top border');
             System.assert(body.contains('padding-bottom:6pt'), 'Should honor w:space on bottom border');
-            System.assert(body.contains('margin-left:18.00pt'), 'Should inherit shared left indentation onto group: ' + body);
-            System.assertEquals(4, body.countMatches('text-align:center'), 'All lines including style-only ones should inherit center alignment');
+            System.assert(
+                body.contains('margin-left:18.00pt'),
+                'Should inherit shared left indentation onto group: ' + body
+            );
+            System.assertEquals(
+                4,
+                body.countMatches('text-align:center'),
+                'All lines including style-only ones should inherit center alignment'
+            );
         } finally {
             DocGenHtmlRenderer.stylesXml = null;
         }
@@ -3563,13 +3578,25 @@ private class DocGenHtmlRendererTest {
             String secondP = body.substringBetween('Inherited</p>', 'Overridden</p>');
             String thirdP = body.substringAfter('Overridden</p>');
 
-            System.assert(firstP.contains('background-color:#CCE5FF'), 'Child style fill should override parent style fill');
+            System.assert(
+                firstP.contains('background-color:#CCE5FF'),
+                'Child style fill should override parent style fill'
+            );
             System.assert(firstP.contains('text-align:center'), 'Child style should inherit parent alignment');
-            System.assert(firstP.contains('margin-left:36.00pt'), 'Child style should inherit parent indentation: ' + firstP);
+            System.assert(
+                firstP.contains('margin-left:36.00pt'),
+                'Child style should inherit parent indentation: ' + firstP
+            );
             System.assert(firstP.contains('color:#222222'), 'Child style should inherit parent text color');
 
-            System.assert(secondP.contains('text-align:left') && !secondP.contains('text-align:center'), 'Inline jc should override style jc');
-            System.assert(secondP.contains('background-color:#FFFFFF') && !secondP.contains('#CCE5FF'), 'Inline shd should override style shd');
+            System.assert(
+                secondP.contains('text-align:left') && !secondP.contains('text-align:center'),
+                'Inline jc should override style jc'
+            );
+            System.assert(
+                secondP.contains('background-color:#FFFFFF') && !secondP.contains('#CCE5FF'),
+                'Inline shd should override style shd'
+            );
             System.assert(!thirdP.contains('background-color:'), 'Inline auto shd should suppress style shading');
         } finally {
             DocGenHtmlRenderer.stylesXml = null;

@@ -1798,10 +1798,7 @@ public with sharing class DocGenHtmlRenderer {
                                 break;
                             }
                             String nextPPr = resolveEffectiveParagraphPPr(extractElement(elements[j], 'w:pPr'));
-                            if (
-                                !isBoxGroupCandidate(elements[j], nextPPr) ||
-                                computeBoxGroupKey(nextPPr) != boxKey
-                            ) {
+                            if (!isBoxGroupCandidate(elements[j], nextPPr) || computeBoxGroupKey(nextPPr) != boxKey) {
                                 break;
                             }
                             boxParagraphs.add(elements[j]);
@@ -2310,7 +2307,11 @@ public with sharing class DocGenHtmlRenderer {
             childrenHtml += processParagraph(boxParagraphs[k], images, innerPPr);
         }
 
-        return '<div' + (String.isNotBlank(divStyle) ? ' style="' + divStyle + '"' : '') + '>' + childrenHtml + '</div>';
+        return '<div' +
+            (String.isNotBlank(divStyle) ? ' style="' + divStyle + '"' : '') +
+            '>' +
+            childrenHtml +
+            '</div>';
     }
 
     private static String stripBoxPropertiesFromPPr(
@@ -2392,7 +2393,9 @@ public with sharing class DocGenHtmlRenderer {
             : resolveEffectiveParagraphPPr(extractElement(pXml, 'w:pPr'));
         if (String.isNotBlank(pPr)) {
             style = applyBorderSpacePadding(parseParagraphStyle(pPr), pPr);
-            isRtl = isOoxmlOnOffElementTrue(pPr, 'w:bidi') || (isDefaultStyleRtl() && extractElement(pPr, 'w:bidi') == null);
+            isRtl =
+                isOoxmlOnOffElementTrue(pPr, 'w:bidi') ||
+                (isDefaultStyleRtl() && extractElement(pPr, 'w:bidi') == null);
 
             // Check for heading style
             String pStyleVal = extractAttr(pPr, 'w:pStyle', 'w:val');
