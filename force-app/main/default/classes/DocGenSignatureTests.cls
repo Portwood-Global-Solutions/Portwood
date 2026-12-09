@@ -6598,28 +6598,116 @@ private class DocGenSignatureTests {
         signer.PIN_Verified_At__c = System.now();
         update signer;
 
-        Boolean threw = false;
         Test.startTest();
-        try {
-            DocGenSignatureController.saveSignature(
-                signer.Secure_Token__c,
-                ''.leftPad(256, 'X'),
-                true,
-                '1.2.3.4',
-                'UA',
-                '{}'
-            );
-        } catch (Exception e) {
-            threw = true;
-        }
+        DocGenSignatureController.SaveSignatureResult res = DocGenSignatureController.saveSignature(
+            signer.Secure_Token__c,
+            ''.leftPad(256, 'X'),
+            true,
+            '1.2.3.4',
+            'UA',
+            '{}'
+        );
         Test.stopTest();
 
-        System.assert(threw, 'A failed signer update must produce a visible error');
+        System.assertEquals(false, res.success, 'A failed signer update must fail gracefully');
+        System.assertEquals(
+            'Your signature could not be saved. Please try again or contact the sender.',
+            res.message,
+            'Technical DML errors must surface safe generic text instead of Script-thrown exception'
+        );
         System.assertNotEquals('Signed', [SELECT Status__c FROM DocGen_Signer__c WHERE Id = :signer.Id].Status__c);
         System.assertEquals(
             1,
             [SELECT COUNT() FROM DocGen_Error_Log__c WHERE Operation__c = 'Finalize signer'],
             'The failed DML result must be recorded for administrators'
+        );
+    }
+
+    @IsTest
+    static void pdfSignatureDmlFailure_returnsSafeMessageAndLogs() {
+        DocGen_Signer__c signer = getTestSigner();
+        signer.PIN_Verified_At__c = System.now();
+        update signer;
+
+        Test.startTest();
+        DocGenSignatureController.SavePdfSignatureResult res = DocGenSignatureController.savePdfSignature(
+            signer.Secure_Token__c,
+            ''.leftPad(256, 'X'),
+            true,
+            '1.2.3.4',
+            'UA',
+            '{}'
+        );
+        Test.stopTest();
+
+        System.assertEquals(false, res.success, 'Failed PDF save must set success=false');
+        System.assertEquals('Your signature could not be saved. Please try again or contact the sender.', res.message);
+        System.assertNotEquals('Signed', [SELECT Status__c FROM DocGen_Signer__c WHERE Id = :signer.Id].Status__c);
+        System.assertEquals(1, [SELECT COUNT() FROM DocGen_Error_Log__c WHERE Operation__c = 'Finalize PDF signer']);
+    }
+
+    @IsTest
+    static void compositedPdfDmlFailure_rollsBackSignerAuditAndLogsError() {
+        Account doomed = new Account(Name = 'Deleted Related Record');
+        insert doomed;
+        Id doomedId = doomed.Id;
+
+        DocGen_Signer__c signer = getTestSigner();
+        signer.PIN_Verified_At__c = System.now();
+        update signer;
+        update new DocGen_Signature_Request__c(
+            Id = signer.Signature_Request__c,
+            Related_Record_Id__c = String.valueOf(doomedId),
+            Status__c = 'Sent'
+        );
+        delete doomed;
+
+        String validB64 = EncodingUtil.base64Encode(Blob.valueOf('%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF'));
+
+        Test.startTest();
+        DocGenSignatureController.SavePdfSignatureResult res = DocGenSignatureController.saveCompositedSignedPdf(
+            signer.Secure_Token__c,
+            validB64,
+            true,
+            '1.2.3.4',
+            'UA',
+            '{}'
+        );
+        Test.stopTest();
+
+        System.assertEquals(false, res.success, 'Mid-transaction DML failure must return success=false');
+        System.assertEquals('Your signature could not be saved. Please try again or contact the sender.', res.message);
+        DocGen_Signer__c afterSigner = [
+            SELECT Status__c, Signature_Data__c
+            FROM DocGen_Signer__c
+            WHERE Id = :signer.Id
+        ];
+        System.assertNotEquals('Signed', afterSigner.Status__c, 'Signer status must roll back cleanly');
+        System.assertEquals(
+            0,
+            [SELECT COUNT() FROM DocGen_Signature_Audit__c WHERE Signer__c = :signer.Id],
+            'Audit row written before the failure must be rolled back so retry succeeds cleanly'
+        );
+        System.assertEquals(
+            'Sent',
+            [SELECT Status__c FROM DocGen_Signature_Request__c WHERE Id = :signer.Signature_Request__c].Status__c
+        );
+        System.assertEquals(
+            1,
+            [SELECT COUNT() FROM DocGen_Error_Log__c WHERE Operation__c = 'Save composited signed PDF'],
+            'Error log inserted after rollback must remain persisted'
+        );
+    }
+
+    @IsTest
+    static void formatSignerDmlMessage_surfacesCustomValidationAndMasksTechnical() {
+        System.assertEquals(
+            'Your signature could not be saved: TEST FLOW: Blocked.',
+            DocGenSignatureController.formatSignerDmlMessage(new List<String>{ 'TEST FLOW: Blocked.' })
+        );
+        System.assertEquals(
+            'Your signature could not be saved. Please try again or contact the sender.',
+            DocGenSignatureController.formatSignerDmlMessage(new List<String>())
         );
     }
 
