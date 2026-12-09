@@ -371,45 +371,40 @@ try {
         System.debug('PLACEMENT UPDATE: FAIL — status: ' + plc2.Status__c + ', value: ' + plc2.Signed_Value__c);
     }
 
-    // Test Initials placement
-    DocGen_Signature_Placement__c plcInit = new DocGen_Signature_Placement__c(
-        Signer__c = signerId,
-        Signature_Request__c = sigReqId,
-        Document_Index__c = 0,
-        Sequence_Order__c = 2,
-        Placement_Type__c = 'Initials',
-        Status__c = 'Signed',
-        Signed_Value__c = 'A.J.',
-        Signed_At__c = System.now(),
-        Tag_Text__c = '{@Signature_Signer:2:Initials}'
-    );
-    insert plcInit;
-    if (plcInit.Id != null) {
-        pass++;
-        System.debug('INITIALS PLACEMENT: PASS');
-    } else {
-        fail++;
-        System.debug('INITIALS PLACEMENT: FAIL');
-    }
-
-    // Test Date placement
-    DocGen_Signature_Placement__c plcDate = new DocGen_Signature_Placement__c(
-        Signer__c = signerId,
-        Signature_Request__c = sigReqId,
-        Document_Index__c = 0,
-        Sequence_Order__c = 3,
-        Placement_Type__c = 'Date',
-        Status__c = 'Signed',
-        Signed_At__c = System.now(),
-        Tag_Text__c = '{@Signature_Signer:3:Date}'
-    );
-    insert plcDate;
-    if (plcDate.Id != null) {
-        pass++;
-        System.debug('DATE PLACEMENT: PASS');
-    } else {
-        fail++;
-        System.debug('DATE PLACEMENT: FAIL');
+    // Initials, Date and Title (#704) placements: insert, then check the stamped output.
+    // One loop keeps this script well under the Anonymous Apex size limit.
+    List<String> types = new List<String>{ 'Initials', 'Date', 'Title' };
+    List<String> vals = new List<String>{ 'A.J.', null, 'Director of Operations' };
+    for (Integer i = 0; i < types.size(); i++) {
+        String tag = '{@Signature_Signer:' + (i + 2) + ':' + types[i] + '}';
+        DocGen_Signature_Placement__c p = new DocGen_Signature_Placement__c(
+            Signer__c = signerId,
+            Signature_Request__c = sigReqId,
+            Document_Index__c = 0,
+            Sequence_Order__c = i + 2,
+            Placement_Type__c = types[i],
+            Status__c = 'Signed',
+            Signed_Value__c = vals[i],
+            Signed_At__c = System.now(),
+            Tag_Text__c = tag
+        );
+        insert p;
+        String out = DocGenSignatureService.stampSignaturesInXml(
+                '<w:t>' + tag + '</w:t>',
+                '',
+                '',
+                null,
+                new List<DocGen_Signature_Placement__c>{ p }
+            )
+            .documentXml;
+        // Exact match: the bare value, no "Electronically signed by" wording, no tag left behind.
+        Boolean ok = p.Id != null && !out.contains('{@') && (vals[i] == null || out == '<w:t>' + vals[i] + '</w:t>');
+        if (ok) {
+            pass++;
+        } else {
+            fail++;
+        }
+        System.debug(types[i].toUpperCase() + ' PLACEMENT: ' + (ok ? 'PASS' : 'FAIL — ' + out));
     }
 
     // Cleanup
@@ -434,40 +429,6 @@ try {
 } catch (Exception e) {
     fail++;
     System.debug('V3 TAG PARSER: FAIL — ' + e.getMessage());
-}
-
-// ===== Title Placement Type (Issue #704) =====
-try {
-    DocGen_Signature_Placement__c titlePlc = new DocGen_Signature_Placement__c(
-        Signer__c = signerId,
-        Signature_Request__c = sigReqId,
-        Document_Index__c = 0,
-        Sequence_Order__c = 99,
-        Placement_Type__c = 'Title',
-        Status__c = 'Signed',
-        Signed_Value__c = 'Director of Operations',
-        Signed_At__c = System.now(),
-        Tag_Text__c = '{@Signature_Signer:99:Title}'
-    );
-    insert titlePlc;
-    DocGenSignatureService.StampResult stampedTitle = DocGenSignatureService.stampSignaturesInXml(
-        '<w:body><w:p><w:r><w:t>{@Signature_Signer:99:Title}</w:t></w:r></w:p></w:body>',
-        '<rels/>',
-        '<types/>',
-        new List<DocGenSignatureService.SignerImageData>(),
-        new List<DocGen_Signature_Placement__c>{ titlePlc }
-    );
-    delete titlePlc;
-    Boolean titleOk =
-        stampedTitle.documentXml.contains('Director of Operations') &&
-        !stampedTitle.documentXml.contains('Electronically signed by') &&
-        !stampedTitle.documentXml.contains('{@Signature_Signer:99:Title}');
-    pass += titleOk ? 1 : 0;
-    fail += titleOk ? 0 : 1;
-    System.debug('TITLE PLACEMENT PIPELINE: ' + (titleOk ? 'PASS' : 'FAIL — ' + stampedTitle.documentXml));
-} catch (Exception e) {
-    fail++;
-    System.debug('TITLE PLACEMENT PIPELINE: FAIL — ' + e.getMessage());
 }
 
 // ===== Setup Validation =====

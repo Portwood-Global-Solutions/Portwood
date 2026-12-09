@@ -5086,6 +5086,24 @@ private class DocGenSignatureTests {
     }
 
     @isTest
+    static void testPlacementType_lowercaseTagUsesExactPicklistSpelling() {
+        // Apex == ignores case, but the sender LWC's counts and the signing page's CSS
+        // selectors do not — a hand-typed ":title" must reach them as "Title".
+        List<DocGenSignatureSenderController.PlacementInfo> parsed = DocGenSignatureSenderController.parseSignaturePlacements(
+            '{@Signature_Buyer:1:title} {@Signature_Buyer:2:DATEPICK:inline} {@Signature_Buyer:3:JobTitle}'
+        );
+        System.assertEquals(3, parsed.size());
+        System.assert('Title'.equals(parsed[0].placementType), 'lowercase title → Title: ' + parsed[0].placementType);
+        System.assert('DatePick'.equals(parsed[1].placementType), 'DATEPICK → DatePick: ' + parsed[1].placementType);
+        System.assertEquals(true, parsed[1].renderInline, ':inline still parsed after a cased type');
+        System.assertEquals('Full', parsed[2].placementType, 'Unrecognised type still falls back to Full');
+
+        String spanned = DocGenSignatureSenderController.injectPlacementSpans('<p>{@Signature_Buyer:1:title}</p>');
+        System.assert(spanned.contains('data-type="Title"'), 'Preview chip data-type is exact: ' + spanned);
+        System.assert(spanned.contains('TITLE'), 'Preview chip labelled TITLE: ' + spanned);
+    }
+
+    @isTest
     static void testValidateSignatureSetup_allPaths() {
         // Save settings to exercise the validation paths
         DocGen_Settings__c s = DocGen_Settings__c.getOrgDefaults();

@@ -1088,9 +1088,12 @@ export default class DocGenFlowSigner extends LightningElement {
                 return;
             }
             if (!isWinAnsiSafe(typed)) {
-                this.captureError = this.typeOnly
-                    ? "These characters can't be placed on the PDF. Please use only Latin letters."
-                    : 'These characters cannot be placed on the PDF. Please draw your signature instead.';
+                // A Title field never offers the draw pad (see showPad), so "draw it instead" would be
+                // advice the signer cannot follow — Title gets the Latin-letters message too.
+                this.captureError =
+                    this.typeOnly || this.isTitle
+                        ? "These characters can't be placed on the PDF. Please use only Latin letters."
+                        : 'These characters cannot be placed on the PDF. Please draw your signature instead.';
                 return;
             }
             serverValue = typed;
