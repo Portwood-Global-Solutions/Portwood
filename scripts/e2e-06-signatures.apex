@@ -436,6 +436,40 @@ try {
     System.debug('V3 TAG PARSER: FAIL — ' + e.getMessage());
 }
 
+// ===== Title Placement Type (Issue #704) =====
+try {
+    DocGen_Signature_Placement__c titlePlc = new DocGen_Signature_Placement__c(
+        Signer__c = signerId,
+        Signature_Request__c = sigReqId,
+        Document_Index__c = 0,
+        Sequence_Order__c = 99,
+        Placement_Type__c = 'Title',
+        Status__c = 'Signed',
+        Signed_Value__c = 'Director of Operations',
+        Signed_At__c = System.now(),
+        Tag_Text__c = '{@Signature_Signer:99:Title}'
+    );
+    insert titlePlc;
+    DocGenSignatureService.StampResult stampedTitle = DocGenSignatureService.stampSignaturesInXml(
+        '<w:body><w:p><w:r><w:t>{@Signature_Signer:99:Title}</w:t></w:r></w:p></w:body>',
+        '<rels/>',
+        '<types/>',
+        new List<DocGenSignatureService.SignerImageData>(),
+        new List<DocGen_Signature_Placement__c>{ titlePlc }
+    );
+    delete titlePlc;
+    Boolean titleOk =
+        stampedTitle.documentXml.contains('Director of Operations') &&
+        !stampedTitle.documentXml.contains('Electronically signed by') &&
+        !stampedTitle.documentXml.contains('{@Signature_Signer:99:Title}');
+    pass += titleOk ? 1 : 0;
+    fail += titleOk ? 0 : 1;
+    System.debug('TITLE PLACEMENT PIPELINE: ' + (titleOk ? 'PASS' : 'FAIL — ' + stampedTitle.documentXml));
+} catch (Exception e) {
+    fail++;
+    System.debug('TITLE PLACEMENT PIPELINE: FAIL — ' + e.getMessage());
+}
+
 // ===== Setup Validation =====
 try {
     List<Map<String, Object>> checks = DocGenSetupController.validateSignatureSetup();

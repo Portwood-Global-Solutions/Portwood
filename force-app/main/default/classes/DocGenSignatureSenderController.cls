@@ -117,7 +117,7 @@ public with sharing class DocGenSignatureSenderController {
         @AuraEnabled
         public Integer sequence;
         @AuraEnabled
-        public String placementType; // Full, Initials, Date, DatePick
+        public String placementType; // Full, Initials, Date, DatePick, Title
         @AuraEnabled
         public String tagText; // Original tag for reference
         // true → render a compact in-place mark (no DocuSign stamp card) regardless of
@@ -335,7 +335,7 @@ public with sharing class DocGenSignatureSenderController {
             }
 
             // Normalize type
-            if (pType != 'Full' && pType != 'Initials' && pType != 'Date' && pType != 'DatePick') {
+            if (pType != 'Full' && pType != 'Initials' && pType != 'Date' && pType != 'DatePick' && pType != 'Title') {
                 pType = 'Full';
             }
 
@@ -532,6 +532,8 @@ public with sharing class DocGenSignatureSenderController {
                 label = 'INITIAL HERE';
             else if (pType == 'Date' || pType == 'DatePick')
                 label = 'DATE';
+            else if (pType == 'Title')
+                label = 'TITLE';
             else
                 label = 'SIGN HERE';
 

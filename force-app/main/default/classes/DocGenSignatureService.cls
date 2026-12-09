@@ -1110,8 +1110,8 @@ public without sharing class DocGenSignatureService {
             }
             DateTime dt = plc.Signed_At__c != null ? plc.Signed_At__c : System.now();
             return dt.format('MMMM d, yyyy');
-        } else if (pType == 'DatePick') {
-            return value; // Signer-picked date string
+        } else if (pType == 'DatePick' || pType == 'Title') {
+            return value != null ? value : ''; // Signer-entered date or title string
         }
         return value != null ? value : '';
     }

@@ -8,7 +8,7 @@
             return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
         });
     };
-    var types = { Full: 'Signature', Initials: 'Initials', Date: 'Date signed', DatePick: 'Date picker' };
+    var types = { Full: 'Signature', Initials: 'Initials', Date: 'Date signed', DatePick: 'Date picker', Title: 'Title' };
     var colors = ['#075cad', '#7840a2', '#227548', '#a75813', '#a1315a'];
     var state = {
         step: 0, source: env.source === 'files' ? 'files' : 'upload', draftId: null, revision: 0,

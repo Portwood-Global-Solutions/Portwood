@@ -2066,7 +2066,7 @@ The role **Customer** must match the signer's role in the request. Keep each sig
 
 If the agreement uses a shared clause, place the snippet tag in the template, then add each signing field directly below or beside it in the template body. Check the field count when you select the template in Signature Sender. [Copy a clause with initials and a signature](#shared-content)
 
-Use `Initials` for initials and `DatePick` for a date the signer chooses. Use `:inline` as a final suffix when you intentionally want a compact mark instead of the default signature card.
+Use `Initials` for initials, `DatePick` for a date the signer chooses, and `Title` for a plain-text title or role the signer enters. Use `:inline` as a final suffix when you intentionally want a compact mark instead of the default signature card.
 
 In **Edit Template**, set a default signing order, signed document title, or link expiration for single-template requests. The sender can change any of these when preparing a request. Leave the title blank to use the template name, or leave expiration blank to use the organization setting.
 
@@ -6123,13 +6123,14 @@ See [§10](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/UserG
 {@Signature_Buyer:1:Date:local}     v3 — signed date in each signer's own format ("13 November 2026" in the UK)
 {@Signature_Buyer:1:Date:en-GB}     v3 — signed date in one fixed format for every signer
 {@Signature_Buyer:1:DatePick}       v3 — user-chosen date
+{@Signature_Buyer:1:Title}          v3 — signer's title or role (plain text)
 {@Signature_Loan_Officer:2:Full}    Role names with underscores for multi-word
 {@Signature_Buyer:1:Full:inline}    v3 — compact in-place mark, no stamp card (tight layouts)
 ```
 
 - **Role**: any string (Buyer, Seller, Witness, Loan_Officer, etc.). Underscores become spaces in the UI.
 - **Order**: sequence number per-role (optional, defaults to 1). Used for sequential signing and multi-placement per signer.
-- **Type**: `Full` | `Initials` | `Date` | `DatePick` (optional, defaults to `Full`).
+- **Type**: `Full` | `Initials` | `Date` | `DatePick` | `Title` (optional, defaults to `Full`).
 - **Style** (optional): add `:inline` as a final suffix (e.g. `{@Signature_Buyer:1:Full:inline}`, `{@Signature_Buyer:1:Date:inline}`) to render a **compact in-place mark** instead of the stamp card. See [§10.7.2](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/UserGuide.md#1072-stamp-card-vs-inline--how-a-signature-renders).
 - **Date format** (optional, `Date` only): the signed date is always the signer's own calendar day, in their time zone. A suffix chooses how it is written:
 

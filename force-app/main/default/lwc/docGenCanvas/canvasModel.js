@@ -910,7 +910,8 @@ export const SIGNATURE_TYPES = [
     { label: 'Signature', value: 'Full' },
     { label: 'Initials', value: 'Initials' },
     { label: 'Date signed', value: 'Date' },
-    { label: 'Date picker', value: 'DatePick' }
+    { label: 'Date picker', value: 'DatePick' },
+    { label: 'Title', value: 'Title' }
 ];
 
 export const DEFAULT_SIGNATURE = { role: 'Signer', order: 1, type: 'Full', inline: false };
@@ -921,7 +922,7 @@ export function signatureBoxSize(sig) {
     if (t === 'Initials') {
         return { w: 1, h: 0.5 };
     }
-    if (t === 'Date' || t === 'DatePick') {
+    if (t === 'Date' || t === 'DatePick' || t === 'Title') {
         return { w: 1.6, h: 0.4 };
     }
     return { w: 2.6, h: 0.6 };

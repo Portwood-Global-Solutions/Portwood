@@ -5007,6 +5007,85 @@ private class DocGenSignatureTests {
     }
 
     @isTest
+    static void testTitlePlacement_parseSignStamp() {
+        String templateText = 'Signed: {@Signature_Buyer:1:Title} / Inline: {@Signature_Buyer:2:Title:inline}';
+        List<DocGenSignatureSenderController.PlacementInfo> parsed = DocGenSignatureSenderController.parseSignaturePlacements(
+            templateText
+        );
+        System.assertEquals(2, parsed.size(), 'Should parse both Title placements');
+        System.assertEquals('Title', parsed[0].placementType);
+        System.assertEquals(false, parsed[0].renderInline);
+        System.assertEquals('Title', parsed[1].placementType);
+        System.assertEquals(true, parsed[1].renderInline);
+
+        String spanned = DocGenSignatureSenderController.injectPlacementSpans(templateText);
+        System.assert(spanned.contains('data-type="Title"'), 'Preview span should preserve Title type');
+        System.assert(spanned.contains('>TITLE — Buyer</span>'), 'Preview span should label Title');
+
+        DocGen_Signer__c signer = getTestSigner();
+        DocGen_Signature_Request__c req = getTestRequest();
+        DocGen_Signature_Placement__c plc = new DocGen_Signature_Placement__c(
+            Signer__c = signer.Id,
+            Signature_Request__c = req.Id,
+            Document_Index__c = 0,
+            Sequence_Order__c = 1,
+            Placement_Type__c = 'Title',
+            Status__c = 'Pending',
+            Tag_Text__c = '{@Signature_Buyer:1:Title}'
+        );
+        DocGen_Signature_Placement__c inlinePlc = new DocGen_Signature_Placement__c(
+            Signer__c = signer.Id,
+            Signature_Request__c = req.Id,
+            Document_Index__c = 0,
+            Sequence_Order__c = 2,
+            Placement_Type__c = 'Title',
+            Render_Inline__c = true,
+            Status__c = 'Pending',
+            Tag_Text__c = '{@Signature_Buyer:2:Title:inline}'
+        );
+        insert new List<DocGen_Signature_Placement__c>{ plc, inlinePlc };
+
+        signer.PIN_Verified_At__c = System.now();
+        Database.update(signer, AccessLevel.SYSTEM_MODE);
+
+        Test.startTest();
+        DocGenSignatureController.signPlacement(signer.Secure_Token__c, plc.Id, 'Director of Operations');
+        DocGenSignatureController.signPlacement(signer.Secure_Token__c, inlinePlc.Id, 'VP Sales');
+
+        List<DocGen_Signature_Placement__c> signed = [
+            SELECT Id, Status__c, Signed_Value__c, Signed_At__c, Placement_Type__c, Tag_Text__c
+            FROM DocGen_Signature_Placement__c
+            WHERE Id IN :new Set<Id>{ plc.Id, inlinePlc.Id }
+            ORDER BY Sequence_Order__c ASC
+        ];
+        String xml = '<w:body><w:p><w:r><w:t>{@Signature_Buyer:1:Title}</w:t></w:r></w:p><w:p><w:r><w:t>{@Signature_Buyer:2:Title:inline}</w:t></w:r></w:p></w:body>';
+        DocGenSignatureService.StampResult stamped = DocGenSignatureService.stampSignaturesInXml(
+            xml,
+            '<Rels/>',
+            '<Types/>',
+            new List<DocGenSignatureService.SignerImageData>(),
+            signed
+        );
+        String htmlOut = DocGenSignatureService.stampSignaturesInHtml(
+            '<p>{@Signature_Buyer:1:Title} ({@Signature_Buyer:2:Title:inline})</p>',
+            signed
+        );
+        Test.stopTest();
+
+        System.assertEquals('Signed', signed[0].Status__c);
+        System.assertEquals('Director of Operations', signed[0].Signed_Value__c);
+        System.assertEquals('Signed', signed[1].Status__c);
+        System.assertEquals('VP Sales', signed[1].Signed_Value__c);
+        System.assert(stamped.documentXml.contains('Director of Operations'), 'XML should stamp Title as plain text');
+        System.assert(stamped.documentXml.contains('VP Sales'), 'XML should stamp inline Title as plain text');
+        System.assert(
+            !stamped.documentXml.contains('Electronically signed by'),
+            'Title should stamp plain text without signature attribution'
+        );
+        System.assertEquals('<p>Director of Operations (VP Sales)</p>', htmlOut);
+    }
+
+    @isTest
     static void testValidateSignatureSetup_allPaths() {
         // Save settings to exercise the validation paths
         DocGen_Settings__c s = DocGen_Settings__c.getOrgDefaults();

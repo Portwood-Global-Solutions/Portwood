@@ -112,6 +112,25 @@ for (const typeOnly of [false, true]) {
     context.openPlacementCapture({ placement: { type: 'DatePick' } }, false, false);
     check(document.getElementById('modal-draw-group').style.display, 'none', 'DatePick never offers drawing');
     check(input.type, 'date', 'DatePick retains the date picker');
+
+    context.openPlacementCapture({ placement: { id: 'Title', type: 'Title' } }, false, false);
+    check(document.getElementById('modal-draw-group').style.display, 'none', 'Title never offers drawing');
+    check(input.type, 'text', 'Title uses a plain text input');
+    check(input.value, '', 'Title does not prefill with signerName');
+    check(document.getElementById('btn-sign-submit').disabled, true, 'Empty Title cannot be saved');
+    input.value = 'Director of Operations';
+    context.updateSignSubmitState();
+    check(document.getElementById('btn-sign-submit').disabled, false, 'Entered Title enables save');
+    context.handleSpotSubmit(false);
+    check(requests.at(-1)[3], 'Director of Operations', 'Title save submits trimmed value');
+
+    context.openPlacementCapture(
+        { placement: { id: 'TitlePrefill', type: 'Title', signedValue: 'VP Legal' } },
+        false,
+        false
+    );
+    check(input.value, 'VP Legal', 'Title preserves prefilled signedValue when present');
+    check(document.getElementById('btn-sign-submit').disabled, false, 'Prefilled Title enables save');
     // The no-placement flow starts with a fresh text input, independently of guided fields.
     input.type = 'text';
     context.openSignModal();
