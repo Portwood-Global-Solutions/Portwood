@@ -3494,4 +3494,98 @@ private class DocGenHtmlRendererTest {
         Integer pStart = DocGenHtmlRenderer.findEnclosingParagraphStart(xml, hereIdx);
         System.assertEquals(xml.indexOf('<w:p>'), pStart, 'Should return the real <w:p>, not <w:pPr>/<w:pStyle>');
     }
+
+    @IsTest
+    static void issue700_sameParagraphTextAndInlinePicturePreservedWithStyledTextbox() {
+        String inlineSrc = '/sfc/servlet.shepherd/version/download/068000000000010AAA';
+        String ctrlSrc = '/sfc/servlet.shepherd/version/download/068000000000020AAA';
+        String xml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+            'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+            'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" ' +
+            'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" ' +
+            'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">' +
+            '<w:body>' +
+            '<w:p><w:r><w:t>Issue 700 Title</w:t></w:r></w:p>' +
+            '<w:p>' +
+            '<w:r><w:t xml:space="preserve">Before </w:t></w:r>' +
+            '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor>' +
+            '<wp:positionH relativeFrom="column"><wp:posOffset>2743200</wp:posOffset></wp:positionH>' +
+            '<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>' +
+            '<wp:extent cx="1828800" cy="685800"/>' +
+            '<wps:wsp>' +
+            '<wps:spPr><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill>' +
+            '<a:ln w="12700"><a:solidFill><a:srgbClr val="666666"/></a:solidFill></a:ln></wps:spPr>' +
+            '<wps:txbx><w:txbxContent><w:p><w:r><w:t>IN BOX</w:t></w:r></w:p>' +
+            '<w:p><w:r><w:t>Name: Alice</w:t></w:r></w:p></w:txbxContent></wps:txbx>' +
+            '<wps:bodyPr lIns="91440" tIns="45720" rIns="91440" bIns="45720"/>' +
+            '</wps:wsp></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape fillcolor="#D9D9D9">' +
+            '<v:textbox><w:txbxContent><w:p><w:r><w:t>Fallback</w:t></w:r></w:p></w:txbxContent></v:textbox>' +
+            '</v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>' +
+            '<w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData><pic:pic>' +
+            '<pic:blipFill><a:blip r:embed="rIdInline"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>' +
+            '</wp:inline></w:drawing></w:r>' +
+            '</w:p>' +
+            '<w:p><w:r><w:t>Control picture:</w:t></w:r></w:p>' +
+            '<w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData><pic:pic>' +
+            '<pic:blipFill><a:blip r:embed="rIdCtrl"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>' +
+            '</wp:inline></w:drawing></w:r></w:p>' +
+            '</w:body></w:document>';
+
+        String body = DocGenHtmlRenderer.convertToHtml(
+                xml,
+                new Map<String, String>{ 'rIdInline' => inlineSrc, 'rIdCtrl' => ctrlSrc }
+            )
+            .substringAfter('<body>');
+
+        System.assert(body.contains('Before '), 'Preserve text sharing paragraph with textbox: ' + body);
+        System.assert(body.contains(inlineSrc), 'Preserve inline picture sharing paragraph with textbox: ' + body);
+        System.assert(body.contains(ctrlSrc), 'Preserve control picture in separate paragraph');
+        System.assert(body.contains('IN BOX') && body.contains('Name: Alice'), 'Preserve textbox content');
+        System.assert(body.contains('background-color:#D9D9D9'), 'Preserve textbox fill color: ' + body);
+        System.assert(body.contains('border:1.00pt solid #666666'), 'Preserve textbox border: ' + body);
+        System.assert(body.contains('padding:3.6pt 7.2pt 3.6pt 7.2pt'), 'Preserve textbox insets padding: ' + body);
+        System.assert(body.contains('position:relative;'), 'Anchor paragraph-relative textbox inside flow container');
+        System.assert(body.contains('position:absolute;'), 'Paragraph-relative textbox should not use fixed page top');
+        System.assert(
+            body.indexOf('docgen-txbx-anchor') > body.indexOf('Issue 700 Title'),
+            'Flow anchor must stay after title so it does not overlap title'
+        );
+        System.assert(!body.contains('Fallback'), 'Do not leak fallback branch');
+        System.assert(!body.contains('__DGTXBX_'), 'Resolve all textbox markers');
+    }
+
+    @IsTest
+    static void issue700_pageAnchoredTextboxKeepsFixedPositionAndNoFillSafety() {
+        String xml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+            'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+            'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" ' +
+            'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">' +
+            '<w:body>' +
+            '<w:p>' +
+            '<w:r><w:t>Page label</w:t></w:r>' +
+            '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor>' +
+            '<wp:positionH relativeFrom="page"><wp:posOffset>914400</wp:posOffset></wp:positionH>' +
+            '<wp:positionV relativeFrom="page"><wp:posOffset>914400</wp:posOffset></wp:positionV>' +
+            '<wp:extent cx="1828800" cy="457200"/>' +
+            '<wps:wsp>' +
+            '<wps:spPr><a:noFill/><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr>' +
+            '<wps:txbx><w:txbxContent><w:p><w:r><w:t>Page Box</w:t></w:r></w:p></w:txbxContent></wps:txbx>' +
+            '<wps:bodyPr/></wps:wsp></wp:anchor></w:drawing></mc:Choice></mc:AlternateContent></w:r>' +
+            '</w:p>' +
+            '</w:body></w:document>';
+
+        String body = DocGenHtmlRenderer.convertToHtml(xml).substringAfter('<body>');
+        System.assert(body.contains('Page label'), 'Keep paragraph text alongside page-anchored textbox');
+        System.assert(body.contains('Page Box'), 'Keep page-anchored textbox content');
+        System.assert(body.contains('position:fixed;'), 'Page-anchored textbox should retain fixed positioning');
+        System.assert(body.contains('border:1.00pt solid #000000'), 'Border color should still apply');
+        System.assert(
+            !body.contains('background-color:#000000'),
+            'a:noFill must not pick up border a:ln solidFill color: ' + body
+        );
+    }
 }

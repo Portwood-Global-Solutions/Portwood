@@ -777,6 +777,11 @@ public with sharing class DocGenHtmlRenderer {
             String vert = '';
             String hrel = '';
             String vrel = '';
+            Boolean isFlow = false;
+            String fillColor = '';
+            String bdrColor = '';
+            String bdrWidth = '';
+            String boxPad = '';
             for (String part : meta.split('\\|')) {
                 if (part.startsWith('left=')) {
                     try {
@@ -804,6 +809,16 @@ public with sharing class DocGenHtmlRenderer {
                     hrel = part.substring(5);
                 } else if (part.startsWith('vrel=')) {
                     vrel = part.substring(5);
+                } else if (part == 'flow=1') {
+                    isFlow = true;
+                } else if (part.startsWith('fill=')) {
+                    fillColor = part.substring(5);
+                } else if (part.startsWith('bdr=')) {
+                    bdrColor = part.substring(4);
+                } else if (part.startsWith('bdrw=')) {
+                    bdrWidth = part.substring(5);
+                } else if (part.startsWith('pad=')) {
+                    boxPad = part.substring(4);
                 }
             }
 
@@ -850,9 +865,12 @@ public with sharing class DocGenHtmlRenderer {
             Decimal mLeftIn = (pageDims != null && pageDims.containsKey('marginLeft')) ? pageDims.get('marginLeft') : 1;
             Decimal mTopIn = (pageDims != null && pageDims.containsKey('marginTop')) ? pageDims.get('marginTop') : 1;
             Decimal effLeftIn = (hrel == 'page') ? Math.max(0, leftIn - mLeftIn) : leftIn;
-            Decimal effTopIn = (vrel == 'page') ? Math.max(0, topIn - mTopIn) : topIn;
+            Decimal effTopIn = isFlow ? topIn : ((vrel == 'page') ? Math.max(0, topIn - mTopIn) : topIn);
+            String posMode = isFlow ? 'absolute' : 'fixed';
             String outerStyle =
-                'position:fixed;' +
+                'position:' +
+                posMode +
+                ';' +
                 'left:' +
                 effLeftIn +
                 'in;' +
@@ -861,8 +879,21 @@ public with sharing class DocGenHtmlRenderer {
                 'in;' +
                 'width:' +
                 widthIn +
-                'in;' +
-                'overflow:visible;';
+                'in;';
+            if (heightIn > 0 && (String.isNotBlank(fillColor) || String.isNotBlank(bdrColor))) {
+                outerStyle += 'min-height:' + heightIn + 'in;box-sizing:border-box;';
+            }
+            if (String.isNotBlank(fillColor)) {
+                outerStyle += 'background-color:#' + sanitizeCssToken(fillColor) + ';';
+            }
+            if (String.isNotBlank(bdrColor)) {
+                String bw = String.isNotBlank(bdrWidth) ? sanitizeCssToken(bdrWidth) : '0.75';
+                outerStyle += 'border:' + bw + 'pt solid #' + sanitizeCssToken(bdrColor) + ';';
+            }
+            if (String.isNotBlank(boxPad)) {
+                outerStyle += 'padding:' + formatTextboxPaddingCss(boxPad) + ';';
+            }
+            outerStyle += 'overflow:visible;';
             String openHtml = '<div class="docgen-textbox" style="' + outerStyle + '">';
             String closeHtml = '</div>';
 
@@ -917,6 +948,65 @@ public with sharing class DocGenHtmlRenderer {
                 innerContent +
                 closeHtml +
                 result.substring(closeStartIdx + closeMarkerLiteral.length());
+        }
+        return unwrapTextboxParagraphWrappers(result);
+    }
+
+    private static String formatTextboxPaddingCss(String padCsv) {
+        List<String> parts = padCsv.split(',');
+        List<String> ptParts = new List<String>();
+        for (String p : parts) {
+            ptParts.add(sanitizeCssToken(p.trim()) + 'pt');
+        }
+        return String.join(ptParts, ' ');
+    }
+
+    private static String unwrapTextboxParagraphWrappers(String html) {
+        if (String.isBlank(html) || !html.contains('__DGTXBX_PARA')) {
+            return html;
+        }
+        String result = html;
+        Integer guard = 0;
+        while (result.contains('__DGTXBX_PARASTART') && guard < 50) {
+            guard++;
+            Integer markerIdx = result.indexOf('__DGTXBX_PARASTART');
+            Integer pStart = result.lastIndexOf('<p', markerIdx);
+            Integer pEnd = result.indexOf('</p>', markerIdx);
+            if (pStart == -1 || pEnd == -1) {
+                break;
+            }
+            String meta = result.substring(markerIdx + 18, pEnd).substringBefore('__');
+            Decimal minHeightIn = 0;
+            for (String part : meta.split('\\|')) {
+                if (part.startsWith('h=')) {
+                    try {
+                        minHeightIn = Decimal.valueOf(part.substring(2));
+                    } catch (Exception e) {
+                    }
+                }
+            }
+            String wrapperStyle = 'position:relative;';
+            if (minHeightIn > 0) {
+                wrapperStyle += 'min-height:' + minHeightIn + 'in;';
+            }
+            result =
+                result.substring(0, pStart) +
+                '<div class="docgen-txbx-anchor" style="' +
+                wrapperStyle +
+                '">' +
+                result.substring(pEnd + 4);
+        }
+
+        guard = 0;
+        while (result.contains('__DGTXBX_PARAEND__') && guard < 50) {
+            guard++;
+            Integer markerIdx = result.indexOf('__DGTXBX_PARAEND__');
+            Integer pStart = result.lastIndexOf('<p', markerIdx);
+            Integer pEnd = result.indexOf('</p>', markerIdx);
+            if (pStart == -1 || pEnd == -1) {
+                break;
+            }
+            result = result.substring(0, pStart) + '</div>' + result.substring(pEnd + 4);
         }
         return result;
     }
@@ -5980,6 +6070,12 @@ public with sharing class DocGenHtmlRenderer {
      * its paragraphs flow inside the outer box, because nested position
      * markers would pair with the wrong close marker.
      */
+    private class UnwrappedTextbox {
+        Boolean isFlowAnchored;
+        Decimal bottomIn;
+        String markersXml;
+    }
+
     private static String unwrapTextboxes(String xml, Boolean withMarkers) {
         if (
             String.isBlank(xml) ||
@@ -6016,205 +6112,401 @@ public with sharing class DocGenHtmlRenderer {
                 continue;
             }
 
-            // Prefer modern Choice branch for AlternateContent. Either way, pull
-            // the first <w:txbxContent> we can find.
-            String tbInner = '';
-            if (isAlt) {
-                Integer choiceStart = block.indexOf('<mc:Choice');
-                Integer choiceEnd = -1;
-                if (choiceStart != -1) {
-                    Integer choiceTagEnd = block.indexOf('>', choiceStart);
-                    choiceEnd = findInnerEnd(block, choiceStart, 'mc:Choice');
-                    if (choiceTagEnd != -1 && choiceEnd != -1) {
-                        tbInner = block.substring(choiceTagEnd + 1, choiceEnd);
-                    }
+            if (withMarkers && nextStart >= copyFrom) {
+                Integer outerPStart = findEnclosingParagraphStart(xml, nextStart);
+                Integer outerPEnd = outerPStart >= copyFrom ? findClosingTag(xml, outerPStart, 'w:p') : -1;
+                if (outerPEnd >= blockEnd) {
+                    out += stripAlternateFallbacks(xml.substring(copyFrom, outerPStart));
+                    out += unwrapTextboxesInParagraph(xml.substring(outerPStart, outerPEnd));
+                    copyFrom = outerPEnd;
+                    cursor = outerPEnd;
+                    continue;
                 }
-                if (String.isBlank(tbInner)) {
-                    // Search after the Choice so a nested box's Fallback is not taken.
-                    Integer fbStart = block.indexOf('<mc:Fallback', Math.max(choiceEnd, 0));
-                    if (fbStart != -1) {
-                        Integer fbTagEnd = block.indexOf('>', fbStart);
-                        Integer fbEnd = findInnerEnd(block, fbStart, 'mc:Fallback');
-                        if (fbTagEnd != -1 && fbEnd != -1) {
-                            tbInner = block.substring(fbTagEnd + 1, fbEnd);
-                        }
-                    }
-                }
-            } else {
-                tbInner = block; // <w:pict>...</w:pict>
             }
 
-            if (!tbInner.contains('<w:txbxContent')) {
+            UnwrappedTextbox unwrapped = extractUnwrappedTextbox(block, isAlt, withMarkers);
+            if (unwrapped == null) {
+                continue;
+            }
+            if (nextStart >= copyFrom) {
+                out += stripAlternateFallbacks(xml.substring(copyFrom, nextStart));
+                copyFrom = blockEnd;
+            }
+            out += unwrapped.markersXml;
+        }
+        return out + stripAlternateFallbacks(xml.substring(copyFrom));
+    }
+
+    private static String unwrapTextboxesInParagraph(String pXml) {
+        String nonTextboxParts = '';
+        String flowBoxesXml = '';
+        String fixedBoxesXml = '';
+        Decimal maxFlowBottom = 0;
+
+        Integer cursor = 0;
+        Integer copyFrom = 0;
+        while (cursor < pXml.length()) {
+            Integer altStart = pXml.indexOf('<mc:AlternateContent', cursor);
+            Integer pictStart = pXml.indexOf('<w:pict', cursor);
+            Boolean isAlt = altStart != -1 && (pictStart == -1 || altStart < pictStart);
+            Integer nextStart = isAlt ? altStart : pictStart;
+            if (nextStart == -1) {
+                break;
+            }
+            Integer blockEnd = findInnerEnd(pXml, nextStart, isAlt ? 'mc:AlternateContent' : 'w:pict');
+            if (blockEnd == -1) {
+                break;
+            }
+            blockEnd += (isAlt ? '</mc:AlternateContent>' : '</w:pict>').length();
+            String block = pXml.substring(nextStart, blockEnd);
+            cursor = blockEnd;
+            if (!block.contains('<w:txbxContent')) {
                 continue;
             }
 
-            // Replace the outer paragraph once, but keep scanning its remaining
-            // blocks so sibling textboxes become body-level paragraphs in order.
-            if (nextStart >= copyFrom) {
-                Integer outerPStart = findEnclosingParagraphStart(xml, nextStart);
-                Integer outerPEnd = outerPStart >= copyFrom ? findClosingTag(xml, outerPStart, 'w:p') : -1;
-                Boolean useOuter = outerPEnd >= blockEnd;
-                // Content kept outside textboxes, such as a picture in its own
-                // AlternateContent, would otherwise render Choice and Fallback.
-                out += stripAlternateFallbacks(xml.substring(copyFrom, useOuter ? outerPStart : nextStart));
-                copyFrom = useOuter ? outerPEnd : blockEnd;
+            UnwrappedTextbox unwrapped = extractUnwrappedTextbox(block, isAlt, true);
+            if (unwrapped == null) {
+                continue;
             }
+            nonTextboxParts += pXml.substring(copyFrom, nextStart);
+            copyFrom = blockEnd;
 
-            // Pull positioning + orientation hints. EMU values convert at
-            // 914400 EMU/in. Text orientation comes from <wps:bodyPr vert="...">
-            // (modern wps:wsp) or <v:textbox style="layout-flow:..."> (VML).
-            Decimal widthIn = 0;
-            Decimal heightIn = 0;
-            Decimal leftIn = 0;
-            Decimal topIn = 0;
-            String cxAttr = extractAttrFromTag(tbInner, 'cx');
-            String cyAttr = extractAttrFromTag(tbInner, 'cy');
-            if (cxAttr != null && cxAttr.isNumeric()) {
-                widthIn = (Decimal.valueOf(cxAttr) / 914400.0).setScale(3);
-            }
-            if (cyAttr != null && cyAttr.isNumeric()) {
-                heightIn = (Decimal.valueOf(cyAttr) / 914400.0).setScale(3);
-            }
-            // <wp:positionH relativeFrom="page"|"margin"|"column"|"character"|...>
-            // — coord interpretation depends on relativeFrom:
-            //   page = from page top-left edge
-            //   margin/column = from content area top-left (post-margin)
-            // We capture relativeFrom so postProcessTextboxMarkers knows whether
-            // to subtract margins when emitting position:fixed coordinates.
-            String posHRel = '';
-            String posVRel = '';
-            Integer phStart = tbInner.indexOf('<wp:positionH');
-            if (phStart != -1) {
-                Integer phTagEnd = tbInner.indexOf('>', phStart);
-                if (phTagEnd != -1) {
-                    String phTag = tbInner.substring(phStart, phTagEnd);
-                    Integer rfIdx = phTag.indexOf('relativeFrom="');
-                    if (rfIdx != -1) {
-                        Integer rfStart = rfIdx + 14;
-                        Integer rfEnd = phTag.indexOf('"', rfStart);
-                        if (rfEnd != -1) {
-                            posHRel = phTag.substring(rfStart, rfEnd);
-                        }
-                    }
+            if (unwrapped.isFlowAnchored) {
+                flowBoxesXml += unwrapped.markersXml;
+                if (unwrapped.bottomIn > maxFlowBottom) {
+                    maxFlowBottom = unwrapped.bottomIn;
                 }
-                Integer offStart = tbInner.indexOf('<wp:posOffset>', phStart);
-                Integer offEnd = tbInner.indexOf('</wp:posOffset>', offStart);
-                if (offStart != -1 && offEnd != -1) {
-                    String offStr = tbInner.substring(offStart + 14, offEnd).trim();
-                    if (offStr.isNumeric()) {
-                        leftIn = (Decimal.valueOf(offStr) / 914400.0).setScale(3);
-                    }
-                }
+            } else {
+                fixedBoxesXml += unwrapped.markersXml;
             }
-            Integer pvStart = tbInner.indexOf('<wp:positionV');
-            if (pvStart != -1) {
-                Integer pvTagEnd = tbInner.indexOf('>', pvStart);
-                if (pvTagEnd != -1) {
-                    String pvTag = tbInner.substring(pvStart, pvTagEnd);
-                    Integer rfIdx = pvTag.indexOf('relativeFrom="');
-                    if (rfIdx != -1) {
-                        Integer rfStart = rfIdx + 14;
-                        Integer rfEnd = pvTag.indexOf('"', rfStart);
-                        if (rfEnd != -1) {
-                            posVRel = pvTag.substring(rfStart, rfEnd);
-                        }
-                    }
-                }
-                Integer offStart = tbInner.indexOf('<wp:posOffset>', pvStart);
-                Integer offEnd = tbInner.indexOf('</wp:posOffset>', offStart);
-                if (offStart != -1 && offEnd != -1) {
-                    String offStr = tbInner.substring(offStart + 14, offEnd).trim();
-                    if (offStr.isNumeric()) {
-                        topIn = (Decimal.valueOf(offStr) / 914400.0).setScale(3);
-                    }
-                }
-            }
-            // Determine rotation in degrees (clockwise positive). Two OOXML
-            // sources combine:
-            //   1. <wps:bodyPr vert="..."> — discrete text orientation values
-            //      (eaVert/vert -> 90, vert270/wordArtVertRtl -> -90, etc.)
-            //   2. <a:xfrm rot="..."> — arbitrary shape rotation in 60000ths
-            //      of a degree (rot="5400000" = 90°). Can be any angle.
-            // Both are additive — Word lets authors pick a vert orientation
-            // AND apply an additional shape rotation.
-            String vert = '';
-            Integer bodyPrStart = tbInner.indexOf('<wps:bodyPr');
-            if (bodyPrStart != -1) {
-                Integer bodyPrEnd = tbInner.indexOf('>', bodyPrStart);
-                if (bodyPrEnd != -1) {
-                    String bodyPrTag = tbInner.substring(bodyPrStart, bodyPrEnd);
-                    Integer vIdx = bodyPrTag.indexOf('vert="');
-                    if (vIdx != -1) {
-                        Integer vStart = vIdx + 6;
-                        Integer vEnd = bodyPrTag.indexOf('"', vStart);
-                        if (vEnd != -1) {
-                            vert = bodyPrTag.substring(vStart, vEnd);
-                        }
-                    }
-                }
-            }
-            Integer xfrmRotation = 0;
-            Integer xfrmStart = tbInner.indexOf('<a:xfrm');
-            if (xfrmStart != -1) {
-                Integer xfrmTagEnd = tbInner.indexOf('>', xfrmStart);
-                if (xfrmTagEnd != -1) {
-                    String xfrmTag = tbInner.substring(xfrmStart, xfrmTagEnd);
-                    Integer rotIdx = xfrmTag.indexOf('rot="');
-                    if (rotIdx != -1) {
-                        Integer rotStart = rotIdx + 5;
-                        Integer rotEnd = xfrmTag.indexOf('"', rotStart);
-                        if (rotEnd != -1) {
-                            String rotStr = xfrmTag.substring(rotStart, rotEnd);
-                            if (rotStr.isNumeric()) {
-                                // OOXML stores rotation in 60000ths of a degree
-                                xfrmRotation = Integer.valueOf(rotStr) / 60000;
-                            }
-                        }
-                    }
-                }
-            }
+        }
+        nonTextboxParts += pXml.substring(copyFrom);
 
-            // Pull the <w:txbxContent> body
-            Integer txbxStart = tbInner.indexOf('<w:txbxContent');
-            if (txbxStart != -1) {
-                Integer txbxTagEnd = tbInner.indexOf('>', txbxStart);
-                Integer txbxEnd = findInnerEnd(tbInner, txbxStart, 'w:txbxContent');
-                if (txbxTagEnd != -1 && txbxEnd != -1) {
-                    // Flatten a textbox nested in this one, and keep only the
-                    // Choice branch of any other drawing inside it.
-                    String txbxInner = unwrapTextboxes(tbInner.substring(txbxTagEnd + 1, txbxEnd), false);
-                    if (!withMarkers) {
-                        out += txbxInner;
-                        continue;
+        String cleanedPXml = stripAlternateFallbacks(nonTextboxParts);
+        Boolean hasContent = hasParagraphVisibleContent(cleanedPXml);
+
+        String result = '';
+        if (String.isNotBlank(flowBoxesXml)) {
+            result += '<w:p><w:r><w:t>__DGTXBX_PARASTART|h=' + maxFlowBottom + '__</w:t></w:r></w:p>';
+            result += flowBoxesXml;
+            if (hasContent) {
+                result += cleanedPXml;
+            }
+            result += '<w:p><w:r><w:t>__DGTXBX_PARAEND__</w:t></w:r></w:p>';
+        } else if (hasContent) {
+            result += cleanedPXml;
+        }
+        result += fixedBoxesXml;
+        return result;
+    }
+
+    private static Boolean hasParagraphVisibleContent(String pXml) {
+        if (String.isBlank(pXml)) {
+            return false;
+        }
+        String withoutPPr = pXml;
+        String pPr = extractElement(pXml, 'w:pPr');
+        if (String.isNotBlank(pPr)) {
+            Integer idx = pXml.indexOf(pPr);
+            if (idx != -1) {
+                withoutPPr = pXml.substring(0, idx) + pXml.substring(idx + pPr.length());
+            }
+        }
+        return withoutPPr.contains('<w:t') ||
+            withoutPPr.contains('<w:drawing') ||
+            withoutPPr.contains('<w:pict') ||
+            withoutPPr.contains('<w:sym') ||
+            withoutPPr.contains('<w:br');
+    }
+
+    private static Decimal parseEmuToInches(String emuStr) {
+        if (String.isBlank(emuStr)) {
+            return 0;
+        }
+        try {
+            return (Decimal.valueOf(emuStr.trim()) / 914400.0).setScale(3);
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private static Boolean isPageAnchoredTextbox(String posVRel) {
+        return posVRel == 'page' || posVRel == 'margin' || posVRel == 'topMargin' || posVRel == 'bottomMargin';
+    }
+
+    private static Map<String, String> extractTextboxShapeStyle(String tbInner, Boolean isAlt) {
+        Map<String, String> styleInfo = new Map<String, String>();
+        if (isAlt && tbInner.contains('<wps:spPr')) {
+            String spPr = extractElement(tbInner, 'wps:spPr');
+            if (String.isNotBlank(spPr)) {
+                String lnXml = spPr.contains('<a:ln') ? extractElement(spPr, 'a:ln') : null;
+                String spPrNoLn = spPr;
+                if (String.isNotBlank(lnXml)) {
+                    Integer lnIdx = spPr.indexOf(lnXml);
+                    if (lnIdx != -1) {
+                        spPrNoLn = spPr.substring(0, lnIdx) + spPr.substring(lnIdx + lnXml.length());
                     }
-                    // Wrap inner paragraphs with sentinel text inside <w:t> runs.
-                    // These survive processBodyContent's <w:p>/<w:t> walk and emerge
-                    // as <p>__DGTXBX_OPEN_...__</p> in the rendered HTML; a later
-                    // pass (postProcessTextboxMarkers) replaces them with positioned
-                    // <div>s + transform/writing-mode CSS for vertical orientation.
-                    String openMarker =
-                        '__DGTXBX_OPEN|left=' +
-                        leftIn +
-                        '|top=' +
-                        topIn +
-                        '|w=' +
-                        widthIn +
-                        '|h=' +
-                        heightIn +
-                        '|vert=' +
-                        vert +
-                        '|hrel=' +
-                        posHRel +
-                        '|vrel=' +
-                        posVRel +
-                        '__';
-                    out += '<w:p><w:r><w:t>' + openMarker + '</w:t></w:r></w:p>';
-                    out += txbxInner;
-                    out += '<w:p><w:r><w:t>__DGTXBX_CLOSE__</w:t></w:r></w:p>';
+                }
+                if (!spPrNoLn.contains('<a:noFill') && spPrNoLn.contains('<a:solidFill')) {
+                    String fillXml = extractElement(spPrNoLn, 'a:solidFill');
+                    String hex = extractSrgbOrSchemeHex(fillXml);
+                    if (String.isNotBlank(hex)) {
+                        styleInfo.put('fill', hex);
+                    }
+                }
+                if (String.isNotBlank(lnXml) && !lnXml.contains('<a:noFill')) {
+                    String bdrHex = extractSrgbOrSchemeHex(lnXml);
+                    if (String.isBlank(bdrHex) && lnXml.contains('<a:solidFill')) {
+                        bdrHex = '000000';
+                    }
+                    if (String.isNotBlank(bdrHex)) {
+                        styleInfo.put('bdr', bdrHex);
+                        String wAttr = extractAttr(lnXml, 'a:ln', 'w');
+                        Decimal wPt = 0.75;
+                        if (String.isNotBlank(wAttr) && wAttr.isNumeric()) {
+                            wPt = Math.max(0.5, (Decimal.valueOf(wAttr) / 12700.0).setScale(2));
+                        }
+                        styleInfo.put('bdrw', String.valueOf(wPt));
+                    }
+                }
+            }
+            if (tbInner.contains('<wps:bodyPr')) {
+                String t = extractAttr(tbInner, 'wps:bodyPr', 'tIns');
+                String r = extractAttr(tbInner, 'wps:bodyPr', 'rIns');
+                String b = extractAttr(tbInner, 'wps:bodyPr', 'bIns');
+                String l = extractAttr(tbInner, 'wps:bodyPr', 'lIns');
+                Boolean hasAnyInset = t != null || r != null || b != null || l != null;
+                if (hasAnyInset || styleInfo.containsKey('fill') || styleInfo.containsKey('bdr')) {
+                    styleInfo.put(
+                        'pad',
+                        emuToPtStr(t, '3.6') +
+                            ',' +
+                            emuToPtStr(r, '7.2') +
+                            ',' +
+                            emuToPtStr(b, '3.6') +
+                            ',' +
+                            emuToPtStr(l, '7.2')
+                    );
+                }
+            }
+        } else if (tbInner.contains('<v:shape') || tbInner.contains('<v:rect')) {
+            String vTag = tbInner.contains('<v:shape') ? 'v:shape' : 'v:rect';
+            String filled = extractAttr(tbInner, vTag, 'filled');
+            String fillClr = extractAttr(tbInner, vTag, 'fillcolor');
+            if (filled != 'f' && filled != 'false' && String.isNotBlank(fillClr)) {
+                styleInfo.put('fill', fillClr.replace('#', ''));
+            }
+            String stroked = extractAttr(tbInner, vTag, 'stroked');
+            String strokeClr = extractAttr(tbInner, vTag, 'strokecolor');
+            if (stroked != 'f' && stroked != 'false' && (String.isNotBlank(strokeClr) || stroked == 't')) {
+                styleInfo.put('bdr', String.isNotBlank(strokeClr) ? strokeClr.replace('#', '') : '000000');
+                String sw = extractAttr(tbInner, vTag, 'strokeweight');
+                if (String.isNotBlank(sw)) {
+                    styleInfo.put('bdrw', sw.replace('pt', '').trim());
                 }
             }
         }
-        return out + stripAlternateFallbacks(xml.substring(copyFrom));
+        return styleInfo;
+    }
+
+    private static String emuToPtStr(String emuStr, String defaultPt) {
+        if (String.isBlank(emuStr)) {
+            return defaultPt;
+        }
+        try {
+            return String.valueOf((Decimal.valueOf(emuStr.trim()) / 12700.0).setScale(1));
+        } catch (Exception e) {
+            return defaultPt;
+        }
+    }
+
+    private static String extractSrgbOrSchemeHex(String xmlFrag) {
+        if (String.isBlank(xmlFrag)) {
+            return null;
+        }
+        String srgb = extractAttr(xmlFrag, 'a:srgbClr', 'val');
+        if (String.isNotBlank(srgb)) {
+            return srgb.toUpperCase();
+        }
+        String scheme = extractAttr(xmlFrag, 'a:schemeClr', 'val');
+        if (scheme == 'bg1' || scheme == 'lt1') {
+            return 'FFFFFF';
+        }
+        if (scheme == 'tx1' || scheme == 'dk1') {
+            return '000000';
+        }
+        return null;
+    }
+
+    private static UnwrappedTextbox extractUnwrappedTextbox(String block, Boolean isAlt, Boolean withMarkers) {
+        // Prefer modern Choice branch for AlternateContent. Either way, pull
+        // the first <w:txbxContent> we can find.
+        String tbInner = '';
+        Boolean usedAltChoice = false;
+        if (isAlt) {
+            Integer choiceStart = block.indexOf('<mc:Choice');
+            Integer choiceEnd = -1;
+            if (choiceStart != -1) {
+                Integer choiceTagEnd = block.indexOf('>', choiceStart);
+                choiceEnd = findInnerEnd(block, choiceStart, 'mc:Choice');
+                if (choiceTagEnd != -1 && choiceEnd != -1) {
+                    tbInner = block.substring(choiceTagEnd + 1, choiceEnd);
+                    usedAltChoice = true;
+                }
+            }
+            if (String.isBlank(tbInner)) {
+                // Search after the Choice so a nested box's Fallback is not taken.
+                Integer fbStart = block.indexOf('<mc:Fallback', Math.max(choiceEnd, 0));
+                if (fbStart != -1) {
+                    Integer fbTagEnd = block.indexOf('>', fbStart);
+                    Integer fbEnd = findInnerEnd(block, fbStart, 'mc:Fallback');
+                    if (fbTagEnd != -1 && fbEnd != -1) {
+                        tbInner = block.substring(fbTagEnd + 1, fbEnd);
+                        usedAltChoice = false;
+                    }
+                }
+            }
+        } else {
+            tbInner = block; // <w:pict>...</w:pict>
+        }
+
+        if (!tbInner.contains('<w:txbxContent')) {
+            return null;
+        }
+
+        Decimal widthIn = 0;
+        Decimal heightIn = 0;
+        Decimal leftIn = 0;
+        Decimal topIn = 0;
+        String cxAttr = extractAttrFromTag(tbInner, 'cx');
+        String cyAttr = extractAttrFromTag(tbInner, 'cy');
+        if (cxAttr != null && cxAttr.isNumeric()) {
+            widthIn = parseEmuToInches(cxAttr);
+        }
+        if (cyAttr != null && cyAttr.isNumeric()) {
+            heightIn = parseEmuToInches(cyAttr);
+        }
+
+        String posHRel = '';
+        String posVRel = '';
+        Integer phStart = tbInner.indexOf('<wp:positionH');
+        if (phStart != -1) {
+            Integer phTagEnd = tbInner.indexOf('>', phStart);
+            if (phTagEnd != -1) {
+                String phTag = tbInner.substring(phStart, phTagEnd);
+                Integer rfIdx = phTag.indexOf('relativeFrom="');
+                if (rfIdx != -1) {
+                    Integer rfStart = rfIdx + 14;
+                    Integer rfEnd = phTag.indexOf('"', rfStart);
+                    if (rfEnd != -1) {
+                        posHRel = phTag.substring(rfStart, rfEnd);
+                    }
+                }
+            }
+            Integer offStart = tbInner.indexOf('<wp:posOffset>', phStart);
+            Integer offEnd = tbInner.indexOf('</wp:posOffset>', offStart);
+            if (offStart != -1 && offEnd != -1) {
+                leftIn = parseEmuToInches(tbInner.substring(offStart + 14, offEnd));
+            }
+        }
+        Integer pvStart = tbInner.indexOf('<wp:positionV');
+        if (pvStart != -1) {
+            Integer pvTagEnd = tbInner.indexOf('>', pvStart);
+            if (pvTagEnd != -1) {
+                String pvTag = tbInner.substring(pvStart, pvTagEnd);
+                Integer rfIdx = pvTag.indexOf('relativeFrom="');
+                if (rfIdx != -1) {
+                    Integer rfStart = rfIdx + 14;
+                    Integer rfEnd = pvTag.indexOf('"', rfStart);
+                    if (rfEnd != -1) {
+                        posVRel = pvTag.substring(rfStart, rfEnd);
+                    }
+                }
+            }
+            Integer offStart = tbInner.indexOf('<wp:posOffset>', pvStart);
+            Integer offEnd = tbInner.indexOf('</wp:posOffset>', offStart);
+            if (offStart != -1 && offEnd != -1) {
+                topIn = parseEmuToInches(tbInner.substring(offStart + 14, offEnd));
+            }
+        }
+
+        String vert = '';
+        Integer bodyPrStart = tbInner.indexOf('<wps:bodyPr');
+        if (bodyPrStart != -1) {
+            Integer bodyPrEnd = tbInner.indexOf('>', bodyPrStart);
+            if (bodyPrEnd != -1) {
+                String bodyPrTag = tbInner.substring(bodyPrStart, bodyPrEnd);
+                Integer vIdx = bodyPrTag.indexOf('vert="');
+                if (vIdx != -1) {
+                    Integer vStart = vIdx + 6;
+                    Integer vEnd = bodyPrTag.indexOf('"', vStart);
+                    if (vEnd != -1) {
+                        vert = bodyPrTag.substring(vStart, vEnd);
+                    }
+                }
+            }
+        }
+
+        Integer txbxStart = tbInner.indexOf('<w:txbxContent');
+        if (txbxStart == -1) {
+            return null;
+        }
+        Integer txbxTagEnd = tbInner.indexOf('>', txbxStart);
+        Integer txbxEnd = findInnerEnd(tbInner, txbxStart, 'w:txbxContent');
+        if (txbxTagEnd == -1 || txbxEnd == -1) {
+            return null;
+        }
+
+        String txbxInner = unwrapTextboxes(tbInner.substring(txbxTagEnd + 1, txbxEnd), false);
+        UnwrappedTextbox res = new UnwrappedTextbox();
+        res.isFlowAnchored = withMarkers && !isPageAnchoredTextbox(posVRel);
+        res.bottomIn = Math.max(0, topIn + heightIn);
+
+        if (!withMarkers) {
+            res.markersXml = txbxInner;
+            return res;
+        }
+
+        Map<String, String> shapeStyle = extractTextboxShapeStyle(tbInner, usedAltChoice);
+        String openMarker =
+            '__DGTXBX_OPEN|left=' +
+            leftIn +
+            '|top=' +
+            topIn +
+            '|w=' +
+            widthIn +
+            '|h=' +
+            heightIn +
+            '|vert=' +
+            vert +
+            '|hrel=' +
+            posHRel +
+            '|vrel=' +
+            posVRel;
+        if (res.isFlowAnchored) {
+            openMarker += '|flow=1';
+        }
+        if (shapeStyle.containsKey('fill')) {
+            openMarker += '|fill=' + shapeStyle.get('fill');
+        }
+        if (shapeStyle.containsKey('bdr')) {
+            openMarker += '|bdr=' + shapeStyle.get('bdr');
+        }
+        if (shapeStyle.containsKey('bdrw')) {
+            openMarker += '|bdrw=' + shapeStyle.get('bdrw');
+        }
+        if (shapeStyle.containsKey('pad')) {
+            openMarker += '|pad=' + shapeStyle.get('pad');
+        }
+        openMarker += '__';
+
+        res.markersXml =
+            '<w:p><w:r><w:t>' +
+            openMarker +
+            '</w:t></w:r></w:p>' +
+            txbxInner +
+            '<w:p><w:r><w:t>__DGTXBX_CLOSE__</w:t></w:r></w:p>';
+        return res;
     }
 
     /**
