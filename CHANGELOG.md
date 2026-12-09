@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Use a saved Salesforce report from Flow.** The **Generate Bulk Documents** Flow action has a
+  new **Report ID** input, so a Flow can pick its records from a saved report the same way
+  Bulk Generation does. The report must be tabular and include the record ID column of the
+  template's object. It runs as the Flow user when the action starts, skips records that user
+  cannot access, and applies the template's own filter. Add a **WHERE Condition** to filter
+  further. Salesforce returns at most 2,000 report rows, so a larger report fails with a clear
+  error unless **Allow Truncated Report** is True. Report-based Print-Ready Packets started from
+  Flow retry with a smaller batch when they hit the Salesforce query limit, as they do from
+  Bulk Generation.
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage
