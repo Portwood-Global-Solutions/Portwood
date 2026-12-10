@@ -57,6 +57,15 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
             description='Optional. The ID of an existing file (ContentDocument ID, starts with 069; a ContentVersion ID starting with 068 also works). When filled in, the generated document is saved as a new version of that file instead of a new file, and Content Version ID returns the new version. Leave blank to create a new file (default). The running user needs edit access to the file (owner or Collaborator).'
         )
         global String saveAsNewVersionOf;
+
+        // #705 — additive input. Blank follows the template, so existing Flows behave
+        // exactly as before until an admin adds post-generation updates to a template.
+        @InvocableVariable(
+            label='Apply Post-Generation Updates'
+            required=false
+            description='Optional. Blank or true: when Save to Record is true and the document is saved, run the template\'s post-generation field updates on the source record in the same transaction. False: skip them for this request. A failed update does not fail the document: Success stays true and Error Message starts with "Document saved, field update failed:".'
+        )
+        global Boolean applyPostGenerationUpdates;
     }
 
     global class Response {
@@ -270,7 +279,58 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
             }
         }
 
+        applyPostGenerationUpdates(requests, responses);
+
         return responses;
+    }
+
+    /**
+     * #705 — Phase 4: post-generation field updates for every request whose document
+     * was saved to its record (Save to Record = true, Success = true). Runs after the
+     * Phase 3 links so the file is on the record first; one update per template for
+     * the whole Flow batch, never one per request. A failed update keeps Success = true
+     * and reports through Error Message and DocGen_Error_Log__c.
+     */
+    private static void applyPostGenerationUpdates(List<Request> requests, List<Response> responses) {
+        Map<Id, Map<Id, DocGenPostGenerationUpdates.SavedFile>> byTemplate = new Map<Id, Map<Id, DocGenPostGenerationUpdates.SavedFile>>();
+        for (Integer i = 0; i < requests.size(); i++) {
+            Request req = requests[i];
+            Response res = responses[i];
+            if (
+                res.success != true ||
+                req.saveToRecord != true ||
+                req.recordId == null ||
+                req.templateId == null ||
+                req.applyPostGenerationUpdates == false
+            ) {
+                continue;
+            }
+            if (!byTemplate.containsKey(req.templateId)) {
+                byTemplate.put(req.templateId, new Map<Id, DocGenPostGenerationUpdates.SavedFile>());
+            }
+            byTemplate.get(req.templateId)
+                .put(
+                    req.recordId,
+                    new DocGenPostGenerationUpdates.SavedFile(res.contentDocumentId, res.contentVersionId)
+                );
+        }
+        for (Id templateId : byTemplate.keySet()) {
+            Map<Id, String> failures = DocGenPostGenerationUpdates.apply(templateId, byTemplate.get(templateId));
+            if (failures.isEmpty()) {
+                continue;
+            }
+            for (Integer i = 0; i < requests.size(); i++) {
+                Request req = requests[i];
+                if (
+                    req.templateId == templateId &&
+                    failures.containsKey(req.recordId) &&
+                    responses[i].success == true
+                ) {
+                    responses[i].errorMessage = DocGenPostGenerationUpdates.FAILURE_PREFIX + failures.get(req.recordId);
+                }
+            }
+            DocGenPostGenerationUpdates.logFailures('DocGenFlowAction', templateId, failures);
+        }
     }
 
     /**

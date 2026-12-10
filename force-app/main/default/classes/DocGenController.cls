@@ -328,6 +328,42 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
      */
     @AuraEnabled
     public static Id saveGeneratedDocument(Id recordId, String fileName, String base64Data, String extension) {
+        return insertGeneratedDocument(recordId, fileName, base64Data, extension)[0];
+    }
+
+    /**
+     * #705 — saveGeneratedDocument for a file the runner assembled in the browser from
+     * a template (Word / PowerPoint / Excel). The template's post-generation updates run
+     * on the record inside THIS call, right after the file is saved and linked: a closed
+     * tab can then never leave a saved file without its update, or an update without
+     * its file. A failed update does not fail the save — it comes back as
+     * postGenerationWarning so the runner can show it, and is logged.
+     * @return contentDocumentId, and postGenerationWarning when the update failed
+     */
+    @AuraEnabled
+    public static Map<String, Object> saveGeneratedDocumentForTemplate(
+        Id recordId,
+        Id templateId,
+        String fileName,
+        String base64Data,
+        String extension
+    ) {
+        List<Id> saved = insertGeneratedDocument(recordId, fileName, base64Data, extension);
+        Map<String, Object> result = new Map<String, Object>{ 'contentDocumentId' => saved[0] };
+        String failure = DocGenPostGenerationUpdates.applyOne(templateId, recordId, saved[0], saved[1]);
+        if (failure != null) {
+            DocGenPostGenerationUpdates.logFailures(
+                'DocGenController.saveGeneratedDocumentForTemplate',
+                templateId,
+                new Map<Id, String>{ recordId => failure }
+            );
+            result.put('postGenerationWarning', DocGenPostGenerationUpdates.FAILURE_PREFIX + failure);
+        }
+        return result;
+    }
+
+    /** Inserts the file and links it to the record. Returns [ContentDocumentId, ContentVersionId]. */
+    private static List<Id> insertGeneratedDocument(Id recordId, String fileName, String base64Data, String extension) {
         try {
             ContentVersion cv = new ContentVersion();
             cv.Title = fileName;
@@ -355,7 +391,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             );
             insert cdlDecision.getRecords();
 
-            return contentDocId;
+            return new List<Id>{ contentDocId, cvId };
         } catch (System.NoAccessException e) {
             throw new DocGenException('Insufficient access to save document: ' + e.getMessage());
         } catch (Exception e) {
@@ -2542,6 +2578,20 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
     }
 
     /**
+     * #705 — fields the template editor offers for post-generation updates: the base
+     * object's fields the current user can edit, of a type an update can set.
+     * Each entry is { value: API name, label: "Label (API name)", type: DisplayType }.
+     */
+    @AuraEnabled(cacheable=true)
+    public static List<Map<String, String>> getPostGenerationFieldOptions(String baseObjectApiName) {
+        try {
+            return DocGenPostGenerationUpdates.fieldOptions(baseObjectApiName);
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Could not load the fields for ' + baseObjectApiName + '.');
+        }
+    }
+
+    /**
      * Admin utility — lets the template editor test a WHERE clause against a sample record
      * before saving. Returns { matched: Boolean, error: String|null } so the LWC can show a
      * green/red indicator with the error text on failure.
@@ -2748,6 +2798,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             new Set<String>{
                 'Flatten_PDF__c',
                 'Default_Signing_Order__c',
+                'Post_Generation_Updates__c',
                 'Default_Signed_Title__c',
                 'Default_Signature_Expiry_Days__c'
             }
@@ -2787,6 +2838,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 API_Name__c,
                 Default_Email_Message__c,
                 Default_Signing_Order__c,
+                Post_Generation_Updates__c,
                 Default_Signed_Title__c,
                 Default_Signature_Expiry_Days__c,
                 CreatedDate,
@@ -2871,6 +2923,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             new Set<String>{
                 'Flatten_PDF__c',
                 'Default_Signing_Order__c',
+                'Post_Generation_Updates__c',
                 'Default_Signed_Title__c',
                 'Default_Signature_Expiry_Days__c'
             }
@@ -2910,6 +2963,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 API_Name__c,
                 Default_Email_Message__c,
                 Default_Signing_Order__c,
+                Post_Generation_Updates__c,
                 Default_Signed_Title__c,
                 Default_Signature_Expiry_Days__c,
                 Brand__c,
@@ -3023,7 +3077,13 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             if (templateId != null) {
                 /* code-analyzer-suppress ApexFlsViolation */
                 List<DocGen_Template__c> qCur = [
-                    SELECT Query_Config__c, Page_Orientation__c, Page_Size__c, Page_Margins__c, Custom_Margins__c
+                    SELECT
+                        Query_Config__c,
+                        Page_Orientation__c,
+                        Page_Size__c,
+                        Page_Margins__c,
+                        Custom_Margins__c,
+                        Base_Object_API__c
                     FROM DocGen_Template__c
                     WHERE Id = :templateId
                     WITH SYSTEM_MODE
@@ -3076,6 +3136,22 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             }
             if (fields.containsKey('Record_Filter__c')) {
                 template.Record_Filter__c = (String) fields.get('Record_Filter__c');
+            }
+            // #705 — post-generation field updates. Checked here, at save time, against
+            // the base object being saved: each field must exist, be editable and accept
+            // its value. A bad list fails the save with every problem named, instead of
+            // failing silently on the first record that runs. Stored normalised.
+            if (
+                fields.containsKey('Post_Generation_Updates__c') &&
+                canWriteTemplateField(DocGen_Template__c.Post_Generation_Updates__c, false)
+            ) {
+                String postGenBaseObject = String.isNotBlank(template.Base_Object_API__c)
+                    ? template.Base_Object_API__c
+                    : (existingTemplate == null ? null : existingTemplate.Base_Object_API__c);
+                template.Post_Generation_Updates__c = DocGenPostGenerationUpdates.validateConfig(
+                    postGenBaseObject,
+                    (String) fields.get('Post_Generation_Updates__c')
+                );
             }
             // #377 — a data: URI pasted into the header/footer band renders blank
             // in Blob.toPdf; pull it into a CV at save time. Written back into the
@@ -5457,7 +5533,26 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         try {
             if (saveToRecord) {
                 Id contentDocId = DocGenService.generateDocument(templateId, recordId);
-                return new Map<String, Object>{ 'saved' => true, 'contentDocumentId' => contentDocId };
+                Map<String, Object> saved = new Map<String, Object>{
+                    'saved' => true,
+                    'contentDocumentId' => contentDocId
+                };
+                // #705 — same server call as the save, only reached when it succeeded.
+                String failure = DocGenPostGenerationUpdates.applyOne(
+                    templateId,
+                    recordId,
+                    contentDocId,
+                    DocGenService.lastSavedContentVersionId
+                );
+                if (failure != null) {
+                    DocGenPostGenerationUpdates.logFailures(
+                        'DocGenController.generatePdf',
+                        templateId,
+                        new Map<Id, String>{ recordId => failure }
+                    );
+                    saved.put('postGenerationWarning', DocGenPostGenerationUpdates.FAILURE_PREFIX + failure);
+                }
+                return saved;
             } else {
                 Map<String, Object> result = DocGenService.generatePdfBlob(templateId, recordId);
                 Blob pdfBlob = (Blob) result.get('blob');
@@ -8344,6 +8439,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 new Set<String>{
                     'Flatten_PDF__c',
                     'Default_Signing_Order__c',
+                    'Post_Generation_Updates__c',
                     'Default_Signed_Title__c',
                     'Default_Signature_Expiry_Days__c'
                 }
@@ -8381,6 +8477,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     Flatten_PDF__c,
                     Default_Email_Message__c,
                     Default_Signing_Order__c,
+                    Post_Generation_Updates__c,
                     Default_Signed_Title__c,
                     Default_Signature_Expiry_Days__c,
                     Form_Fields_Config__c,
@@ -8451,6 +8548,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             tmplData.put('Default_Email_Message__c', tmpl.Default_Email_Message__c);
             tmplData.put('Default_Signing_Order__c', tmpl.Default_Signing_Order__c);
             tmplData.put('Default_Signed_Title__c', tmpl.Default_Signed_Title__c);
+            tmplData.put('Post_Generation_Updates__c', tmpl.Post_Generation_Updates__c);
             tmplData.put('Default_Signature_Expiry_Days__c', tmpl.Default_Signature_Expiry_Days__c);
             tmplData.put('Form_Fields_Config__c', tmpl.Form_Fields_Config__c);
             bundle.put('template', tmplData);
@@ -8734,6 +8832,12 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 );
             }
             tmpl.Form_Fields_Config__c = (String) tmplData.get('Form_Fields_Config__c');
+            // #705 — copied as-is on import/clone. The field list is re-checked against the
+            // target org's schema every time the updates run, so a field missing here is
+            // reported as a field-update failure rather than blocking the import.
+            if (canWriteTemplateField(DocGen_Template__c.Post_Generation_Updates__c, true)) {
+                tmpl.Post_Generation_Updates__c = (String) tmplData.get('Post_Generation_Updates__c');
+            }
             // API_Name__c is unique — keep it (the whole point is a stable key
             // across orgs) unless another template in this org already owns it.
             String importedApiName = (String) tmplData.get('API_Name__c');

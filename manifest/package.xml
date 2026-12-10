@@ -128,6 +128,8 @@
         <members>DocGenPdfPreparedBodyQueueableTest</members>
         <members>DocGenPdfSaveQueueable</members>
         <members>DocGenPngEncoder</members>
+        <members>DocGenPostGenerationUpdates</members>
+        <members>DocGenPostGenerationUpdatesTest</members>
         <members>DocGenSarahFixesTest</members>
         <members>DocGenService</members>
         <members>DocGenSetupController</members>
@@ -305,6 +307,7 @@
         <members>DocGen_Job__c.Merged_PDF_CV__c</members>
         <members>DocGen_Job__c.Parent_Record_Id__c</members>
         <members>DocGen_Job__c.Query_Condition__c</members>
+        <members>DocGen_Job__c.Skip_Post_Generation_Updates__c</members>
         <members>DocGen_Job__c.Sort_Order__c</members>
         <members>DocGen_Job__c.Status__c</members>
         <members>DocGen_Job__c.Success_Count__c</members>
@@ -453,6 +456,7 @@
         <members>DocGen_Template__c.Page_Orientation__c</members>
         <members>DocGen_Template__c.Page_Size__c</members>
         <members>DocGen_Template__c.Pdf_Attachments__c</members>
+        <members>DocGen_Template__c.Post_Generation_Updates__c</members>
         <members>DocGen_Template__c.Prefill_Signer_Email__c</members>
         <members>DocGen_Template__c.Query_Config__c</members>
         <members>DocGen_Template__c.Record_Filter__c</members>

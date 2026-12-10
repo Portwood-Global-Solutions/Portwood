@@ -69,6 +69,13 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
             description='Records per batch transaction. Use 1 for complex templates, 10-50 for simple ones. Default: 1'
         )
         global Integer batchSize;
+
+        // #705 â€” additive input; a blank value keeps the template's behaviour.
+        @InvocableVariable(
+            label='Apply Post-Generation Updates'
+            description='Optional. Blank or true: after each record\'s own file is saved, run the template\'s post-generation field updates on that record (records that fail are never updated). False: skip them for this job. Applies only when individual files are produced (Also Keep Individual Files, or Combined PDF Only = false); a combined PDF alone puts no file on each record, so no record is updated.'
+        )
+        global Boolean applyPostGenerationUpdates;
     }
 
     global class Response {
@@ -162,7 +169,8 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
                         batchSize,
                         mergeOnly,
                         req.sortOrder,
-                        req.duplexPadding
+                        req.duplexPadding,
+                        req.applyPostGenerationUpdates == false
                     );
                 }
                 res.success = true;

@@ -47,6 +47,8 @@ Filters can traverse supported standard lookups as well as custom relationships.
 
 Word, HTML, and supported Canvas PDF workflows can be used for PDF documents. Native Excel and PowerPoint output and fillable PDF forms require **Individual Files**. Follow any compatibility message shown for the selected template.
 
+When the template has [post-generation updates](#update-record-after-generation), **Individual Files** and **Combined + Individual** show **Update records after generating**. Leave it on to stamp each record whose file is saved; records that fail stay unchanged, so you can filter for them and run them again.
+
 #### Download a large merged PDF
 
 1. Select a PDF template and choose **Merge PDFs in Browser**.

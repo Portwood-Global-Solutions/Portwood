@@ -154,6 +154,7 @@ import SIGNATURE_TYPE_ONLY_FIELD from '@salesforce/schema/DocGen_Template__c.Sig
 import FLATTEN_PDF_FIELD from '@salesforce/schema/DocGen_Template__c.Flatten_PDF__c';
 import getSettingsFresh from '@salesforce/apex/DocGenSetupController.getSettingsFresh';
 import testRecordFilter from '@salesforce/apex/DocGenController.testRecordFilter';
+import getPostGenerationFieldOptions from '@salesforce/apex/DocGenController.getPostGenerationFieldOptions';
 // 1.61 — HTML zip sidesteps File Upload Security via client-side unzip + per-part upload
 import saveHtmlTemplateImage from '@salesforce/apex/DocGenController.saveHtmlTemplateImage';
 import saveHtmlTemplateBody from '@salesforce/apex/DocGenController.saveHtmlTemplateBody';
@@ -309,6 +310,10 @@ const F = {
     DefaultSignatureExpiryDays:
         QUERY_CONFIG_FIELD.fieldApiName.slice(0, QUERY_CONFIG_FIELD.fieldApiName.length - 'Query_Config__c'.length) +
         'Default_Signature_Expiry_Days__c',
+    // #705 — post-generation field updates (JSON); namespace resolved like FormFieldsConfig.
+    PostGenerationUpdates:
+        QUERY_CONFIG_FIELD.fieldApiName.slice(0, QUERY_CONFIG_FIELD.fieldApiName.length - 'Query_Config__c'.length) +
+        'Post_Generation_Updates__c',
     // Version fields
     VerIsActive: VER_IS_ACTIVE_FIELD.fieldApiName,
     VerCvId: VER_CV_ID_FIELD.fieldApiName,
@@ -718,6 +723,17 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     @track editTemplateRecordFilterResult = '';
     @track editTemplateRecordFilterResultMessage = '';
     @track editTemplateRecordFilterTesting = false;
+    // #705 — post-generation field updates: one row per update ({ key, field, value }),
+    // stored as JSON in Post_Generation_Updates__c. The field picker lists the base
+    // object's editable fields and reloads by itself when the base object changes.
+    @track editPostGenRows = [];
+    @track postGenFieldOptions = [];
+    _postGenRowSeq = 0;
+
+    @wire(getPostGenerationFieldOptions, { baseObjectApiName: '$editTemplateObject' })
+    wiredPostGenFieldOptions({ data }) {
+        this.postGenFieldOptions = (data || []).map((o) => ({ label: o.label, value: o.value }));
+    }
     // 1.61 — HTML type header/footer
     @track editTemplateHeaderHtml;
     @track editTemplateFooterHtml;
@@ -4217,6 +4233,91 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.editTemplateRecordFilterResultMessage = '';
     }
 
+    // ── #705 Post-generation field updates ─────────────────────────────────
+    get postGenTokenOptions() {
+        return [
+            { label: "{!TODAY} — today's date", value: '{!TODAY}' },
+            { label: '{!NOW} — current date and time', value: '{!NOW}' },
+            { label: '{!USER_ID} — the user who generated it', value: '{!USER_ID}' },
+            { label: "{!DOCUMENT_ID} — the new file's ContentDocumentId", value: '{!DOCUMENT_ID}' },
+            { label: "{!VERSION_ID} — the new file's ContentVersionId", value: '{!VERSION_ID}' },
+            { label: "{!TEMPLATE_NAME} — this template's name", value: '{!TEMPLATE_NAME}' }
+        ];
+    }
+
+    get postGenValueHelp() {
+        return (
+            'A literal value, or a token: {!TODAY}, {!NOW}, {!USER_ID}, {!DOCUMENT_ID}, {!VERSION_ID}, ' +
+            '{!TEMPLATE_NAME}. Tokens can sit inside text on text fields. Leave blank to clear the field.'
+        );
+    }
+
+    get hasPostGenRows() {
+        return this.editPostGenRows.length > 0;
+    }
+
+    get postGenNoFields() {
+        return this.postGenFieldOptions.length === 0;
+    }
+
+    /** Stored JSON → editor rows. An unreadable value is kept as one raw row rather than lost. */
+    _loadPostGenRows(raw) {
+        this._postGenRowSeq = 0;
+        let list = [];
+        if (raw) {
+            try {
+                const parsed = JSON.parse(raw);
+                list = Array.isArray(parsed) ? parsed : [];
+            } catch (e) {
+                list = [];
+            }
+        }
+        this.editPostGenRows = list
+            .filter((r) => r && r.field)
+            .map((r) => ({
+                key: 'pg' + this._postGenRowSeq++,
+                field: String(r.field),
+                value: r.value == null ? '' : String(r.value)
+            }));
+    }
+
+    /** Editor rows → the JSON saveTemplate stores. Rows without a field are dropped; none → ''. */
+    _postGenerationUpdatesJson() {
+        const rows = this.editPostGenRows.filter((r) => r.field).map((r) => ({ field: r.field, value: r.value || '' }));
+        return rows.length ? JSON.stringify(rows) : '';
+    }
+
+    _postGenRowIndex(event) {
+        return Number(event.currentTarget.dataset.index);
+    }
+
+    _updatePostGenRow(index, patch) {
+        this.editPostGenRows = this.editPostGenRows.map((r, i) => (i === index ? { ...r, ...patch } : r));
+    }
+
+    handleAddPostGenRow() {
+        this.editPostGenRows = [...this.editPostGenRows, { key: 'pg' + this._postGenRowSeq++, field: '', value: '' }];
+    }
+
+    handleRemovePostGenRow(event) {
+        const index = this._postGenRowIndex(event);
+        this.editPostGenRows = this.editPostGenRows.filter((r, i) => i !== index);
+    }
+
+    handlePostGenFieldChange(event) {
+        this._updatePostGenRow(this._postGenRowIndex(event), { field: event.detail.value });
+    }
+
+    handlePostGenValueChange(event) {
+        this._updatePostGenRow(this._postGenRowIndex(event), { value: event.detail.value });
+    }
+
+    handlePostGenTokenSelect(event) {
+        // A token picked from the menu replaces the value: a lone token keeps its
+        // type (a Date for {!TODAY}), which is what date/lookup fields need.
+        this._updatePostGenRow(this._postGenRowIndex(event), { value: event.detail.value });
+    }
+
     async handleTestRecordFilter() {
         if (!this.editTemplateRecordFilter || !this.editTemplateTestRecordId || !this.editTemplateObject) {
             this.editTemplateRecordFilterResult = 'error';
@@ -6356,6 +6457,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.editTemplateRecordFilter = row[F.RecordFilter];
             this.editTemplateRecordFilterResult = '';
             this.editTemplateRecordFilterResultMessage = '';
+            this._loadPostGenRows(row[F.PostGenerationUpdates]);
             this.editTemplateHeaderHtml = row[F.HeaderHtml] || '';
             this.editTemplateFooterHtml = row[F.FooterHtml] || '';
             this.uploadedPdfAcroFormSnapshot = null;
@@ -6483,7 +6585,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.editTemplateDefaultEmailMessage,
             this.editTemplateDefaultSigningOrder,
             this.editTemplateDefaultSignedTitle,
-            this.editTemplateDefaultSignatureExpiryDays
+            this.editTemplateDefaultSignatureExpiryDays,
+            this._postGenerationUpdatesJson()
         ]);
     }
 
@@ -7099,7 +7202,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             Default_Email_Message__c: this.editTemplateDefaultEmailMessage,
             Default_Signing_Order__c: this.editTemplateDefaultSigningOrder,
             Default_Signed_Title__c: this.editTemplateDefaultSignedTitle,
-            Default_Signature_Expiry_Days__c: this.editTemplateDefaultSignatureExpiryDays
+            Default_Signature_Expiry_Days__c: this.editTemplateDefaultSignatureExpiryDays,
+            Post_Generation_Updates__c: this._postGenerationUpdatesJson()
         };
         this.editTemplateQuery = fields['Query_Config__c'];
 
@@ -7203,7 +7307,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             Default_Email_Message__c: this.editTemplateDefaultEmailMessage,
             Default_Signing_Order__c: this.editTemplateDefaultSigningOrder,
             Default_Signed_Title__c: this.editTemplateDefaultSignedTitle,
-            Default_Signature_Expiry_Days__c: this.editTemplateDefaultSignatureExpiryDays
+            Default_Signature_Expiry_Days__c: this.editTemplateDefaultSignatureExpiryDays,
+            Post_Generation_Updates__c: this._postGenerationUpdatesJson()
         };
         this.editTemplateQuery = fields['Query_Config__c'];
 
