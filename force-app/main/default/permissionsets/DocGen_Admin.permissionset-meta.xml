@@ -553,6 +553,11 @@
     </fieldPermissions>
     <fieldPermissions>
         <editable>true</editable>
+        <field>DocGen_Signature_Audit__c.Consent_Text__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
         <field>DocGen_Signature_Audit__c.Contact__c</field>
         <readable>true</readable>
     </fieldPermissions>
@@ -1079,6 +1084,11 @@
     <fieldPermissions>
         <editable>true</editable>
         <field>DocGen_Template__c.Required_Permission_Sets__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>DocGen_Template__c.Signer_Consent_Text__c</field>
         <readable>true</readable>
     </fieldPermissions>
     <fieldPermissions>

@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="UTF-8"?>
+<?xml version="1.0" encoding="UTF-8" ?>
 <Package xmlns="http://soap.sforce.com/2006/04/metadata">
     <types>
         <members>BarcodeGenerator</members>
@@ -156,6 +156,8 @@
         <members>DocGenSignatureTypeOnlyTest</members>
         <members>DocGenSignatureValidator</members>
         <members>DocGenSigner</members>
+        <members>DocGenSignerConsent</members>
+        <members>DocGenSignerConsentTest</members>
         <members>DocGenSnippetController</members>
         <members>DocGenSnippetService</members>
         <members>DocGenSnippetTest</members>
@@ -332,6 +334,7 @@
         <members>DocGen_Settings__c.Signature_Skip_Email_Verification__c</members>
         <members>DocGen_Settings__c.Signature_Type_Only__c</members>
         <members>DocGen_Signature_Audit__c.Consent_Captured__c</members>
+        <members>DocGen_Signature_Audit__c.Consent_Text__c</members>
         <members>DocGen_Signature_Audit__c.Contact__c</members>
         <members>DocGen_Signature_Audit__c.Document_Hash_SHA256__c</members>
         <members>DocGen_Signature_Audit__c.Error_Message__c</members>
@@ -344,6 +347,7 @@
         <members>DocGen_Signature_Audit__c.Signer__c</members>
         <members>DocGen_Signature_Audit__c.User_Agent__c</members>
         <members>DocGen_Signature_Audit__c.Verification_Method__c</members>
+        <members>DocGen_Signature_Consent__mdt.Consent_Text__c</members>
         <members>DocGen_Signature_PDF__e.Request_Id__c</members>
         <members>DocGen_Signature_PDF__e.Signer_Id__c</members>
         <members>DocGen_Signature_Placement__c.Date_Format__c</members>
@@ -458,6 +462,7 @@
         <members>DocGen_Template__c.Record_Filter__c</members>
         <members>DocGen_Template__c.Required_Permission_Sets__c</members>
         <members>DocGen_Template__c.Signature_Type_Only__c</members>
+        <members>DocGen_Template__c.Signer_Consent_Text__c</members>
         <members>DocGen_Template__c.Signer_Verification__c</members>
         <members>DocGen_Template__c.Sort_Order__c</members>
         <members>DocGen_Template__c.Specific_Record_Ids__c</members>
@@ -483,6 +488,7 @@
         <members>DocGenRunner_SelectRecord</members>
         <members>DocGenRunner_SelectTemplate</members>
         <members>DocGenRunner_Subtitle</members>
+        <members>DocGenSigner_ConsentDefault</members>
         <name>CustomLabel</name>
     </types>
     <types>
@@ -507,6 +513,7 @@
         <members>DocGen_Saved_Query__c</members>
         <members>DocGen_Settings__c</members>
         <members>DocGen_Signature_Audit__c</members>
+        <members>DocGen_Signature_Consent__mdt</members>
         <members>DocGen_Signature_PDF__e</members>
         <members>DocGen_Signature_Placement__c</members>
         <members>DocGen_Signature_Request__c</members>

@@ -218,6 +218,14 @@ public without sharing class DocGenSignatureController {
         public Boolean showDecline;
         @AuraEnabled
         public Boolean typeOnly;
+        // #719 — the consent sentence to show next to the checkbox (template, else
+        // org default, else the built-in label) and its SHA-256 fingerprint. The page
+        // sends the fingerprint to verifyConsentText before saving, so the audit
+        // records the text the signer actually saw. Render as plain text only.
+        @AuraEnabled
+        public String consentText;
+        @AuraEnabled
+        public String consentHash;
         // Signer form fields to render during e-signing. PUBLIC-SAFE projection
         // only — {key,label,type,required,choices}. The writeback flags and the
         // base-object field API names from the template config are deliberately
@@ -463,6 +471,7 @@ public without sharing class DocGenSignatureController {
             DocGen_Signature_Request__c.sObjectType,
             new Set<String>{ 'Form_Fields_Snapshot__c' }
         );
+        assertConsentTextReadable();
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signer__c> signers = [
             SELECT
@@ -488,7 +497,8 @@ public without sharing class DocGenSignatureController {
                 Signature_Request__r.Template__r.Form_Fields_Config__c,
                 Signature_Request__r.Form_Fields_Snapshot__c,
                 Signature_Request__r.Template__r.Hide_Signer_Decline__c,
-                Signature_Request__r.Template__r.Signature_Type_Only__c
+                Signature_Request__r.Template__r.Signature_Type_Only__c,
+                Signature_Request__r.Template__r.Signer_Consent_Text__c
             FROM DocGen_Signer__c
             WHERE Secure_Token__c = :token
             WITH SYSTEM_MODE
@@ -538,6 +548,7 @@ public without sharing class DocGenSignatureController {
                 Related_Record_Id__c,
                 Template__c,
                 Template__r.Signature_Type_Only__c,
+                Template__r.Signer_Consent_Text__c,
                 CreatedDate,
                 Expires_At__c
             FROM DocGen_Signature_Request__c
@@ -904,6 +915,7 @@ public without sharing class DocGenSignatureController {
             parentReq.Template__r.Hide_Signer_Decline__c == true;
         res.showDecline = !orgHidesDecline && !templateHidesDecline;
         res.typeOnly = requiresTypedSignature(parentReq);
+        applyConsentText(res, parentReq.Template__r?.Signer_Consent_Text__c);
 
         // Count total and signed signers
         // SYSTEM_MODE required: guest profile has no Portwood CRUD by design; access is gated by token-bound lookup. See DocGenSignatureGuestSecurity for the security model.
@@ -984,6 +996,80 @@ public without sharing class DocGenSignatureController {
             request.Template__r.Signature_Type_Only__c == true);
     }
 
+    // #719 — Signer_Consent_Text__c arrived in an upgrade: an advisory read, so a
+    // signer whose access comes from the org's own permission sets is never blocked.
+    private static void assertConsentTextReadable() {
+        DocGenFlsGuard.advisoryAssertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{ 'Signer_Consent_Text__c' }
+        );
+    }
+
+    // #719 — resolved live (template → org default → built-in label), like Decline.
+    private static void applyConsentText(SignatureInitResponse res, String templateText) {
+        res.consentText = DocGenSignerConsent.resolveText(templateText);
+        res.consentHash = DocGenSignerConsent.hashOf(res.consentText);
+    }
+
+    /**
+     * #719 — called by every signing surface just before it saves a signature,
+     * with the fingerprint (consentHash) of the consent text it showed. Returns
+     * { current: true } when that is still the text the server resolves now. When
+     * an admin changed it after the page loaded, returns { current: false } with
+     * the new consentText and consentHash: the page shows the new text, clears the
+     * checkbox and asks the signer to agree again. The save itself then writes the
+     * server-resolved text to the audit, never text sent by the browser.
+     */
+    @AuraEnabled
+    @RemoteAction
+    public static Map<String, Object> verifyConsentText(String token, String consentHash) {
+        if (!DocGenSignatureGuestSecurity.isValidTokenShape(token)) {
+            throw new AuraHandledException('Invalid security token.');
+        }
+        DocGenSignatureGuestSecurity.assertSignerReadable(token);
+        assertConsentTextReadable();
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Signer__c.sObjectType,
+            new Set<String>{ 'Signature_Request__c', 'Secure_Token__c' }
+        );
+        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+        List<DocGen_Signer__c> signers = [
+            SELECT Id, Signature_Request__r.Template__r.Signer_Consent_Text__c
+            FROM DocGen_Signer__c
+            WHERE Secure_Token__c = :token
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        String templateText;
+        if (!signers.isEmpty()) {
+            templateText = signers[0].Signature_Request__r.Template__r?.Signer_Consent_Text__c;
+        } else {
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Signature_Request__c.sObjectType,
+                new Set<String>{ 'Template__c', 'Secure_Token__c' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            List<DocGen_Signature_Request__c> requests = [
+                SELECT Id, Template__r.Signer_Consent_Text__c
+                FROM DocGen_Signature_Request__c
+                WHERE Secure_Token__c = :token
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ];
+            if (requests.isEmpty()) {
+                throw new AuraHandledException('Signature request not found.');
+            }
+            templateText = requests[0].Template__r?.Signer_Consent_Text__c;
+        }
+        String text = DocGenSignerConsent.resolveText(templateText);
+        String hash = DocGenSignerConsent.hashOf(text);
+        return new Map<String, Object>{
+            'current' => String.isNotBlank(consentHash) && consentHash.equalsIgnoreCase(hash),
+            'consentText' => text,
+            'consentHash' => hash
+        };
+    }
+
     private static SignatureInitResponse validateLegacyRequest(DocGen_Signature_Request__c req) {
         SignatureInitResponse res = new SignatureInitResponse();
         res.isValid = false;
@@ -1019,6 +1105,7 @@ public without sharing class DocGenSignatureController {
         DocGen_Settings__c legacyDeclineSettings = DocGen_Settings__c.getOrgDefaults();
         res.showDecline = !(legacyDeclineSettings != null && legacyDeclineSettings.Signature_Hide_Decline__c == true);
         res.typeOnly = requiresTypedSignature(req);
+        applyConsentText(res, req.Template__r?.Signer_Consent_Text__c);
 
         // SYSTEM_MODE required: guest profile has no Portwood CRUD by design; access is gated by token-bound lookup. See DocGenSignatureGuestSecurity for the security model.
         DocGenFlsGuard.guestAssertAccessible(ContentVersion.sObjectType, new Set<String>{ 'Title' });
@@ -1426,6 +1513,7 @@ public without sharing class DocGenSignatureController {
                 Signer_Email__c,
                 Signature_Request__c,
                 Signature_Request__r.Expires_At__c,
+                Signature_Request__r.Template__r.Signer_Consent_Text__c,
                 Role_Name__c,
                 Contact__c,
                 CreatedDate,
@@ -1492,6 +1580,13 @@ public without sharing class DocGenSignatureController {
         audit.PIN_Verified_At__c = signer.PIN_Verified_At__c;
         // #verification — record how identity was checked, even when the PIN was skipped.
         audit.Verification_Method__c = signer.PIN_Verified_At__c != null ? 'Email PIN' : 'None';
+        // #719 — the consent text the signer agreed to, resolved here on the server
+        // (verifyConsentText already confirmed the page showed this same text).
+        assertConsentTextReadable();
+        DocGenSignerConsent.stamp(
+            audit,
+            DocGenSignerConsent.resolveText(signer.Signature_Request__r.Template__r?.Signer_Consent_Text__c)
+        );
         // Document hash is set later when PDF is generated
         // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Create").
         DocGenFlsGuard.guestAssertCreateable(
@@ -1707,9 +1802,17 @@ public without sharing class DocGenSignatureController {
                 'Secure_Token__c'
             }
         );
+        assertConsentTextReadable();
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signature_Request__c> requests = [
-            SELECT Id, Status__c, Signer_Name__c, Signer_Email__c, Source_Document_Id__c, Related_Record_Id__c
+            SELECT
+                Id,
+                Status__c,
+                Signer_Name__c,
+                Signer_Email__c,
+                Source_Document_Id__c,
+                Related_Record_Id__c,
+                Template__r.Signer_Consent_Text__c
             FROM DocGen_Signature_Request__c
             WHERE Secure_Token__c = :token
             WITH SYSTEM_MODE
@@ -1763,6 +1866,8 @@ public without sharing class DocGenSignatureController {
             audit.Document_Hash_SHA256__c = pdfHash;
             audit.IP_Address__c = 'Server-Side';
             audit.User_Agent__c = 'VF renderAs=pdf - Server-Side PDF Generation';
+            // #719 — the consent text the legacy signing page showed, resolved here.
+            DocGenSignerConsent.stamp(audit, DocGenSignerConsent.resolveText(req.Template__r?.Signer_Consent_Text__c));
             // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Create").
             DocGenFlsGuard.guestAssertCreateable(
                 audit,
@@ -2926,6 +3031,7 @@ public without sharing class DocGenSignatureController {
                 Signer_Email__c,
                 Signature_Request__c,
                 Signature_Request__r.Expires_At__c,
+                Signature_Request__r.Template__r.Signer_Consent_Text__c,
                 Role_Name__c,
                 Contact__c,
                 CreatedDate,
@@ -2992,6 +3098,13 @@ public without sharing class DocGenSignatureController {
         audit.PIN_Verified_At__c = signer.PIN_Verified_At__c;
         // #verification — record how identity was checked, even when the PIN was skipped.
         audit.Verification_Method__c = signer.PIN_Verified_At__c != null ? 'Email PIN' : 'None';
+        // #719 — the consent text the signer agreed to, resolved here on the server
+        // (verifyConsentText already confirmed the page showed this same text).
+        assertConsentTextReadable();
+        DocGenSignerConsent.stamp(
+            audit,
+            DocGenSignerConsent.resolveText(signer.Signature_Request__r.Template__r?.Signer_Consent_Text__c)
+        );
         // No Document_Hash_SHA256__c — there is no stamped output in Milestone 1.
         // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Create").
         DocGenFlsGuard.guestAssertCreateable(
@@ -3157,6 +3270,7 @@ public without sharing class DocGenSignatureController {
                 Signature_Request__r.Document_Title_Format__c,
                 Signature_Request__r.Original_Document_CV_Id__c,
                 Signature_Request__r.Expires_At__c,
+                Signature_Request__r.Template__r.Signer_Consent_Text__c,
                 Role_Name__c,
                 Contact__c,
                 CreatedDate,
@@ -3222,6 +3336,13 @@ public without sharing class DocGenSignatureController {
         audit.PIN_Verified_At__c = signer.PIN_Verified_At__c;
         // #verification — record how identity was checked, even when the PIN was skipped.
         audit.Verification_Method__c = signer.PIN_Verified_At__c != null ? 'Email PIN' : 'None';
+        // #719 — the consent text the signer agreed to, resolved here on the server
+        // (verifyConsentText already confirmed the page showed this same text).
+        assertConsentTextReadable();
+        DocGenSignerConsent.stamp(
+            audit,
+            DocGenSignerConsent.resolveText(signer.Signature_Request__r.Template__r?.Signer_Consent_Text__c)
+        );
         // #187 — capture the tamper-evidence hash directly from the composited bytes.
         // This guided drawn/typed path stores the PDF client-side and never publishes
         // DocGen_Signature_PDF__e, so the async finalizer (which back-fills the hash on

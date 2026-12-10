@@ -130,6 +130,12 @@
                     line-height: 1.4;
                     cursor: pointer;
                 }
+                /* #719 — admin-set text keeps its line breaks; long text scrolls */
+                .consent-row label.consent-text {
+                    white-space: pre-line;
+                    max-height: 40vh;
+                    overflow-y: auto;
+                }
 
                 /* Buttons */
                 .btn-row {
@@ -685,11 +691,10 @@
                         <div class="guided-action-bar" id="guided-consent-bar" style="display: none">
                             <div class="consent-row" style="margin: 0">
                                 <input id="guided-consent-checkbox" type="checkbox" />
-                                <label for="guided-consent-checkbox">
-                                    I agree to sign this document electronically. I understand that my typed name
-                                    constitutes my legal electronic signature, and I consent to conducting this
-                                    transaction electronically.
-                                </label>
+                                <!-- #719 — replaced with the server-resolved text (plain text) on load -->
+                                <label for="guided-consent-checkbox" class="consent-text"
+                                    >{!$Label.DocGenSigner_ConsentDefault}</label
+                                >
                             </div>
                             <div class="btn-row">
                                 <button id="btn-decline" class="btn btn-destructive" type="button">
@@ -817,11 +822,10 @@
                         </div>
                         <div class="consent-row">
                             <input id="consent-checkbox" type="checkbox" />
-                            <label for="consent-checkbox">
-                                I agree to sign this document electronically. I understand that my typed name
-                                constitutes my legal electronic signature, and I consent to conducting this transaction
-                                electronically.
-                            </label>
+                            <!-- #719 — replaced with the server-resolved text (plain text) on load -->
+                            <label for="consent-checkbox" class="consent-text"
+                                >{!$Label.DocGenSigner_ConsentDefault}</label
+                            >
                         </div>
                         <div class="btn-row">
                             <button id="btn-submit" class="btn btn-brand" type="button" disabled="disabled">
@@ -956,6 +960,52 @@
                         /* fetch unavailable — fall back to server-side capture */
                     }
 
+                    // ===== #719 CONSENT TEXT =====
+                    // The server resolves the sentence (the template's, else the org
+                    // default, else the built-in label). Admin-entered, so it is always
+                    // written as plain text: textContent, never innerHTML.
+                    function applyConsentText() {
+                        if (!signerData || !signerData.consentText) return;
+                        var labels = document.querySelectorAll('.consent-text');
+                        for (var i = 0; i < labels.length; i++) {
+                            labels[i].textContent = signerData.consentText;
+                        }
+                    }
+
+                    // Just before a save: confirm the text on screen is still the one the
+                    // server resolves. If an admin changed it after this page loaded, show
+                    // the new text, clear the checkbox and stop; the signer agrees again.
+                    // The save then records the server's text, never the browser's.
+                    function confirmConsentText(checkboxId, onCurrent, onStopped) {
+                        Visualforce.remoting.Manager.invokeAction(
+                            '{!$RemoteAction.DocGenSignatureController.verifyConsentText}',
+                            token,
+                            signerData && signerData.consentHash ? signerData.consentHash : '',
+                            function (result, event) {
+                                if (event.status && result && result.current === true) {
+                                    onCurrent();
+                                    return;
+                                }
+                                if (event.status && result && result.consentText) {
+                                    signerData.consentText = result.consentText;
+                                    signerData.consentHash = result.consentHash;
+                                    applyConsentText();
+                                    var box = document.getElementById(checkboxId);
+                                    if (box) {
+                                        box.checked = false;
+                                        box.dispatchEvent(new Event('change'));
+                                    }
+                                    onStopped(
+                                        'The agreement text was updated. Please read it and tick the box again to sign.'
+                                    );
+                                    return;
+                                }
+                                onStopped('We could not confirm the agreement text. Please try again.');
+                            },
+                            { escape: false }
+                        );
+                    }
+
                     // ===== STEP 1: VALIDATE TOKEN =====
                     Visualforce.remoting.Manager.invokeAction(
                         '{!$RemoteAction.DocGenSignatureController.validateToken}',
@@ -963,6 +1013,7 @@
                         function (result, event) {
                             if (event.status && result && result.isValid) {
                                 signerData = result;
+                                applyConsentText();
                                 if (result.requiresPin) {
                                     initVerifyScreen(result);
                                 } else {
@@ -1446,7 +1497,15 @@
                     function handleCompleteSigning() {
                         var consentGiven = document.getElementById('guided-consent-checkbox').checked;
                         if (!consentGiven) return;
+                        var completeBtn = document.getElementById('btn-complete-signing');
+                        completeBtn.disabled = true;
+                        confirmConsentText('guided-consent-checkbox', saveGuidedSignature, function (message) {
+                            completeBtn.disabled = !document.getElementById('guided-consent-checkbox').checked;
+                            alert(message);
+                        });
+                    }
 
+                    function saveGuidedSignature() {
                         showState('processing');
                         document.getElementById('processing-status').textContent = 'Saving your signature...';
 
@@ -1604,6 +1663,21 @@
                         var typedName = document.getElementById('typed-name').value.trim();
                         var consentGiven = document.getElementById('consent-checkbox').checked;
                         if (!typedName || !consentGiven) return;
+                        var submitBtn = document.getElementById('btn-submit');
+                        submitBtn.disabled = true;
+                        confirmConsentText(
+                            'consent-checkbox',
+                            function () {
+                                submitLegacySignature(typedName, consentGiven);
+                            },
+                            function (message) {
+                                updateLegacySubmitState();
+                                alert(message);
+                            }
+                        );
+                    }
+
+                    function submitLegacySignature(typedName, consentGiven) {
                         showState('processing');
                         var userAgent = navigator.userAgent || 'Unknown';
 

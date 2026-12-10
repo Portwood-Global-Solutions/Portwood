@@ -4173,6 +4173,16 @@
                                                 class="slds-var-m-top_medium"
                                             ></lightning-input>
                                         </template>
+                                        <!-- #719 — per-template consent text -->
+                                        <lightning-textarea
+                                            label="Signer Consent Text"
+                                            value={editTemplateSignerConsentText}
+                                            onchange={handleSignerConsentTextChange}
+                                            max-length="5000"
+                                            placeholder="Blank uses the organization default"
+                                            field-level-help="The sentence signers agree to next to the consent checkbox on this template's signing pages, for example your legal team's wording. Shown as plain text. Leave blank to use the organization default from Signature Settings. The text each signer agreed to is saved on their signature audit record."
+                                            class="slds-var-m-top_medium"
+                                        ></lightning-textarea>
                                     </div>
                                     <div class="slds-col slds-size_1-of-2">
                                         <!-- #208 — per-template default email message -->

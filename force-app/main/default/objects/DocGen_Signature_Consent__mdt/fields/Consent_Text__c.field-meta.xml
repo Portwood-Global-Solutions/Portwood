@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Consent_Text__c</fullName>
+    <description
+    >The sentence signers agree to next to the consent checkbox, for every template that has no Signer Consent Text of its own. Plain text only. Blank uses Portwood's built-in sentence (Custom Label DocGenSigner_ConsentDefault).</description>
+    <externalId>false</externalId>
+    <fieldManageability>SubscriberControlled</fieldManageability>
+    <inlineHelpText
+    >Shown next to the consent checkbox on every signing page. Plain text only. Leave blank to use Portwood's built-in sentence.</inlineHelpText>
+    <label>Consent Text</label>
+    <length>5000</length>
+    <type>LongTextArea</type>
+    <visibleLines>6</visibleLines>
+</CustomField>
