@@ -40,3 +40,7 @@ For Word tables that should align, use consistent fixed widths and avoid mixing 
 Compress source images, limit unnecessary related rows, and test the appropriate runner or background path. For bulk, reduce Batch Size to 1 and consider Individual Files. A background route still has Salesforce limits; it is not unlimited.
 
 If you see a heap, timeout, or upload error, keep its exact text. Use [file and format limits](#limits) and job history to choose the next attempt.
+
+#### Word paragraph styles or shaded boxes look unstyled in the PDF
+
+When converting a Word template (`.docx`) to PDF, paragraphs using named Word paragraph styles inherit alignment, indentation, spacing, background shading, borders, and font color from the style definition (including its base style chain), while inline formatting on a specific paragraph overrides the style. Consecutive paragraphs that share the same background shading or border combine into one continuous shaded block with its top and bottom borders preserved.
