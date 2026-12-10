@@ -4,6 +4,7 @@ import getTemplatesForObject from '@salesforce/apex/DocGenController.getTemplate
 import generateDocumentParts from '@salesforce/apex/DocGenController.generateDocumentParts';
 import getContentVersionBase64 from '@salesforce/apex/DocGenController.getContentVersionBase64';
 import generatePdf from '@salesforce/apex/DocGenController.generatePdf';
+import generateHtmlDocument from '@salesforce/apex/DocGenController.generateHtmlDocument';
 import saveGeneratedDocument from '@salesforce/apex/DocGenController.saveGeneratedDocument';
 import generatePdfAsync from '@salesforce/apex/DocGenController.generatePdfAsync';
 import getPdfSampleGenerationStatus from '@salesforce/apex/DocGenController.getPdfSampleGenerationStatus';
@@ -315,6 +316,13 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     }
 
     get allowedOutputModes() {
+        // #718 — an HTML or Canvas template set to HTML output hands over the merged
+        // .html file to edit by hand. That is a download: saving it to the record
+        // is not offered, because orgs that block HTML uploads ("Don't allow HTML
+        // uploads as attachments or document records") would refuse the file.
+        if (this.isGenerateMode && this.isHtmlFileTemplate) {
+            return this.canDownload ? ['download'] : [];
+        }
         // Mobile Blob.toPdf has historical base64 + blob-URL download issues
         // (iOS Safari especially), so we restrict mobile to save-to-record only.
         if (this._isMobile) {
@@ -708,6 +716,18 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
         return this.templateOutputFormat;
     }
 
+    /** #718 — the selected template downloads its merged .html instead of a PDF. */
+    get isHtmlFileTemplate() {
+        const t = this.selectedTemplate;
+        const type = t ? t[TYPE_FIELD.fieldApiName] : null;
+        return this.effectiveOutputFormat === 'HTML' && (type === 'HTML' || type === 'Canvas');
+    }
+
+    /** #718 — the selected HTML-output template can't be downloaded here, so say why. */
+    get showHtmlDownloadUnavailable() {
+        return this.isGenerateMode && this.isHtmlFileTemplate && this.allowedOutputModes.length === 0;
+    }
+
     get showEmptyState() {
         return this._templateData && this._templateData.length === 0;
     }
@@ -893,6 +913,14 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             // the safe ratio of the 6MB sync heap limit. No hardcoded record threshold.
             const giantRel = Object.entries(counts).find(([rel]) => useGiantPath[rel]);
             if (giantRel) {
+                if (this.isHtmlFileTemplate) {
+                    // #718 — the .html download is one synchronous merge; there is
+                    // no background path that builds it for a dataset this size.
+                    this.error =
+                        `This record has ${giantRel[1].toLocaleString()} ${giantRel[0]} records — ` +
+                        "too many to download as an HTML file. Set the template's Output Format to PDF to generate it.";
+                    return;
+                }
                 this.isGiantQueryMode = true;
                 this.outputMode = 'download';
                 const isPdf = this.templateOutputFormat === 'PDF';
@@ -937,6 +965,11 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             const isPDF = this.effectiveOutputFormat === 'PDF' && !isPPT && !isExcel;
             const saveToRecord = this.wantsSaveToRecord;
             const shouldMerge = isPDF && this.mergeEnabled && this.selectedPdfCvIds.length > 0;
+
+            if (this.isHtmlFileTemplate) {
+                await this._generateHtmlFile();
+                return;
+            }
 
             if (isPDF) {
                 // Pre-flight size check: attached images >30MB will fail the
@@ -1043,6 +1076,38 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             this.isLoading = false;
             this.loadingMessage = '';
         }
+    }
+
+    /**
+     * #718 — downloads the merged .html of an HTML or Canvas template set to HTML
+     * output, every merge tag resolved, for the user to edit before making the PDF.
+     * Charts get the same prepared context as the PDF path; HTML charts render
+     * inline, so nothing in the file points at the temporary chart images.
+     */
+    async _generateHtmlFile() {
+        this.showToast('Info', 'Generating HTML file...', 'info');
+        const chartContext = await this._prepareCharts();
+        let result;
+        try {
+            result = await generateHtmlDocument({
+                templateId: this.selectedTemplateId,
+                recordId: this.recordId,
+                chartCvMap: chartContext.map,
+                chartBucketMap: chartContext.bucketMap || null
+            });
+        } finally {
+            await this._cleanupCharts(chartContext.cvIds);
+        }
+        if (!result || !result.base64) {
+            throw new Error('HTML generation returned an empty result.');
+        }
+        await this._deliverGeneratedDocument({
+            base64: result.base64,
+            fileName: result.title || 'Document',
+            extension: 'html',
+            mimeType: 'text/html',
+            label: 'HTML file'
+        });
     }
 
     /**

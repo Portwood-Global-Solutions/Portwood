@@ -686,6 +686,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         Map<String, String> imageUrlByRelId; // relId → absolute URL (for PDF rendering via Blob.toPdf)
         String templateType;
         String outputFormat;
+        String savedOutputFormat; // #718 — the template's own format, before any caller override
         String docTitle;
         String pageOrientation; // 'Landscape' routes through DocGenPdfRenderer VF page; otherwise Blob.toPdf portrait
         String pageSize; // 1.68 — Letter / Legal / A4
@@ -755,6 +756,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         String base64File = (String) dataMap.get('templateFile');
         Object dataObj = dataMap.get('data');
         String outputFormat = (String) dataMap.get('outputFormat');
+        String savedOutputFormat = outputFormat;
         String templateType = (String) dataMap.get('templateType');
 
         // A Canvas template's body IS an HTML document — the canvas editor is an
@@ -805,10 +807,19 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         MergeResult mr = new MergeResult();
         mr.templateType = templateType;
         mr.outputFormat = outputFormat;
+        mr.savedOutputFormat = savedOutputFormat;
         mr.pageOrientation = (String) dataMap.get('pageOrientation');
         mr.pageSize = (String) dataMap.get('pageSize');
         mr.pageMargins = (String) dataMap.get('pageMargins');
         mr.customMargins = (String) dataMap.get('customMargins');
+
+        // #718 — HTML output is the merged .html file itself, which only an
+        // HTML-backed template has. A Word, Excel, PowerPoint or fillable-PDF
+        // template whose format says HTML (a data load, an import, an override)
+        // stops here by name instead of falling into a path that builds something else.
+        if (outputFormat == 'HTML' && templateType != 'HTML') {
+            throw new DocGenException(HTML_OUTPUT_TYPES_MESSAGE);
+        }
 
         // PDF template type: fill an existing AcroForm PDF directly. This path
         // does not render HTML and does not unzip/repack Office documents.
@@ -830,10 +841,13 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
 
         // HTML template type (v1.61+): no ZIP, no DOCX XML — raw HTML body with
         // merge-tag substitution + header/footer fields wrapped via @page CSS
-        // running elements. Output is always PDF via Blob.toPdf().
+        // running elements. Output is PDF via Blob.toPdf(), or (#718) the merged
+        // HTML itself when the format is HTML. Either way the merge runs in PDF
+        // mode, so images stay relative CV URLs and no blob is loaded.
         if (templateType == 'HTML') {
             currentTemplateType = 'HTML';
             currentOutputFormat = 'PDF';
+            mr.outputFormat = outputFormat == 'HTML' ? 'HTML' : 'PDF';
             return mergeHtmlTemplate(
                 mr,
                 templateId,
@@ -1417,6 +1431,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     ) {
         validateOutputFormatOverride(templateId, outputFormatOverride);
         MergeResult mr = mergeTemplate(templateId, recordId, resolvedImages, outputFormatOverride);
+        assertNotHtmlOutput(mr);
 
         Blob resultBlob;
         if (mr.outputFormat == 'PDF' && mr.templateType == 'PDF') {
@@ -1457,6 +1472,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
      *   - PowerPoint / Excel templates cannot render to PDF (Blob.toPdf only handles Word / HTML source).
      *   - Native Office overrides must match the template type; this engine does
      *     not convert XLSX <-> DOCX <-> PPTX.
+     *   - 'HTML' (#718) only for HTML and Canvas templates.
      *   - Override values must be one of: 'PDF', 'Word', 'Excel', 'PowerPoint', 'HTML'.
      * Throws DocGenException on violation.
      */
@@ -1500,6 +1516,9 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         }
         if (t.Type__c == 'PDF' && outputFormatOverride != 'PDF') {
             throw new DocGenException('PDF AcroForm templates can only output PDF.');
+        }
+        if (outputFormatOverride == 'HTML' && !isHtmlBacked(t.Type__c)) {
+            throw new DocGenException(HTML_OUTPUT_TYPES_MESSAGE);
         }
         if (
             (outputFormatOverride == 'Word' ||
@@ -3095,6 +3114,112 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         };
     }
 
+    // =====================================================================
+    // #718 — HTML output: the merged .html file instead of a PDF
+    //
+    // An HTML or Canvas template whose Output Format is HTML hands the user the
+    // merged document itself, every merge tag resolved, so they can correct it by
+    // hand before making the PDF. Only the record-page runner can deliver that
+    // file. Every path that would save, sign off or bulk-produce a document from
+    // such a template refuses with HTML_OUTPUT_ONLY_MESSAGE rather than quietly
+    // making a PDF the author did not ask for. Callers that ask for a PDF by name
+    // (generatePdfBlob, an explicit 'PDF' override) still get one.
+    // =====================================================================
+
+    public static final String HTML_OUTPUT_ONLY_MESSAGE =
+        'This template is set to HTML output, which can only be downloaded from the record page. ' +
+        'To save it to a record, generate it from a Flow or a button, or run it in bulk, ' +
+        'set the template\'s Output Format to PDF.';
+
+    public static final String HTML_OUTPUT_TYPES_MESSAGE =
+        'Only HTML and Canvas templates can output an .html file. ' +
+        'Choose a different Output Format for this template.';
+
+    /** Refuses a merge whose effective output is the .html file. */
+    private static void assertNotHtmlOutput(MergeResult mr) {
+        if (mr != null && mr.outputFormat == 'HTML') {
+            throw new DocGenException(HTML_OUTPUT_ONLY_MESSAGE);
+        }
+    }
+
+    /**
+     * Bulk entry points check this before a job exists, so a template set to HTML
+     * output fails once at submit instead of once per record inside the batch.
+     */
+    public static void assertTemplateNotHtmlOutput(Id templateId) {
+        if (templateId == null) {
+            return;
+        }
+        DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Output_Format__c' });
+        /* code-analyzer-suppress ApexFlsViolation */
+        List<DocGen_Template__c> tpls = [
+            SELECT Output_Format__c
+            FROM DocGen_Template__c
+            WHERE Id = :templateId
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        if (!tpls.isEmpty() && tpls[0].Output_Format__c == 'HTML') {
+            throw new DocGenException(HTML_OUTPUT_ONLY_MESSAGE);
+        }
+    }
+
+    /**
+     * Merges an HTML or Canvas template set to HTML output and returns the merged
+     * document as text. Same merge as the PDF (same @page CSS, running header and
+     * footer, admin watermark and custom-font CSS), then stops short of Blob.toPdf.
+     * Nothing is saved.
+     *
+     * Image and font URLs are relative on the PDF path because Flying Saucer needs
+     * them that way. A downloaded file has no Salesforce origin to resolve them
+     * against, so on THIS path only they are made absolute to the org's My Domain:
+     * they load in a browser where the user is logged in to Salesforce. The merge
+     * itself is unchanged, so the PDF image pipeline (relative URLs, no VersionData)
+     * is untouched.
+     *
+     * @return Map with keys: html (String), title (String)
+     */
+    public static Map<String, Object> generateHtmlFile(Id templateId, Id recordId) {
+        try {
+            MergeResult mr = mergeTemplate(templateId, recordId);
+            if (mr.templateType != 'HTML') {
+                throw new DocGenException(HTML_OUTPUT_TYPES_MESSAGE);
+            }
+            if (mr.outputFormat != 'HTML') {
+                throw new DocGenException(
+                    'This template is set to PDF output. Set its Output Format to HTML to download the merged .html file.'
+                );
+            }
+            applyWatermarkOverride(templateId);
+            String html = DocGenHtmlRenderer.injectAdminWatermarkIntoHtml(mr.documentXml);
+            html = DocGenFontService.injectCss(html, DocGenFontService.cssForSource(html));
+            html = absolutizeSalesforceUrls(html, URL.getOrgDomainUrl().toExternalForm());
+            DocGenErrorLogger.flush();
+            return new Map<String, Object>{ 'html' => html, 'title' => mr.docTitle };
+        } finally {
+            // mergeHtmlTemplate sets these for the @page CSS; renderPdf clears
+            // them on the PDF path, and nothing else would on this one.
+            DocGenHtmlRenderer.orientationOverride = null;
+            DocGenHtmlRenderer.pageSizeOverride = null;
+            DocGenHtmlRenderer.marginsOverride = null;
+            DocGenHtmlRenderer.customMarginsOverride = null;
+        }
+    }
+
+    /**
+     * Prefixes root-relative URLs (src="/…", href="/…", url(/…)) with baseUrl.
+     * Protocol-relative (//host), absolute, data: and fragment URLs are left alone.
+     */
+    @TestVisible
+    private static String absolutizeSalesforceUrls(String html, String baseUrl) {
+        if (String.isBlank(html) || String.isBlank(baseUrl)) {
+            return html;
+        }
+        String base = Matcher.quoteReplacement(baseUrl.removeEnd('/'));
+        String result = html.replaceAll('(?i)(\\b(?:src|href)\\s*=\\s*["\'])/(?!/)', '$1' + base + '/');
+        return result.replaceAll('(?i)(url\\(\\s*["\']?)/(?!/)', '$1' + base + '/');
+    }
+
     /**
      * Merges a template with record data and returns HTML using a custom image map.
      * Used by the batch PDF renderer to generate HTML with ContentVersion URLs
@@ -3186,6 +3311,9 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         Boolean compactAsyncExcel =
             (System.isBatch() || System.isQueueable()) && Limits.getLimitHeapSize() >= EXPANDED_ASYNC_HEAP_BYTES;
         MergeResult mr = mergeTemplate(templateId, recordId, null, outputFormatOverride, compactAsyncExcel);
+        // #718 — Flow, the button action, bulk Individual Files and the save
+        // queueable all arrive here. None of them can hand over an .html file.
+        assertNotHtmlOutput(mr);
         if (String.isNotBlank(documentTitle)) {
             mr.docTitle = documentTitle;
         }
@@ -3756,6 +3884,12 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             throw new DocGenException(
                 'Merged bulk output is not supported for fillable PDF templates. Run the bulk job as Individual Files.'
             );
+        }
+
+        // #718 — this method forces PDF, so without the check a template set to
+        // HTML output would quietly come out of a Combined PDF job as a PDF.
+        if (mr.savedOutputFormat == 'HTML') {
+            throw new DocGenException(HTML_OUTPUT_ONLY_MESSAGE);
         }
 
         // PowerPoint and Excel have no DOCX→HTML conversion. Before this guard they

@@ -1469,6 +1469,8 @@ public with sharing class DocGenBulkController {
         Boolean fromReport
     ) {
         try {
+            // #718 — an .html file can only be downloaded from the record page.
+            DocGenService.assertTemplateNotHtmlOutput(templateId);
             Boolean isMergeOnly = (mergeOnly == true);
             Boolean isMergeMode = (mergePdf == true) || isMergeOnly;
             if (isMergeMode && isFillablePdfTemplate(templateId)) {

@@ -1221,6 +1221,11 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 throw new DocGenException('Unable to access template. Verify it exists and you have permission.');
             }
             DocGen_Template__c template = templates[0];
+            // #718 — both branches below save a file (a PDF or DOCX job, or
+            // generateDocument), and an .html file is a download only.
+            if (template.Output_Format__c == 'HTML') {
+                throw new DocGenException(DocGenService.HTML_OUTPUT_ONLY_MESSAGE);
+            }
             String queryConfig = template.Query_Config__c;
 
             // Scout child counts (works for V1 flat strings AND V3 JSON)
@@ -3023,7 +3028,13 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             if (templateId != null) {
                 /* code-analyzer-suppress ApexFlsViolation */
                 List<DocGen_Template__c> qCur = [
-                    SELECT Query_Config__c, Page_Orientation__c, Page_Size__c, Page_Margins__c, Custom_Margins__c
+                    SELECT
+                        Type__c,
+                        Query_Config__c,
+                        Page_Orientation__c,
+                        Page_Size__c,
+                        Page_Margins__c,
+                        Custom_Margins__c
                     FROM DocGen_Template__c
                     WHERE Id = :templateId
                     WITH SYSTEM_MODE
@@ -3049,6 +3060,13 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             // Update Output Format if provided
             if (fields.containsKey('Output_Format__c')) {
                 template.Output_Format__c = (String) fields.get('Output_Format__c');
+                // #718 — only an HTML-backed template has a merged .html file to hand over.
+                String typeForFormat = String.isNotBlank(template.Type__c)
+                    ? template.Type__c
+                    : (existingTemplate == null ? null : existingTemplate.Type__c);
+                if (template.Output_Format__c == 'HTML' && !DocGenService.isHtmlBacked(typeForFormat)) {
+                    throw new DocGenException(DocGenService.HTML_OUTPUT_TYPES_MESSAGE);
+                }
             }
             // 1.47 — runner visibility & sort fields (only set when key is present so partial saves still work)
             if (fields.containsKey('Sort_Order__c')) {
@@ -5471,6 +5489,50 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 return heapPressureSignal(null);
             }
             throw DocGenService.ahe(e, 'Error generating PDF document. Please check the template configuration.');
+        } finally {
+            DocGenService.endChartContext();
+        }
+    }
+
+    /** ~6 MB Aura response ceiling; base64 inflates 4/3. Same cap as previewDraftPdfData. */
+    @TestVisible
+    private static final Integer MAX_HTML_DOWNLOAD_BYTES = 4000000;
+
+    /**
+     * #718 — the merged .html file of an HTML or Canvas template set to HTML
+     * output, for the record-page runner to download. Nothing is saved: the
+     * file is meant to be edited and then turned into a PDF by the user.
+     * Charts get the same pre-aggregated context generatePdf receives.
+     *
+     * @return Map with keys: base64 (the UTF-8 HTML), title (file name without extension)
+     */
+    @AuraEnabled
+    public static Map<String, Object> generateHtmlDocument(
+        Id templateId,
+        Id recordId,
+        Map<String, String> chartCvMap,
+        Map<String, String> chartBucketMap
+    ) {
+        DocGenService.beginChartContext(chartCvMap, chartBucketMap);
+        try {
+            Map<String, Object> result = DocGenService.generateHtmlFile(templateId, recordId);
+            Blob htmlBlob = Blob.valueOf((String) result.get('html'));
+            if (htmlBlob.size() > MAX_HTML_DOWNLOAD_BYTES) {
+                throw new DocGenException(
+                    'The merged HTML is ' +
+                        (Decimal.valueOf(htmlBlob.size()) / 1000000).setScale(1) +
+                        ' MB, above the 4 MB the record page can download. ' +
+                        'Set the template\'s Output Format to PDF to generate this record.'
+                );
+            }
+            return new Map<String, Object>{
+                'base64' => EncodingUtil.base64Encode(htmlBlob),
+                'title' => (String) result.get('title')
+            };
+        } catch (DocGenException e) {
+            throw DocGenService.ahe(e);
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error generating the HTML document.');
         } finally {
             DocGenService.endChartContext();
         }
