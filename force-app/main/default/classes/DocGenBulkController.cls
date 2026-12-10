@@ -1113,6 +1113,39 @@ public with sharing class DocGenBulkController {
         String sortOrder,
         Boolean duplexPadding
     ) {
+        return submitReportJobWithOptions(
+            templateId,
+            reportId,
+            expectedCount,
+            allowTruncatedReport,
+            jobLabel,
+            mergePdf,
+            batchSize,
+            mergeOnly,
+            sortOrder,
+            duplexPadding,
+            false
+        );
+    }
+
+    /**
+     * submitReportJob with the #705 per-job switch. A separate @AuraEnabled method
+     * (Aura allows one method per name) so existing callers keep their signature.
+     */
+    @AuraEnabled
+    public static Id submitReportJobWithOptions(
+        Id templateId,
+        Id reportId,
+        Integer expectedCount,
+        Boolean allowTruncatedReport,
+        String jobLabel,
+        Boolean mergePdf,
+        Integer batchSize,
+        Boolean mergeOnly,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean skipPostGenerationUpdates
+    ) {
         try {
             String reportCondition = confirmedReportCondition(
                 templateId,
@@ -1129,6 +1162,7 @@ public with sharing class DocGenBulkController {
                 mergeOnly,
                 sortOrder,
                 duplexPadding,
+                skipPostGenerationUpdates == true,
                 true
             );
         } catch (Exception e) {
@@ -1317,6 +1351,54 @@ public with sharing class DocGenBulkController {
         }
     }
 
+    /**
+     * submitJob with the #705 per-job switch: skipPostGenerationUpdates = true runs
+     * the job without the template's post-generation field updates. A separate
+     * @AuraEnabled method (Aura allows one method per name), like
+     * submitBrowserMergeJobWithPadding, so existing callers keep their signature.
+     */
+    @AuraEnabled
+    public static Id submitJobWithOptions(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Boolean mergePdf,
+        Integer batchSize,
+        Boolean mergeOnly,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean skipPostGenerationUpdates
+    ) {
+        try {
+            return submitJobInternal(
+                templateId,
+                condition,
+                jobLabel,
+                mergePdf,
+                batchSize,
+                mergeOnly,
+                sortOrder,
+                duplexPadding,
+                skipPostGenerationUpdates == true
+            );
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error starting bulk generation job.');
+        }
+    }
+
+    /**
+     * #705 — whether the template has post-generation field updates, so the bulk
+     * runner shows its "Update records after generating" switch only when it matters.
+     */
+    @AuraEnabled
+    public static Boolean templateHasPostGenerationUpdates(Id templateId) {
+        try {
+            return DocGenPostGenerationUpdates.isConfigured(templateId);
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Could not read the template\'s post-generation updates.');
+        }
+    }
+
     /** Generates private PDF sources whose exact versions are combined in the browser. */
     @AuraEnabled
     public static Id submitBrowserMergeJob(
@@ -1457,6 +1539,35 @@ public with sharing class DocGenBulkController {
         );
     }
 
+    /**
+     * As above, with the #705 per-job switch: true skips the template's
+     * post-generation field updates for this run. Null/false runs them.
+     */
+    public static Id submitJobInternal(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Boolean mergePdf,
+        Integer batchSize,
+        Boolean mergeOnly,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean skipPostGenerationUpdates
+    ) {
+        return submitJobInternal(
+            templateId,
+            condition,
+            jobLabel,
+            mergePdf,
+            batchSize,
+            mergeOnly,
+            sortOrder,
+            duplexPadding,
+            skipPostGenerationUpdates,
+            false
+        );
+    }
+
     private static Id submitJobInternal(
         Id templateId,
         String condition,
@@ -1466,6 +1577,7 @@ public with sharing class DocGenBulkController {
         Boolean mergeOnly,
         String sortOrder,
         Boolean duplexPadding,
+        Boolean skipPostGenerationUpdates,
         Boolean fromReport
     ) {
         try {
@@ -1514,7 +1626,8 @@ public with sharing class DocGenBulkController {
                 Status__c = 'Queued',
                 Merge_Only__c = isMergeOnly,
                 Sort_Order__c = safeSortOrder,
-                Duplex_Padding__c = safeDuplex
+                Duplex_Padding__c = safeDuplex,
+                Skip_Post_Generation_Updates__c = (skipPostGenerationUpdates == true)
             );
             if (String.isNotBlank(jobLabel)) {
                 job.Label__c = jobLabel;
@@ -1535,7 +1648,8 @@ public with sharing class DocGenBulkController {
                     'Merge_Only__c',
                     'Label__c',
                     'Sort_Order__c',
-                    'Duplex_Padding__c'
+                    'Duplex_Padding__c',
+                    'Skip_Post_Generation_Updates__c'
                 }
             );
             /* code-analyzer-suppress ApexFlsViolation */

@@ -30,6 +30,8 @@ If your data comes from a JSON file or another Flow, [build the illustrated Gene
 
 **You are done when:** One qualifying change creates the intended file, and an unrelated later edit does not create another copy.
 
+To stamp the record afterwards, such as **Status = Generated**, add [post-generation updates](#update-record-after-generation) to the template instead of an **Update Records** step. They run when **Save to Record** is `True`; set **Apply Post-Generation Updates** to `False` to skip them for one call.
+
 #### Keep one file and add a new version each time
 
 By default, every run creates a new file. To keep one file and add a new version to it instead, fill in **Save as New Version Of** with the existing file's **Content Document ID**. It starts with `069`; a Content Version ID, starting with `068`, also works.

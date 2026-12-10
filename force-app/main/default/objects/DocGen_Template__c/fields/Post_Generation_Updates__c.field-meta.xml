@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Post_Generation_Updates__c</fullName>
+    <description
+    >JSON list of field updates applied to the source record only after its document is generated and saved to it, e.g. [{"field":"Status__c","value":"Generated"},{"field":"Last_Generated_Date__c","value":"{!TODAY}"}]. Values are literals or the tokens {!TODAY}, {!NOW}, {!USER_ID}, {!DOCUMENT_ID}, {!VERSION_ID}, {!TEMPLATE_NAME}. Records whose generation fails are never updated. Edited in the template editor's Settings tab.</description>
+    <externalId>false</externalId>
+    <inlineHelpText
+    >Fields set on the source record after its document is saved. Edit in the template editor.</inlineHelpText>
+    <label>Post-Generation Updates</label>
+    <length>32768</length>
+    <trackTrending>false</trackTrending>
+    <type>LongTextArea</type>
+    <visibleLines>4</visibleLines>
+</CustomField>

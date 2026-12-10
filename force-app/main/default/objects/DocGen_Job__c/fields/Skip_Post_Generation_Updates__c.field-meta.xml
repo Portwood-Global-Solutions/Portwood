@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Skip_Post_Generation_Updates__c</fullName>
+    <defaultValue>false</defaultValue>
+    <description
+    >When true, this bulk job does not run the template's post-generation field updates on records whose document was saved. When false (default), each successfully generated record is updated as the template specifies; failed records are never updated.</description>
+    <label>Skip Post-Generation Updates</label>
+    <type>Checkbox</type>
+</CustomField>

@@ -24,6 +24,8 @@ Example inputs for the downloadable Account Brief template:
 
 Use your own filter for real work. **Sort Order** contains field names and direction, without the words `ORDER BY`.
 
+If the template has [post-generation updates](#update-record-after-generation), records whose own file is saved are updated. Set **Apply Post-Generation Updates** to `False` to skip them for this job.
+
 #### Avoid launching the same run repeatedly
 
 If a scheduled Flow starts once per matching record, adding a bulk action that already queries all records can launch the entire run many times. Design one launch per intended batch, or pass the intended record IDs with a deliberate batching strategy.
