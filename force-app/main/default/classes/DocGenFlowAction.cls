@@ -20,7 +20,7 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
         @InvocableVariable(
             label='Record ID'
             required=false
-            description='The source record ID to merge data from. Required unless JSON Data is supplied.'
+            description='The source record ID. Used to merge data (unless JSON Data is supplied) and as the record the file is attached to when Save to Record is true. Required if JSON Data is blank, and always required when Save to Record is true.'
         )
         global Id recordId;
 
@@ -96,6 +96,11 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
                 Boolean useDataMap = String.isNotBlank(req.jsonData);
                 if (!useDataMap && req.recordId == null) {
                     throw new DocGenException('Either Record ID or JSON Data must be supplied.');
+                }
+                if (req.saveToRecord == true && req.recordId == null) {
+                    throw new DocGenException(
+                        'Record ID is required when Save to Record is true, even when JSON Data is supplied.'
+                    );
                 }
                 // #593 — validate before rendering so a bad ID fails fast and clearly.
                 Id versionOfDocId = resolveVersionTarget(req.saveAsNewVersionOf);
@@ -228,7 +233,7 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
         for (Integer i = 0; i < requests.size(); i++) {
             Request req = requests[i];
             Id docId = docIdsByIndex.get(i);
-            if (req.saveToRecord == true && docId != null && responses[i].success == true) {
+            if (req.saveToRecord == true && req.recordId != null && docId != null && responses[i].success == true) {
                 linkDocIds.add(docId);
                 saveToRecordByIndex.put(i, req.recordId);
             }

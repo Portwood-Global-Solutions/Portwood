@@ -54,7 +54,7 @@ The action returns the same **Content Document ID** and the **Content Version ID
 
 Use the returned **Content Version ID** with the supported attachment input of Salesforce's Send Email action. Verify the attachment ID type expected by that action. Preview and test with an inbox you control before enabling customer delivery.
 
-**Save to Record = False** avoids linking the file to the source record; the Generate Document action still creates a standalone Salesforce File. It is not a storage-free PDF action.
+**Save to Record = False** avoids linking the file to the source record; the Generate Document action still creates a standalone Salesforce File. It is not a storage-free PDF action. When **JSON Data** is supplied with **Save to Record = True**, you must still pass a **Record ID** so the action knows which record's Files list should receive the generated file.
 
 #### When the data can be large
 
