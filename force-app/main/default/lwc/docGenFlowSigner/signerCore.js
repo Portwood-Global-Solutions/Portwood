@@ -16,7 +16,7 @@
  * email-PIN entry, DatePick, and multi-document packets.
  */
 
-export const SUPPORTED_TYPES = ['Full', 'Initials', 'Date', 'DatePick'];
+export const SUPPORTED_TYPES = ['Full', 'Initials', 'Date', 'DatePick', 'Title'];
 
 /**
  * Largest base64 string we will send to saveCompositedSignedPdf. Measured in a Customer
@@ -882,9 +882,10 @@ export async function compositeSignedPdf({
         } else if (type === 'Initials') {
             drawStampCard(page, { text }, rect, 14, 'Initialed');
         } else {
-            // Date: plain stamped text on the line.
+            // Date and Title: plain stamped text on the line.
             const sz = Math.max(rect.h, 9);
-            page.drawText(String(text), { x: rect.x, y: rect.yBottom + 1, size: sz, font: oblique });
+            const stampFont = type === 'Title' ? helv : oblique;
+            page.drawText(String(text), { x: rect.x, y: rect.yBottom + 1, size: sz, font: stampFont });
         }
     }
 

@@ -117,7 +117,7 @@ public with sharing class DocGenSignatureSenderController {
         @AuraEnabled
         public Integer sequence;
         @AuraEnabled
-        public String placementType; // Full, Initials, Date, DatePick
+        public String placementType; // Full, Initials, Date, DatePick, Title
         @AuraEnabled
         public String tagText; // Original tag for reference
         // true → render a compact in-place mark (no DocuSign stamp card) regardless of
@@ -306,6 +306,27 @@ public with sharing class DocGenSignatureSenderController {
     }
 
     /**
+     * The placement types a signing tag may name, keyed lower-case → exact picklist value
+     * (DocGen_Signature_Placement__c.Placement_Type__c).
+     */
+    private static final Map<String, String> PLACEMENT_TYPES = new Map<String, String>{
+        'full' => 'Full',
+        'initials' => 'Initials',
+        'date' => 'Date',
+        'datepick' => 'DatePick',
+        'title' => 'Title'
+    };
+
+    /**
+     * Returns the exact picklist value for a tag's type token, or null when it is not a
+     * recognised type. Case-insensitive: ":title" and ":Title" both give "Title".
+     */
+    @TestVisible
+    private static String knownPlacementType(String raw) {
+        return String.isBlank(raw) ? null : PLACEMENT_TYPES.get(raw.trim().toLowerCase());
+    }
+
+    /**
      * Parses signature placement tags from plain text.
      * v2: {@Signature_Role} → role="Role", sequence=1, type="Full"
      * v3: {@Signature_Role:Order:Type} → role="Role", sequence=Order, type=Type
@@ -334,10 +355,11 @@ public with sharing class DocGenSignatureSenderController {
                 pType = typeParts[0].trim();
             }
 
-            // Normalize type
-            if (pType != 'Full' && pType != 'Initials' && pType != 'Date' && pType != 'DatePick') {
-                pType = 'Full';
-            }
+            // Normalize type to its exact picklist spelling; an unrecognised type becomes Full.
+            // Apex string comparison ignores case, so without this a hand-typed ":title" would pass
+            // a != check but reach the sender LWC as "title", which its case-sensitive lookups miss.
+            String knownType = knownPlacementType(pType);
+            pType = knownType != null ? knownType : 'Full';
 
             String dateFormat = null;
             for (Integer ti = 1; ti < typeParts.size(); ti++) {
@@ -513,6 +535,11 @@ public with sharing class DocGenSignatureSenderController {
             // chip only cares about the base placement type.
             String pTypeRaw = sigMatch.group(3) != null ? sigMatch.group(3) : 'Full';
             String pType = pTypeRaw.contains(':') ? pTypeRaw.substringBefore(':').trim() : pTypeRaw.trim();
+            // Exact spelling for known types, so data-type matches the signing page's CSS selectors.
+            String knownType = knownPlacementType(pType);
+            if (knownType != null) {
+                pType = knownType;
+            }
             matchData.add(new List<String>{ role, order, pType, sigMatch.group(0) });
         }
 
@@ -532,6 +559,8 @@ public with sharing class DocGenSignatureSenderController {
                 label = 'INITIAL HERE';
             else if (pType == 'Date' || pType == 'DatePick')
                 label = 'DATE';
+            else if (pType == 'Title')
+                label = 'TITLE';
             else
                 label = 'SIGN HERE';
 

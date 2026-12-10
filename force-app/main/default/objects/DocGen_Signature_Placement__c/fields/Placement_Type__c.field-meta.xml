@@ -13,6 +13,7 @@
             <value><fullName>Initials</fullName><default>false</default><label>Initials</label></value>
             <value><fullName>Date</fullName><default>false</default><label>Date (Auto)</label></value>
             <value><fullName>DatePick</fullName><default>false</default><label>Date (Signer Picks)</label></value>
+            <value><fullName>Title</fullName><default>false</default><label>Title</label></value>
         </valueSetDefinition>
     </valueSet>
 </CustomField>

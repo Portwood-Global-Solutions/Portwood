@@ -45,7 +45,7 @@ const CONSENT_TEXT =
     'electronic signature, and I consent to conducting this transaction electronically.';
 const MAX_PAGE_SCALE = 1.8;
 const DEFAULT_BRAND = '#0176d3';
-const CHIP_LABEL = { Full: 'SIGN HERE', Initials: 'INITIAL HERE', Date: 'DATE', DatePick: 'DATE' };
+const CHIP_LABEL = { Full: 'SIGN HERE', Initials: 'INITIAL HERE', Date: 'DATE', DatePick: 'DATE', Title: 'TITLE' };
 // Signed-field look, matching the signing page's .spot-chip.signed: the mark on a green line with a
 // small green check tab above it, and a drawn mark capped at the page's 26px height.
 const SIGNED_GREEN = '#2e844a';
@@ -59,7 +59,7 @@ const SCRIPT_FONT = "'Segoe Script','Brush Script MT','Snell Roundhand',cursive"
  * it calls the same signing server code (DocGenSignatureController @AuraEnabled methods) in the same
  * order, so the audit trail is identical: same audit row, SHA-256 of the composited bytes,
  * immutability triggers, Certificate of Completion, completion emails. Covered, as on the page:
- * guided on-document fields (Full, Initials, Date, DatePick), draw or type, type-only mode, signer
+ * guided on-document fields (Full, Initials, Date, DatePick, Title), draw or type, type-only mode, signer
  * form fields, the email-PIN step, decline, branding, multi-signer progress, returning signers, and
  * documents with no fields (typed-name signing). The one thing it refuses is a prepared uploaded
  * PDF (see signerCore.assessSupport).
@@ -288,13 +288,16 @@ export default class DocGenFlowSigner extends LightningElement {
     get isDatePick() {
         return !!this.activeSpot && this.activeSpot.placement.type === 'DatePick';
     }
+    get isTitle() {
+        return !!this.activeSpot && this.activeSpot.placement.type === 'Title';
+    }
     get typeOnly() {
         return !!(this._signerData && this._signerData.typeOnly);
     }
     // A signature or initials field offers the draw pad AND the typed field together (as the signing
     // page does); a drawn mark wins when present. Type-only requests never offer the pad.
     get showPad() {
-        return !!this.activeSpot && !this.isDatePick && !this.typeOnly;
+        return !!this.activeSpot && !this.isDatePick && !this.isTitle && !this.typeOnly;
     }
     get showTyped() {
         return !!this.activeSpot && !this.isDatePick;
@@ -302,19 +305,32 @@ export default class DocGenFlowSigner extends LightningElement {
     get captureTitle() {
         if (!this.activeSpot) return '';
         if (this.isDatePick) return 'Select a Date';
+        if (this.isTitle) return 'Add Title';
         return this.activeSpot.placement.type === 'Initials' ? 'Add Initials' : 'Sign Here';
     }
     get captureSubtitle() {
         if (!this.activeSpot) return '';
         if (this.isDatePick) return 'Choose the date for this field.';
+        if (this.isTitle) return 'Enter your title or role for this field.';
         return this.activeSpot.placement.type === 'Initials'
             ? 'Type your initials for this field.'
             : 'Type your full name to sign this field.';
     }
     get typedLabel() {
+        if (this.isTitle) return 'Title';
         return this.activeSpot && this.activeSpot.placement.type === 'Initials'
             ? 'Your initials'
             : 'Type your full name to sign';
+    }
+    get typedPlaceholder() {
+        if (this.isTitle) return 'e.g., Director of Operations';
+        return this.activeSpot && this.activeSpot.placement.type === 'Initials' ? 'e.g., JS' : 'e.g., John Smith';
+    }
+    get typedAutocomplete() {
+        return this.isTitle ? 'organization-title' : 'name';
+    }
+    get typedMaxLength() {
+        return this.isTitle ? 255 : 60;
     }
     get saveDisabled() {
         if (this.captureBusy) return true;
@@ -886,7 +902,7 @@ export default class DocGenFlowSigner extends LightningElement {
         const t = document.createElement('span');
         t.textContent = spot.value || spot.placement.signedValue || '';
         t.style.cssText =
-            type === 'Date' || type === 'DatePick'
+            type === 'Date' || type === 'DatePick' || type === 'Title'
                 ? 'font:600 12px/1.2 Arial,sans-serif;color:#161616;'
                 : 'font-family:' + SCRIPT_FONT + ';font-size:17px;font-weight:400;line-height:1.1;color:#16324f;';
         chip.appendChild(t);
@@ -965,7 +981,13 @@ export default class DocGenFlowSigner extends LightningElement {
         this.padInked = false;
         this.dateValue = '';
         const name = this.signerName || '';
-        this.typedValue = spot.placement.type === 'Initials' ? initialsOf(name) : name;
+        const spotType = spot.placement.type;
+        this.typedValue =
+            spotType === 'Title'
+                ? spot.value || spot.placement.signedValue || ''
+                : spotType === 'Initials'
+                  ? initialsOf(name)
+                  : name;
         this._padNeedsResize = true;
         this._scrollTo(spot);
     }
@@ -1060,13 +1082,18 @@ export default class DocGenFlowSigner extends LightningElement {
             const typed = (this.typedValue || '').trim();
             if (!typed) {
                 this.captureError =
-                    'Please draw or type your ' + (spot.placement.type === 'Initials' ? 'initials.' : 'name.');
+                    spot.placement.type === 'Title'
+                        ? 'Enter your title.'
+                        : 'Please draw or type your ' + (spot.placement.type === 'Initials' ? 'initials.' : 'name.');
                 return;
             }
             if (!isWinAnsiSafe(typed)) {
-                this.captureError = this.typeOnly
-                    ? "These characters can't be placed on the PDF. Please use only Latin letters."
-                    : 'These characters cannot be placed on the PDF. Please draw your signature instead.';
+                // A Title field never offers the draw pad (see showPad), so "draw it instead" would be
+                // advice the signer cannot follow — Title gets the Latin-letters message too.
+                this.captureError =
+                    this.typeOnly || this.isTitle
+                        ? "These characters can't be placed on the PDF. Please use only Latin letters."
+                        : 'These characters cannot be placed on the PDF. Please draw your signature instead.';
                 return;
             }
             serverValue = typed;

@@ -2436,6 +2436,7 @@
                     function labelForType(type) {
                         if (type === 'Initials') return 'INITIAL HERE';
                         if (type === 'Date' || type === 'DatePick') return 'DATE';
+                        if (type === 'Title') return 'TITLE';
                         return 'SIGN HERE';
                     }
 
@@ -2586,7 +2587,7 @@
                         chip.style.height = 'auto';
                         var content = document.getElementById('signed-text-chip').content.cloneNode(true);
                         var val = content.querySelector('.sig-value');
-                        if (type === 'Date' || type === 'DatePick') val.classList.add('plain');
+                        if (type === 'Date' || type === 'DatePick' || type === 'Title') val.classList.add('plain');
                         val.textContent = value || '';
                         chip.replaceChildren(content);
                     }
@@ -3440,7 +3441,8 @@
                                                 if (rect.coordinate) {
                                                     rect.date =
                                                         spot.placement.type === 'Date' ||
-                                                        spot.placement.type === 'DatePick';
+                                                        spot.placement.type === 'DatePick' ||
+                                                        spot.placement.type === 'Title';
                                                     if (spot.imageData) {
                                                         return doc
                                                             .embedPng(dataUrlToBytes(spot.imageData))
@@ -3522,15 +3524,16 @@
                                                             'Initialed'
                                                         );
                                                     } else {
-                                                        // Date (and any other) → plain stamped text on the line.
+                                                        // Date and Title → plain stamped text on the line.
                                                         var sz = Math.max(rect.h, 9);
+                                                        var stampFont = type === 'Title' ? helv : oblique;
                                                         page.drawText(String(text), {
                                                             x: rect.x,
                                                             y: rect.yBottom + 1,
                                                             size: sz,
-                                                            font: oblique
+                                                            font: stampFont
                                                         });
-                                                        markW = oblique.widthOfTextAtSize(String(text), sz);
+                                                        markW = stampFont.widthOfTextAtSize(String(text), sz);
                                                     }
                                                     p = Promise.resolve();
                                                 }
@@ -3786,6 +3789,14 @@
                                 subEl.textContent = 'Choose the date for this field.';
                                 nameLabel.textContent = 'Date';
                                 nameInput.value = '';
+                            } else if (type === 'Title') {
+                                titleEl.textContent = 'Add Title';
+                                subEl.textContent = 'Enter your title or role for this field.';
+                                nameLabel.textContent = 'Title';
+                                nameInput.placeholder = 'e.g., Director of Operations';
+                                nameInput.value =
+                                    (activeSpot.value != null ? activeSpot.value : activeSpot.placement.signedValue) ||
+                                    '';
                             } else {
                                 titleEl.textContent = 'Sign Here';
                                 subEl.textContent = 'Type your full name to sign this field.';

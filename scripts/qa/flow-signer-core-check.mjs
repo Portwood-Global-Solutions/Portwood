@@ -78,6 +78,7 @@ const goodPlc = [
 const ok = core.assessSupport({ status: {}, placements: goodPlc, pdfRevision: null });
 check('support: a normal request is supported', ok.ok === true && ok.legacy === false);
 check('support: DatePick is supported', core.assessSupport({ status: {}, placements: [{ type: 'DatePick', tagText: 'x' }] }).ok === true);
+check('support: Title is supported', core.assessSupport({ status: {}, placements: [{ type: 'Title', tagText: 'x' }] }).ok === true);
 eq('support: prepared pdf (status)', core.assessSupport({ status: { isPreparedPdf: true }, placements: goodPlc }).code, 'prepared-pdf');
 eq('support: prepared pdf (revision)', core.assessSupport({ status: {}, placements: goodPlc, pdfRevision: 3 }).code, 'prepared-pdf');
 check('support: the prepared-pdf message points at the emailed link', /signing link the sender emailed/.test(core.assessSupport({ status: { isPreparedPdf: true } }).message));
@@ -388,13 +389,36 @@ check('composite: a non-Latin signer name does not break the caption', (await PD
     const dpPlc = [
         { id: 'a', type: 'Initials', tagText: '@@SIG-0@@', sequence: 1 },
         { id: 'b', type: 'Full', tagText: '@@SIG-1@@', sequence: 2 },
-        { id: 'c', type: 'DatePick', tagText: '@@SIG-2@@', sequence: 3 }
+        { id: 'c', type: 'DatePick', tagText: '@@SIG-2@@', sequence: 3 },
+        { id: 'd', type: 'Title', tagText: '@@SIG-3@@', sequence: 4 },
+        { id: 'e', type: 'Title', tagText: '@@SIG-4@@', sequence: 5, renderInline: true }
     ];
-    const built2 = core.buildSpots(dpPlc, spotHits);
-    check('datePick: a DatePick placement maps like any other', built2.ok && built2.spots[2].placement.type === 'DatePick');
+    const extraHits = core.locateAnchors(
+        [
+            {
+                pageNum: 1,
+                viewport,
+                textContent: {
+                    items: [
+                        ...ffPages[0].textContent.items,
+                        item('@@SIG-3@@', 72, 420, 55),
+                        item('@@SIG-4@@', 200, 420, 55)
+                    ]
+                }
+            }
+        ],
+        ['@@SIG-0@@', '@@SIG-1@@', '@@SIG-2@@', '@@SIG-3@@', '@@SIG-4@@']
+    );
+    const built2 = core.buildSpots(dpPlc, extraHits);
+    check(
+        'datePick + title: DatePick and Title placements map like any other',
+        built2.ok && built2.spots[2].placement.type === 'DatePick' && built2.spots[3].placement.type === 'Title'
+    );
     built2.spots[0].value = 'JR';
     built2.spots[1].value = 'Jordan Rivera';
     built2.spots[2].value = core.formatPickedDate('2026-01-05');
+    built2.spots[3].value = 'Director of Operations';
+    built2.spots[4].value = 'VP Sales';
     const ffSrc = await makeSource(1);
     const common = { PDFLib, sourceBytes: ffSrc, spots: built2.spots, pagesByNum: { 1: ffPages[0] }, signerName: 'Jordan Rivera', formFieldDefs: ffDefs, ffHits, userAgent: 'check/1.0', ip: '203.0.113.9' };
     let o = await core.compositeSignedPdf({ ...common, formValues: { po: 'PO-7781', ack: true, quiet: 'secret' }, cert: { othersAllSigned: false } });

@@ -362,9 +362,9 @@
                                     class="pw-input"
                                     type="text"
                                     value={typedValue}
-                                    maxlength="60"
-                                    placeholder="e.g., John Smith"
-                                    autocomplete="name"
+                                    maxlength={typedMaxLength}
+                                    placeholder={typedPlaceholder}
+                                    autocomplete={typedAutocomplete}
                                     oninput={handleTyped}
                                     data-id="typed"
                                 />
