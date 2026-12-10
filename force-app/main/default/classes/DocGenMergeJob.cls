@@ -97,29 +97,15 @@ public with sharing class DocGenMergeJob implements Queueable {
             Set<Id> docIdsToDelete = new Set<Id>();
             Integer snippetCount = snippets.size();
             if (isHtmlTemplate) {
-                String combinedStyles = '';
-                String combinedBody = '';
-                Set<String> seenStyles = new Set<String>();
-                for (Integer i = 0; i < snippets.size(); i++) {
-                    docIdsToDelete.add(snippets[i].ContentDocumentId);
-                    String raw = snippets[i].VersionData.toString();
-                    String styles = DocGenService.extractHtmlStyleBlocks(raw);
-                    String body = DocGenService.extractHtmlBodyContent(raw);
-                    if (String.isNotBlank(styles) && !seenStyles.contains(styles)) {
-                        combinedStyles += styles + '\n';
-                        seenStyles.add(styles);
-                    }
-                    if (i > 0) {
-                        combinedBody += '<div style="page-break-before:always"></div>';
-                    }
-                    combinedBody += body;
+                List<String> raws = new List<String>();
+                for (ContentVersion snippet : snippets) {
+                    docIdsToDelete.add(snippet.ContentDocumentId);
+                    raws.add(snippet.VersionData.toString());
+                    snippet.VersionData = null; // keep one copy of each snippet on the heap, not two
                 }
-                fullHtml =
-                    '<html><head><meta charset="utf-8"/><style>' +
-                    combinedStyles +
-                    '</style></head><body>' +
-                    combinedBody +
-                    '</body></html>';
+                snippets = null; // only the strings are needed from here
+                fullHtml = assembleHtmlSnippets(raws);
+                raws = null;
             } else {
                 fullHtml = '';
                 for (Integer i = 0; i < snippets.size(); i++) {
@@ -249,6 +235,151 @@ public with sharing class DocGenMergeJob implements Queueable {
         }
 
         sendCompletionNotification(job, fileName, partCount);
+    }
+
+    /**
+     * Joins the per-record HTML snippets of an HTML-backed template into one document
+     * for a single Blob.toPdf call: body content concatenated, styles deduplicated.
+     *
+     * #620 — a header or footer that carries {PageNumber}/{TotalPages} is rendered as
+     * `@page { @bottom-center { content: "...Summit..." counter(page) } }`, so the
+     * record's merged values live in the @page rule, not in the body. @page is
+     * document-wide: kept once per record, the last rule won and every letter in the
+     * packet carried the last record's name in its footer. When the records' @page
+     * rules differ, each record now gets its own named page (`@page dgr3 {…}` plus
+     * `page: dgr3` on its body wrapper), which Flying Saucer applies per page while
+     * page numbering still runs through the whole packet. When every record has the
+     * same @page rule (no per-record values in the margin boxes), the output is
+     * exactly what it was before.
+     */
+    @TestVisible
+    private static String assembleHtmlSnippets(List<String> raws) {
+        List<String> pageRules = new List<String>();
+        List<String> bodies = new List<String>();
+        String otherStyles = '';
+        Set<String> seenStyles = new Set<String>();
+        Set<String> distinctPageRules = new Set<String>();
+        for (Integer i = 0; i < raws.size(); i++) {
+            String raw = raws[i];
+            List<String> split = splitUnnamedPageRules(DocGenService.extractHtmlStyleBlocks(raw));
+            pageRules.add(split[0]);
+            distinctPageRules.add(split[0]);
+            if (String.isNotBlank(split[1]) && !seenStyles.contains(split[1])) {
+                otherStyles += split[1] + '\n';
+                seenStyles.add(split[1]);
+            }
+            bodies.add(DocGenService.extractHtmlBodyContent(raw));
+            raws[i] = null;
+        }
+
+        Boolean perRecordPages = distinctPageRules.size() > 1;
+        String combinedStyles = '';
+        String combinedBody = '';
+        if (perRecordPages) {
+            for (Integer i = 0; i < bodies.size(); i++) {
+                String pageName = 'dgr' + i;
+                combinedStyles += namePageRules(pageRules[i], pageName) + '\n';
+                // A change of named page forces a new page, so no explicit break is needed.
+                combinedBody += '<div style="page: ' + pageName + '">' + bodies[i] + '</div>';
+                bodies[i] = null;
+            }
+            // Without this the first page is laid out on the unnamed default page and
+            // the packet opens with a blank sheet before the first record's named page.
+            combinedStyles += 'body { page: dgr0; }\n';
+        } else {
+            if (!pageRules.isEmpty()) {
+                combinedStyles += pageRules[0] + '\n';
+            }
+            for (Integer i = 0; i < bodies.size(); i++) {
+                if (i > 0) {
+                    combinedBody += '<div style="page-break-before:always"></div>';
+                }
+                combinedBody += bodies[i];
+                bodies[i] = null;
+            }
+        }
+        return '<html><head><meta charset="utf-8"/><style>' +
+            combinedStyles +
+            otherStyles +
+            '</style></head><body>' +
+            combinedBody +
+            '</body></html>';
+    }
+
+    /**
+     * Splits CSS into [unnamed @page rules, everything else]. An "unnamed" rule is
+     * `@page {` or `@page :first {` — the ones that apply to every page. An author's
+     * own named page (`@page landscape {`) is left in "everything else" untouched.
+     * Braces are counted so nested margin boxes (`@bottom-center { … }`) stay inside
+     * their rule; braces inside quoted `content:` strings are skipped.
+     */
+    @TestVisible
+    private static List<String> splitUnnamedPageRules(String css) {
+        if (String.isBlank(css)) {
+            return new List<String>{ '', '' };
+        }
+        String pages = '';
+        String rest = '';
+        Matcher m = UNNAMED_PAGE_RULE.matcher(css);
+        Integer cursor = 0;
+        while (m.find(cursor)) {
+            Integer ruleStart = m.start();
+            Integer ruleEnd = findBlockEnd(css, m.end() - 1);
+            if (ruleEnd == -1) {
+                break; // unbalanced CSS: leave the remainder as it is
+            }
+            rest += css.substring(cursor, ruleStart);
+            pages += css.substring(ruleStart, ruleEnd + 1) + '\n';
+            cursor = ruleEnd + 1;
+        }
+        rest += css.substring(cursor);
+        return new List<String>{ pages, rest };
+    }
+
+    // `@page {` or `@page :first {` (any pseudo-class), but not `@page name {`.
+    private static final Pattern UNNAMED_PAGE_RULE = Pattern.compile('(?i)@page\\s*(:[a-z-]+\\s*)?\\{');
+
+    /** Index of the `}` that closes the block opened at openBrace, or -1. */
+    private static Integer findBlockEnd(String css, Integer openBrace) {
+        Integer depth = 0;
+        String quote = null;
+        for (Integer i = openBrace; i < css.length(); i++) {
+            String c = css.substring(i, i + 1);
+            if (quote != null) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == quote) {
+                    quote = null;
+                }
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    /** Rewrites `@page {` / `@page :first {` into `@page <name> {` / `@page <name>:first {`. */
+    @TestVisible
+    private static String namePageRules(String pageRules, String pageName) {
+        if (String.isBlank(pageRules)) {
+            return '';
+        }
+        Matcher m = UNNAMED_PAGE_RULE.matcher(pageRules);
+        String out = '';
+        Integer cursor = 0;
+        while (m.find()) {
+            String pseudo = m.group(1) == null ? '' : m.group(1).trim();
+            out += pageRules.substring(cursor, m.start()) + '@page ' + pageName + pseudo + ' {';
+            cursor = m.end();
+        }
+        return out + pageRules.substring(cursor);
     }
 
     private void saveMergeResult(DocGen_Job__c job, Integer inputCount, Id pdfVersionId) {
