@@ -155,6 +155,7 @@ public with sharing class DocGenSignatureGuestSecurity {
      *   • IP_Address__c
      *   • User_Agent__c
      *   • Consent_Captured__c
+     *   • Consent_Text__c (#719 — the consent sentence agreed to, resolved server-side)
      *   • PIN_Verified_At__c
      *   • Document_Hash_SHA256__c (set later by the PDF queueable)
      *   • Error_Message__c
@@ -175,6 +176,7 @@ public with sharing class DocGenSignatureGuestSecurity {
      *   • IP_Address__c
      *   • Signer_Name__c / Signer_Email__c
      *   • Consent_Captured__c
+     *   • Consent_Text__c (#719 — the consent sentence agreed to, resolved server-side)
      *   • PIN_Verified_At__c
      *   • Document_Hash_SHA256__c
      *   • Error_Message__c

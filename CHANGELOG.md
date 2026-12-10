@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased — Configurable e-signature consent text
+
+### Added
+
+- **Consent text per template, with an organization default (#719).** The sentence a signer
+  agrees to before signing is no longer fixed.
+    - **Organization default:** Signature Settings has a new **Signer Consent Text** box. It is
+      stored in the Custom Metadata record **Portwood Signature Consent > Org_Default**, so it
+      moves between orgs with change sets. Saving it needs the Customize Application
+      permission.
+    - **Per template:** the template editor has a **Signer Consent Text** box (new field
+      `DocGen_Template__c.Signer_Consent_Text__c`). Leave it blank to use the organization
+      default.
+    - Neither set: signers see today's sentence word for word, now held in the translatable
+      Custom Label `DocGenSigner_ConsentDefault`.
+    - Up to 5,000 characters. Line breaks are kept, long text scrolls, and the text is shown
+      as plain text (never as HTML).
+    - Applies to the signing page, the PDF signing page, the legacy single-signer page and the
+      Screen Flow signer. A multi-template packet uses the request's template.
+- **The audit records the exact words the signer agreed to.** New field
+  `DocGen_Signature_Audit__c.Consent_Text__c`, written by the server when the signature is
+  saved and locked once recorded. The signing certificate prints it under "Consent captured".
+  If the consent text changes while a signer has the page open, the page shows the new text,
+  clears the consent box and asks the signer to agree again before it saves.
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage

@@ -331,6 +331,10 @@
     line-height: 1.5;
     color: #181818;
     cursor: pointer;
+    /* #719 — admin-set consent text keeps its line breaks; long text scrolls */
+    white-space: pre-line;
+    max-height: 40vh;
+    overflow-y: auto;
 }
 
 .pw-btn {

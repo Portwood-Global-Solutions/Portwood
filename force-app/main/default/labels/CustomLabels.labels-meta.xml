@@ -128,4 +128,13 @@
         <shortDescription>Runner prompt shown until a record is picked</shortDescription>
         <value>Search for a record above to get started.</value>
     </labels>
+    <labels>
+        <fullName>DocGenSigner_ConsentDefault</fullName>
+        <categories>DocGenSigner</categories>
+        <language>en_US</language>
+        <protected>false</protected>
+        <shortDescription>Built-in e-signature consent text</shortDescription>
+        <value
+        >I agree to sign this document electronically. I understand that my typed name constitutes my legal electronic signature, and I consent to conducting this transaction electronically.</value>
+    </labels>
 </CustomLabels>

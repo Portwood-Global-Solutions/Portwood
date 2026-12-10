@@ -330,8 +330,9 @@ public with sharing class DocGenButtonAdminController {
     @TestVisible
     private static Boolean testMetadataOverride = null;
 
-    @TestVisible
-    private static Boolean userCanModifyMetadata() {
+    // Public: DocGenSetupController uses the same gate to save the org-wide consent
+    // text (#719), which is also a custom metadata record.
+    public static Boolean userCanModifyMetadata() {
         if (testMetadataOverride != null) {
             return testMetadataOverride;
         }

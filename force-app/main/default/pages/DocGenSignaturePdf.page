@@ -829,6 +829,12 @@
                     font-size: 0.84rem;
                     line-height: 1.5;
                 }
+                /* #719 — admin-set text keeps its line breaks; long text scrolls */
+                #sign-modal .consent-row label.consent-text {
+                    white-space: pre-line;
+                    max-height: 40vh;
+                    overflow-y: auto;
+                }
                 #sign-modal .modal-footer .btn {
                     min-height: 44px;
                     border-radius: 7px;
@@ -1113,11 +1119,10 @@
                         <div id="modal-form-fields" style="display: none"></div>
                         <div class="consent-row" style="margin: 0">
                             <input id="modal-consent-checkbox" type="checkbox" />
-                            <label for="modal-consent-checkbox">
-                                I agree to sign this document electronically. I understand that my typed name
-                                constitutes my legal electronic signature, and I consent to conducting this transaction
-                                electronically.
-                            </label>
+                            <!-- #719 — replaced with the server-resolved text (plain text) on load -->
+                            <label for="modal-consent-checkbox" class="consent-text"
+                                >{!$Label.DocGenSigner_ConsentDefault}</label
+                            >
                         </div>
                     </div>
                     <div class="modal-footer">
@@ -2054,6 +2059,48 @@
                         /* fetch unavailable — fall back to server-side capture */
                     }
 
+                    // ===== #719 CONSENT TEXT =====
+                    // The server resolves the sentence (the template's, else the org
+                    // default, else the built-in label). Admin-entered, so it is always
+                    // written as plain text: textContent, never innerHTML.
+                    function applyConsentText() {
+                        if (!signerData || !signerData.consentText) return;
+                        var labels = document.querySelectorAll('.consent-text');
+                        for (var i = 0; i < labels.length; i++) {
+                            labels[i].textContent = signerData.consentText;
+                        }
+                    }
+
+                    // Just before a save: confirm the text on screen is still the one the
+                    // server resolves. If an admin changed it after this page loaded, show
+                    // the new text, clear the checkbox and stop; the signer agrees again.
+                    // The save then records the server's text, never the browser's.
+                    function confirmConsentText(onCurrent, onStopped) {
+                        Visualforce.remoting.Manager.invokeAction(
+                            '{!$RemoteAction.DocGenSignatureController.verifyConsentText}',
+                            token,
+                            signerData && signerData.consentHash ? signerData.consentHash : '',
+                            function (result, event) {
+                                if (event.status && result && result.current === true) {
+                                    onCurrent();
+                                    return;
+                                }
+                                if (event.status && result && result.consentText) {
+                                    signerData.consentText = result.consentText;
+                                    signerData.consentHash = result.consentHash;
+                                    applyConsentText();
+                                    document.getElementById('modal-consent-checkbox').checked = false;
+                                    onStopped(
+                                        'The agreement text was updated. Please read it and tick the box again to sign.'
+                                    );
+                                    return;
+                                }
+                                onStopped('We could not confirm the agreement text. Please try again.');
+                            },
+                            { escape: false }
+                        );
+                    }
+
                     // ===== STEP 1: VALIDATE TOKEN =====
                     Visualforce.remoting.Manager.invokeAction(
                         '{!$RemoteAction.DocGenSignatureController.validateToken}',
@@ -2062,6 +2109,7 @@
                             if (result && (result.brandColor || result.brandName)) applyBrand(result);
                             if (event.status && result && result.isValid) {
                                 signerData = result;
+                                applyConsentText();
                                 if (result.requiresPin) {
                                     initVerifyScreen(result);
                                     // #verification — pre-fill: skip the "type your email" step and
@@ -4264,7 +4312,19 @@
                         var btn = document.getElementById('btn-sign-submit');
                         btn.disabled = true;
                         btn.textContent = 'Signing...';
+                        confirmConsentText(
+                            function () {
+                                savePdfTypedSignature(btn, typedName, consentGiven);
+                            },
+                            function (message) {
+                                btn.textContent = 'Finish & Submit';
+                                updateSignSubmitState();
+                                showModalMsg(message, 'error');
+                            }
+                        );
+                    }
 
+                    function savePdfTypedSignature(btn, typedName, consentGiven) {
                         // Capture IP (browser fetch above; server resolveClientIp falls back).
                         var userAgent = navigator.userAgent || 'Unknown';
 
@@ -4401,6 +4461,19 @@
                         var btn = document.getElementById('btn-sign-submit');
                         btn.disabled = true;
                         btn.textContent = 'Submitting...';
+                        confirmConsentText(
+                            function () {
+                                finishFinalSubmit(btn, typedName, consentGiven, formFieldJson);
+                            },
+                            function (message) {
+                                btn.textContent = 'Finish & Submit';
+                                updateSignSubmitState();
+                                showModalMsg(message, 'error');
+                            }
+                        );
+                    }
+
+                    function finishFinalSubmit(btn, typedName, consentGiven, formFieldJson) {
                         var userAgent = navigator.userAgent || 'Unknown';
 
                         // If the signer produced any mark this session — drawn OR typed —

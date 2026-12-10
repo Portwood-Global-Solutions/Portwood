@@ -15,6 +15,8 @@ import getSignatureCertificate from '@salesforce/apex/DocGenSignatureController.
 import saveCompositedSignedPdf from '@salesforce/apex/DocGenSignatureController.saveCompositedSignedPdf';
 import savePdfSignature from '@salesforce/apex/DocGenSignatureController.savePdfSignature';
 import declineSignature from '@salesforce/apex/DocGenSignatureController.declineSignature';
+import verifyConsentText from '@salesforce/apex/DocGenSignatureController.verifyConsentText';
+import CONSENT_DEFAULT from '@salesforce/label/c.DocGenSigner_ConsentDefault';
 import {
     parseToken,
     classifyStatus,
@@ -39,10 +41,10 @@ import {
 } from './signerCore';
 import { createDrawPad } from './drawPad';
 
-// Same wording as the signing page, so the legal text is identical.
-const CONSENT_TEXT =
-    'I agree to sign this document electronically. I understand that my typed name constitutes my legal ' +
-    'electronic signature, and I consent to conducting this transaction electronically.';
+// #719 — the consent sentence comes from the server (the template's, else the org default,
+// else the built-in label CONSENT_DEFAULT), the same text every signing page shows. The label
+// is only the placeholder until validateToken answers.
+const CONSENT_CHANGED_MESSAGE = 'The agreement text was updated. Please read it and tick the box again to sign.';
 const MAX_PAGE_SCALE = 1.8;
 const DEFAULT_BRAND = '#0176d3';
 const CHIP_LABEL = { Full: 'SIGN HERE', Initials: 'INITIAL HERE', Date: 'DATE', DatePick: 'DATE' };
@@ -161,6 +163,9 @@ export default class DocGenFlowSigner extends LightningElement {
     _token;
     _status;
     _signerData;
+    // #719 — the server-resolved consent text and its fingerprint (see verifyConsentText).
+    _consentText;
+    _consentHash;
     _sourceBytes;
     _spots = [];
     _pagesByNum = {};
@@ -331,7 +336,7 @@ export default class DocGenFlowSigner extends LightningElement {
         );
     }
     get consentText() {
-        return CONSENT_TEXT;
+        return this._consentText || CONSENT_DEFAULT;
     }
     get submitDisabled() {
         return !this.consentChecked;
@@ -434,6 +439,8 @@ export default class DocGenFlowSigner extends LightningElement {
                 return;
             }
             this._signerData = signerData;
+            this._consentText = signerData.consentText || CONSENT_DEFAULT;
+            this._consentHash = signerData.consentHash || null;
             this.signerName = signerData.signerName || '';
             this.roleName = signerData.roleName || '';
             this.documentTitle = signerData.documentTitle || 'Document';
@@ -1132,11 +1139,31 @@ export default class DocGenFlowSigner extends LightningElement {
         this.legacyName = e.target.value;
     }
 
+    /**
+     * #719 — just before saving, confirms the consent text on screen is still the one the
+     * server resolves. If an admin changed it after this signer opened the document, shows
+     * the new text, clears the checkbox and returns false: the signer agrees again. The save
+     * records the server's text either way, never text sent from here.
+     */
+    async _consentStillCurrent() {
+        const res = await verifyConsentText({ token: this._token, consentHash: this._consentHash || '' });
+        if (res && res.current === true) return true;
+        if (res && res.consentText) {
+            this._consentText = res.consentText;
+            this._consentHash = res.consentHash || null;
+        }
+        this.consentChecked = false;
+        this.state = 'ready';
+        this.bannerText = CONSENT_CHANGED_MESSAGE;
+        return false;
+    }
+
     async handleFinish() {
         if (!this.allSigned || !this.consentChecked || this.state !== 'ready') return;
         this.state = 'submitting';
         this.bannerText = '';
         try {
+            if (!(await this._consentStillCurrent())) return;
             // Fail closed: without the certificate roster we cannot know whether this signer
             // completes the request, and a completing signer's PDF must carry the certificate page.
             const cert = await getSignatureCertificate({ token: this._token });
@@ -1184,6 +1211,7 @@ export default class DocGenFlowSigner extends LightningElement {
         this.state = 'submitting';
         this.bannerText = '';
         try {
+            if (!(await this._consentStillCurrent())) return;
             const res = await savePdfSignature({
                 token: this._token,
                 typedName: this.legacyName.trim(),

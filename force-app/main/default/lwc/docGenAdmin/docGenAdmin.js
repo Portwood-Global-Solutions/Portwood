@@ -309,6 +309,10 @@ const F = {
     DefaultSignatureExpiryDays:
         QUERY_CONFIG_FIELD.fieldApiName.slice(0, QUERY_CONFIG_FIELD.fieldApiName.length - 'Query_Config__c'.length) +
         'Default_Signature_Expiry_Days__c',
+    // #719 — per-template e-signature consent text (blank = the org default)
+    SignerConsentText:
+        QUERY_CONFIG_FIELD.fieldApiName.slice(0, QUERY_CONFIG_FIELD.fieldApiName.length - 'Query_Config__c'.length) +
+        'Signer_Consent_Text__c',
     // Version fields
     VerIsActive: VER_IS_ACTIVE_FIELD.fieldApiName,
     VerCvId: VER_CV_ID_FIELD.fieldApiName,
@@ -706,6 +710,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     @track editTemplatePrefillSignerEmail = 'Inherit';
     // #367 — "Hide Decline Button" for this template; unchecked by default (Decline shown).
     @track editTemplateHideDecline = false;
+    // #719 — blank uses the organization default consent text
+    @track editTemplateSignerConsentText = '';
     @track editTemplateTypeOnly = false;
     // #534 — flatten fillable PDF output; offered only while Type = PDF
     @track editTemplateFlattenPdf = false;
@@ -4933,6 +4939,11 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.editTemplateHideDecline = event.target.checked;
     }
 
+    // #719
+    handleSignerConsentTextChange(event) {
+        this.editTemplateSignerConsentText = event.detail.value || '';
+    }
+
     handleEditFlattenPdfChange(event) {
         this.editTemplateFlattenPdf = event.target.checked;
     }
@@ -6344,6 +6355,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.editTemplateSignerVerification = row[F.SignerVerification] || 'Inherit';
             this.editTemplatePrefillSignerEmail = row[F.PrefillSignerEmail] || 'Inherit';
             this.editTemplateHideDecline = row[F.HideSignerDecline] === true;
+            this.editTemplateSignerConsentText = row[F.SignerConsentText] ?? '';
             this.editTemplateTypeOnly = row[F.SignatureTypeOnly] === true;
             this.editTemplateFlattenPdf = row[F.FlattenPdf] === true;
             this.editTemplateApiName = row[F.ApiName] || '';
@@ -6477,6 +6489,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.editTemplateSignerVerification,
             this.editTemplatePrefillSignerEmail,
             this.editTemplateHideDecline,
+            this.editTemplateSignerConsentText,
             this.editTemplateTypeOnly,
             this.editTemplateFlattenPdf,
             this.editTemplateApiName,
@@ -7092,6 +7105,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             Signer_Verification__c: this.editTemplateSignerVerification,
             Prefill_Signer_Email__c: this.editTemplatePrefillSignerEmail,
             Hide_Signer_Decline__c: this.editTemplateHideDecline,
+            Signer_Consent_Text__c: this.editTemplateSignerConsentText,
             Signature_Type_Only__c: this.editTemplateTypeOnly,
             // #534 — only a PDF (fillable) template can be flattened
             Flatten_PDF__c: this.editTemplateType === 'PDF' && this.editTemplateFlattenPdf === true,
@@ -7196,6 +7210,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             Signer_Verification__c: this.editTemplateSignerVerification,
             Prefill_Signer_Email__c: this.editTemplatePrefillSignerEmail,
             Hide_Signer_Decline__c: this.editTemplateHideDecline,
+            Signer_Consent_Text__c: this.editTemplateSignerConsentText,
             Signature_Type_Only__c: this.editTemplateTypeOnly,
             // #534 — only a PDF (fillable) template can be flattened
             Flatten_PDF__c: this.editTemplateType === 'PDF' && this.editTemplateFlattenPdf === true,

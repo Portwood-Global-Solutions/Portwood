@@ -268,6 +268,31 @@
                     </div>
                 </div>
 
+                <!-- ===== CONSENT TEXT (#719) ===== -->
+                <div class="slds-section slds-is-open slds-m-top_medium">
+                    <h3 class="slds-section__title slds-theme_shade slds-p-around_x-small">
+                        <span class="slds-text-title_caps">Signer Consent Text</span>
+                    </h3>
+                    <div class="slds-section__content slds-p-top_small">
+                        <lightning-textarea
+                            label="Default Consent Text"
+                            value={consentText}
+                            onchange={handleConsentTextChange}
+                            max-length={consentMaxLength}
+                            placeholder={consentBuiltIn}
+                            disabled={consentReadOnly}
+                            field-level-help="The sentence signers agree to next to the consent checkbox, for every template that has no Signer Consent Text of its own. Shown as plain text. Leave blank to use Portwood's built-in sentence, shown here in grey."
+                        ></lightning-textarea>
+                        <template if:true={consentReadOnly}>
+                            <p class="slds-text-body_small slds-text-color_weak slds-m-top_x-small">
+                                Saving the consent text needs the Customize Application permission. An administrator can
+                                also edit it in Setup &gt; Custom Metadata Types &gt; Portwood Signature Consent &gt;
+                                Org_Default.
+                            </p>
+                        </template>
+                    </div>
+                </div>
+
                 <!-- Save feedback -->
                 <template if:true={saveMessage}>
                     <div class={saveMessageClass}>{saveMessage}</div>
