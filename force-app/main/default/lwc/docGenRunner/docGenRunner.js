@@ -23,7 +23,7 @@ import launchGiantQueryPdfBatch from '@salesforce/apex/DocGenController.launchGi
 import getSortedChildIds from '@salesforce/apex/DocGenController.getSortedChildIds';
 import getChildRecordsByIds from '@salesforce/apex/DocGenController.getChildRecordsByIds';
 import { NavigationMixin } from 'lightning/navigation';
-import { downloadBase64 as downloadBase64Util } from 'c/docGenUtils';
+import { downloadBase64 as downloadBase64Util, base64ToUtf8, utf8ToBase64, embedSalesforceFiles } from 'c/docGenUtils';
 import prepareChartImages from '@salesforce/apex/DocGenChartImageController.prepareChartImages';
 import getChartTagsForTemplate from '@salesforce/apex/DocGenChartImageController.getChartTagsForTemplate';
 import uploadChartImage from '@salesforce/apex/DocGenChartImageController.uploadChartImage';
@@ -1081,13 +1081,16 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     /**
      * #718 — downloads the merged .html of an HTML or Canvas template set to HTML
      * output, every merge tag resolved, for the user to edit before making the PDF.
-     * Charts get the same prepared context as the PDF path; HTML charts render
-     * inline, so nothing in the file points at the temporary chart images.
+     * Charts get the same prepared context as the PDF path. Pictures, chart
+     * images, the watermark and custom fonts are embedded in the file, so it
+     * shows them anywhere, not only in a browser logged in to Salesforce. The
+     * embedding runs before the temporary chart images are deleted.
      */
     async _generateHtmlFile() {
         this.showToast('Info', 'Generating HTML file...', 'info');
         const chartContext = await this._prepareCharts();
         let result;
+        let embedded;
         try {
             result = await generateHtmlDocument({
                 templateId: this.selectedTemplateId,
@@ -1095,19 +1098,31 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
                 chartCvMap: chartContext.map,
                 chartBucketMap: chartContext.bucketMap || null
             });
+            if (!result || !result.base64) {
+                throw new Error('HTML generation returned an empty result.');
+            }
+            this.loadingMessage = 'Embedding pictures...';
+            embedded = await embedSalesforceFiles(base64ToUtf8(result.base64), (contentVersionId) =>
+                getContentVersionBase64({ contentVersionId })
+            );
         } finally {
             await this._cleanupCharts(chartContext.cvIds);
         }
-        if (!result || !result.base64) {
-            throw new Error('HTML generation returned an empty result.');
-        }
         await this._deliverGeneratedDocument({
-            base64: result.base64,
+            base64: utf8ToBase64(embedded.html),
             fileName: result.title || 'Document',
             extension: 'html',
             mimeType: 'text/html',
             label: 'HTML file'
         });
+        if (embedded.failed > 0) {
+            this.showToast(
+                'Some pictures are linked, not embedded',
+                `${embedded.failed} picture(s) could not be embedded in the file. They still link to Salesforce, ` +
+                    'so they show only while you are logged in to Salesforce in the same browser.',
+                'warning'
+            );
+        }
     }
 
     /**

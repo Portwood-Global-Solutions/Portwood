@@ -17,9 +17,12 @@ correct a field or some wording by hand before turning it into a PDF.
       the record, because orgs that block HTML uploads would refuse it.
     - **Generate test document** and version previews in the template editor download the
       sample `.html` too.
-    - Pictures and fonts point at the org's My Domain, so they load while the user is logged in
-      to Salesforce in the same browser. Headers, footers and page numbers use PDF-only CSS and
-      appear when the file is turned into a PDF.
+    - Pictures, generated chart images, the watermark and custom fonts stored as Salesforce
+      Files are embedded in the file as data URIs, in the browser, before the temporary chart
+      images are deleted, so the file shows them anywhere, offline included. A file the user
+      can't read keeps an absolute link to the org's My Domain and a warning toast says how
+      many. Headers, footers and page numbers use PDF-only CSS and appear when the file is
+      turned into a PDF.
 - **Paths that can't hand over an `.html` file refuse it by name.** The Generate Document and
   Auto Giant Query Flow actions, Generate buttons, Bulk Generation (every output mode, refused
   at submit), records with thousands of rows, and the server-side save all stop with "This

@@ -482,7 +482,7 @@ An HTML or Canvas template can also be set to **HTML** output. **Generate** in P
 
 - It is a download from the record page only. It is not saved to the record.
 - Flows, Generate buttons, and bulk runs refuse a template set to HTML output and say why. Set the output to **PDF** for those, or pass **PDF** as the output format in a Flow.
-- Pictures point at your Salesforce org, so they load while you are logged in to Salesforce in the same browser.
+- Pictures, chart images, and custom fonts stored as Salesforce Files are embedded in the file, so it shows them anywhere, even offline. If one can't be embedded, Portwood says so, and that one still links to your Salesforce org, so it loads only while you are logged in to Salesforce in the same browser.
 - Headers, footers, and page numbers are written for the PDF engine. They appear when the file is turned into a PDF, not in a browser.
 - A browser can lay the page out a little differently from the PDF, because the PDF engine supports older CSS only.
 - A record with thousands of rows in one table can only be generated as a PDF.

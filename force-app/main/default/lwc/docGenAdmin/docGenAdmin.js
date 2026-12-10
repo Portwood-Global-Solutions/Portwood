@@ -20,7 +20,10 @@ import {
     downloadBase64 as downloadBase64Util,
     downloadBlob,
     parseSOQLFields,
-    stripOuterSelectFrom
+    stripOuterSelectFrom,
+    base64ToUtf8,
+    utf8ToBase64,
+    embedSalesforceFiles
 } from 'c/docGenUtils';
 // HTML-first authoring: starter designs, AI prompt builder, query-shape extractor
 import {
@@ -7522,6 +7525,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.showToast('Info', 'Generating HTML sample...', 'info');
         const chartContext = await this._prepareChartsForAdmin(this.editTemplateId, this.editTemplateTestRecordId);
         let result;
+        let embedded;
         try {
             result = await generateHtmlDocument({
                 templateId: this.editTemplateId,
@@ -7529,13 +7533,30 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 chartCvMap: chartContext.map,
                 chartBucketMap: chartContext.bucketMap || null
             });
+            if (!result || !result.base64) {
+                throw new Error('HTML generation returned an empty result.');
+            }
+            // Same as the runner: embed pictures, chart images, watermark and
+            // fonts so the sample shows them outside Salesforce too. Runs before
+            // the temporary chart images are deleted.
+            embedded = await embedSalesforceFiles(base64ToUtf8(result.base64), (contentVersionId) =>
+                getContentVersionBase64({ contentVersionId })
+            );
         } finally {
             await this._cleanupChartsForAdmin(chartContext.cvIds);
         }
-        if (!result || !result.base64) {
-            throw new Error('HTML generation returned an empty result.');
+        this.downloadBase64(
+            utf8ToBase64(embedded.html),
+            filePrefix + (result.title || 'Document') + '.html',
+            'text/html'
+        );
+        if (embedded.failed > 0) {
+            this.showToast(
+                'Some pictures are linked, not embedded',
+                `${embedded.failed} picture(s) could not be embedded. They still link to Salesforce.`,
+                'warning'
+            );
         }
-        this.downloadBase64(result.base64, filePrefix + (result.title || 'Document') + '.html', 'text/html');
     }
 
     async _generatePdfAcroFormSample(templateId, recordId) {
