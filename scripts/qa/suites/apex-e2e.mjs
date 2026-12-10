@@ -22,6 +22,7 @@ export const E2E_SEQUENCE = [
     ['e2e-02-template-crud.apex', 'Template CRUD', SEVERITY.BLOCKER],
     ['e2e-03-generate-pdf.apex', 'PDF generation', SEVERITY.BLOCKER],
     ['e2e-03b-page-setup.apex', 'Page setup', SEVERITY.MAJOR],
+    ['e2e-03d-html-output.apex', 'HTML output', SEVERITY.MAJOR],
     ['e2e-04-generate-docx.apex', 'DOCX generation', SEVERITY.BLOCKER],
     ['e2e-05-generate-bulk.apex', 'Bulk generation', SEVERITY.MAJOR],
     ['e2e-06-signatures.apex', 'Signatures', SEVERITY.BLOCKER],

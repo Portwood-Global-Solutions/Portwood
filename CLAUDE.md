@@ -168,6 +168,7 @@ sf apex run --target-org <org> -f scripts/e2e-01-permissions.apex
 sf apex run --target-org <org> -f scripts/e2e-02-template-crud.apex
 sf apex run --target-org <org> -f scripts/e2e-03-generate-pdf.apex
 sf apex run --target-org <org> -f scripts/e2e-03b-page-setup.apex
+sf apex run --target-org <org> -f scripts/e2e-03d-html-output.apex
 sf apex run --target-org <org> -f scripts/e2e-04-generate-docx.apex
 sf apex run --target-org <org> -f scripts/e2e-05-generate-bulk.apex
 sf apex run --target-org <org> -f scripts/e2e-06-signatures.apex

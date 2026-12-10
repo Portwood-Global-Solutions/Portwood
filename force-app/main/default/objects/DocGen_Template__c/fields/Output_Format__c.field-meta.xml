@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
     <fullName>Output_Format__c</fullName>
-    <description>The desired output format for the generated document.</description>
+    <description
+    >The desired output format for the generated document. HTML is for HTML and Canvas templates only: the record page downloads the merged .html file, every merge tag resolved, instead of a PDF.</description>
     <label>Output Format</label>
     <required>true</required>
     <type>Picklist</type>
@@ -18,6 +19,11 @@
                 <fullName>PDF</fullName>
                 <default>false</default>
                 <label>PDF</label>
+            </value>
+            <value>
+                <fullName>HTML</fullName>
+                <default>false</default>
+                <label>HTML (.html)</label>
             </value>
         </valueSetDefinition>
     </valueSet>

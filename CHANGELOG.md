@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased — Download the merged HTML of an HTML or Canvas template
+
+An HTML or Canvas template can now be set to **HTML** output. Portwood Runner then downloads
+the merged `.html` file, with every merge tag filled in, instead of a PDF, so a user can
+correct a field or some wording by hand before turning it into a PDF.
+[Issue #718](https://github.com/Portwood-Global-Solutions/Portwood/issues/718)
+
+### Added
+
+- **HTML output for HTML and Canvas templates (#718).** **Output Format** has a new value,
+  **HTML (.html)**, offered only for HTML and Canvas templates in the template editor.
+    - **Generate** in Portwood Runner downloads the merged `.html`. It runs the same merge as
+      the PDF, including the running header and footer, the admin watermark and custom-font
+      CSS, and stops before the PDF is made. The file is a download only; it is not saved to
+      the record, because orgs that block HTML uploads would refuse it.
+    - **Generate test document** and version previews in the template editor download the
+      sample `.html` too.
+    - Pictures, generated chart images, the watermark and custom fonts stored as Salesforce
+      Files are embedded in the file as data URIs, in the browser, before the temporary chart
+      images are deleted, so the file shows them anywhere, offline included. A file the user
+      can't read keeps an absolute link to the org's My Domain and a warning toast says how
+      many. Headers, footers and page numbers use PDF-only CSS and appear when the file is
+      turned into a PDF.
+- **Paths that can't hand over an `.html` file refuse it by name.** The Generate Document and
+  Auto Giant Query Flow actions, Generate buttons, Bulk Generation (every output mode, refused
+  at submit), records with thousands of rows, and the server-side save all stop with "This
+  template is set to HTML output, which can only be downloaded from the record page…", instead
+  of quietly making a PDF. A caller that asks for PDF by name still gets one: a **PDF** output
+  format override in a Flow, `DocGenService.generatePdfBlob`, the designer and Canvas
+  previews, and signature requests, which always sign a PDF.
+- **HTML output is only for HTML and Canvas templates.** Saving a Word, Excel, PowerPoint or
+  fillable-PDF template with HTML output, or passing `HTML` as their output format override,
+  is refused with a clear message. **Lock Output Format** still blocks every override,
+  including `HTML`.
+- New picklist value `HTML` on `DocGen_Template__c.Output_Format__c` and
+  `DocGen_Template_Version__c.Output_Format__c`.
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage

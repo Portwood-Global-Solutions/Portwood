@@ -102,6 +102,7 @@
         <members>DocGenGuestRenderQueueable</members>
         <members>DocGenGuestRenderQueueableTest</members>
         <members>DocGenGuidedSigningTest</members>
+        <members>DocGenHtmlOutputTest</members>
         <members>DocGenHtmlRenderer</members>
         <members>DocGenHtmlRendererTest</members>
         <members>DocGenHtmlTemplateTest</members>

@@ -20,7 +20,10 @@ import {
     downloadBase64 as downloadBase64Util,
     downloadBlob,
     parseSOQLFields,
-    stripOuterSelectFrom
+    stripOuterSelectFrom,
+    base64ToUtf8,
+    utf8ToBase64,
+    embedSalesforceFiles
 } from 'c/docGenUtils';
 // HTML-first authoring: starter designs, AI prompt builder, query-shape extractor
 import {
@@ -76,6 +79,7 @@ import getContentVersionBase64 from '@salesforce/apex/DocGenController.getConten
 import getVersionBody from '@salesforce/apex/DocGenController.getVersionBody';
 import getLatestContentVersionId from '@salesforce/apex/DocGenController.getLatestContentVersionId';
 import generatePdf from '@salesforce/apex/DocGenController.generatePdf';
+import generateHtmlDocument from '@salesforce/apex/DocGenController.generateHtmlDocument';
 import previewDraftPdf from '@salesforce/apex/DocGenController.previewDraftPdf';
 import generatePdfAsync from '@salesforce/apex/DocGenController.generatePdfAsync';
 import getPdfSampleGenerationStatus from '@salesforce/apex/DocGenController.getPdfSampleGenerationStatus';
@@ -2605,13 +2609,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     }
     handleTypeChange(event) {
         this.newTemplateType = event.detail.value;
-        // Excel and PowerPoint only support native Office output.
-        if (['Excel', 'PowerPoint'].includes(event.detail.value) && this.newTemplateOutputFormat === 'PDF') {
-            this.newTemplateOutputFormat = 'Native';
-        }
-        if (event.detail.value === 'HTML' || event.detail.value === 'PDF') {
-            this.newTemplateOutputFormat = 'PDF';
-        }
+        this.newTemplateOutputFormat = this._outputFormatForType(event.detail.value, this.newTemplateOutputFormat);
         // #534 — flatten only applies to fillable PDF templates; drop it when the type moves away.
         if (event.detail.value !== 'PDF') {
             this.newTemplateFlattenPdf = false;
@@ -4145,12 +4143,29 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     }
     handleEditTypeChange(event) {
         this.editTemplateType = event.detail.value;
-        if (['Excel', 'PowerPoint'].includes(event.detail.value) && this.editTemplateOutputFormat === 'PDF') {
-            this.editTemplateOutputFormat = 'Native';
+        this.editTemplateOutputFormat = this._outputFormatForType(event.detail.value, this.editTemplateOutputFormat);
+    }
+
+    /**
+     * The output format to keep when a template's type changes.
+     * Excel and PowerPoint only output native Office files; a fillable PDF only
+     * outputs PDF; an HTML template outputs PDF unless it already chose HTML
+     * (#718); HTML output belongs to HTML and Canvas alone, so Word falls back to PDF.
+     */
+    _outputFormatForType(type, currentFormat) {
+        if (['Excel', 'PowerPoint'].includes(type) && (currentFormat === 'PDF' || currentFormat === 'HTML')) {
+            return 'Native';
         }
-        if (event.detail.value === 'HTML' || event.detail.value === 'PDF') {
-            this.editTemplateOutputFormat = 'PDF';
+        if (type === 'PDF') {
+            return 'PDF';
         }
+        if (type === 'HTML' || type === 'Canvas') {
+            return currentFormat === 'HTML' ? 'HTML' : 'PDF';
+        }
+        if (currentFormat === 'HTML') {
+            return 'PDF';
+        }
+        return currentFormat;
     }
     handleEditHeaderHtmlChange(event) {
         this.editTemplateHeaderHtml = event.detail.value;
@@ -5114,10 +5129,17 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         if (type === 'PowerPoint') {
             return [{ label: 'Native (.pptx)', value: 'Native' }];
         }
-        // Canvas belongs here: it renders through the HTML path, which sets PDF
-        // unconditionally. Offering "Native (.docx)" was offering a format the engine
-        // will never produce for it.
-        if (type === 'HTML' || type === 'PDF' || type === 'Canvas') {
+        // Canvas belongs with HTML: it renders through the HTML path. Offering
+        // "Native (.docx)" was offering a format the engine will never produce for it.
+        // #718 — both can also hand over the merged .html itself, to edit by hand
+        // before making the PDF.
+        if (type === 'HTML' || type === 'Canvas') {
+            return [
+                { label: 'PDF', value: 'PDF' },
+                { label: 'HTML (.html, to edit before making the PDF)', value: 'HTML' }
+            ];
+        }
+        if (type === 'PDF') {
             return [{ label: 'PDF', value: 'PDF' }];
         }
         return [
@@ -5868,9 +5890,11 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         const type = this.editTemplateType;
         const htmlBacked = type === 'HTML' || type === 'Canvas';
         const outputLabel =
-            type === 'PDF' || htmlBacked || this.editTemplateOutputFormat === 'PDF'
-                ? 'PDF output'
-                : (NATIVE_EXTENSION[type] || 'Native') + ' output';
+            htmlBacked && this.editTemplateOutputFormat === 'HTML'
+                ? 'HTML output'
+                : type === 'PDF' || htmlBacked || this.editTemplateOutputFormat === 'PDF'
+                  ? 'PDF output'
+                  : (NATIVE_EXTENSION[type] || 'Native') + ' output';
         const base = this.editTemplateObject;
         this.recordHeader = {
             name: this.editTemplateName,
@@ -6879,7 +6903,14 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             const previewTemplateType = this.previewVersion[F.Type] || this.editTemplateType;
             const isPPT = ['PowerPoint', 'PPT', 'PPTX'].includes(previewTemplateType);
 
-            if (isPPT || this.editTemplateOutputFormat === 'Native') {
+            if (this._isHtmlFileOutput(previewTemplateType)) {
+                await this._downloadHtmlSample('Preview_' + this.previewVersion.VersionNumber + '_');
+                this.showToast(
+                    'Success',
+                    'Sample HTML file generated for ' + this.previewVersion.VersionNumber,
+                    'success'
+                );
+            } else if (isPPT || this.editTemplateOutputFormat === 'Native') {
                 let result;
                 const chartContext = await this._prepareChartsForAdmin(
                     this.editTemplateId,
@@ -7409,7 +7440,10 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         try {
             const isPPT = ['PowerPoint', 'PPT', 'PPTX'].includes(this.editTemplateType);
 
-            if (isPPT || this.editTemplateOutputFormat === 'Native') {
+            if (this._isHtmlFileOutput(this.editTemplateType)) {
+                await this._downloadHtmlSample('Sample_');
+                this.showToast('Success', 'Sample HTML File Downloaded', 'success');
+            } else if (isPPT || this.editTemplateOutputFormat === 'Native') {
                 // Native DOCX/PPTX download
                 let result;
                 const chartContext = await this._prepareChartsForAdmin(
@@ -7478,6 +7512,50 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.showToast('Generation Failed', 'Generation Failed. ' + msg, 'error');
         } finally {
             this.isLoadingVersions = false;
+        }
+    }
+
+    /** #718 — an HTML or Canvas template set to HTML output generates the merged .html, not a PDF. */
+    _isHtmlFileOutput(templateType) {
+        return (templateType === 'HTML' || templateType === 'Canvas') && this.editTemplateOutputFormat === 'HTML';
+    }
+
+    /** #718 — downloads the test record's merged .html for the template being edited. */
+    async _downloadHtmlSample(filePrefix) {
+        this.showToast('Info', 'Generating HTML sample...', 'info');
+        const chartContext = await this._prepareChartsForAdmin(this.editTemplateId, this.editTemplateTestRecordId);
+        let result;
+        let embedded;
+        try {
+            result = await generateHtmlDocument({
+                templateId: this.editTemplateId,
+                recordId: this.editTemplateTestRecordId,
+                chartCvMap: chartContext.map,
+                chartBucketMap: chartContext.bucketMap || null
+            });
+            if (!result || !result.base64) {
+                throw new Error('HTML generation returned an empty result.');
+            }
+            // Same as the runner: embed pictures, chart images, watermark and
+            // fonts so the sample shows them outside Salesforce too. Runs before
+            // the temporary chart images are deleted.
+            embedded = await embedSalesforceFiles(base64ToUtf8(result.base64), (contentVersionId) =>
+                getContentVersionBase64({ contentVersionId })
+            );
+        } finally {
+            await this._cleanupChartsForAdmin(chartContext.cvIds);
+        }
+        this.downloadBase64(
+            utf8ToBase64(embedded.html),
+            filePrefix + (result.title || 'Document') + '.html',
+            'text/html'
+        );
+        if (embedded.failed > 0) {
+            this.showToast(
+                'Some pictures are linked, not embedded',
+                `${embedded.failed} picture(s) could not be embedded. They still link to Salesforce.`,
+                'warning'
+            );
         }
     }
 
