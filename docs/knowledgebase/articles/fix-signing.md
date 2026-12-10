@@ -46,3 +46,7 @@ For template requests, also check signer roles against the template's signature 
 #### The signed file is missing
 
 Check whether **all** required signers finished, refresh requests, and open Files on the related record. Look at the request's completion state and Portwood Error Logs before sending a duplicate request.
+
+#### A validation rule or Record-Triggered Flow blocks completion
+
+When an organization's validation rule or Record-Triggered Flow Custom Error stops a signature, signer status, or signature request status from saving, the signing page shows **Your signature could not be saved:** followed by that rule's message and rolls back partial changes cleanly so the signer can retry once the blocker is fixed. Other technical save failures display a generic retry message to external signers while recording the full database error under **Signature Finalize** in **Portwood Error Logs** for administrators.
