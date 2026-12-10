@@ -1991,13 +1991,13 @@ Uploaded PDFs use **sequential** signing: the second person waits for the first,
 
 1. In **Assign fields to**, select the recipient.
 2. Choose **Signature**, then click the PDF where that person's signature belongs.
-3. Add **Initials**, **Date signed**, or **Date picker** fields if needed.
+3. Add **Initials**, **Date signed**, **Date picker**, or **Title** fields if needed.
 4. Repeat for every recipient.
 5. Use the page controls to inspect every PDF page.
 
 Drag a field to move it. Select it to change **Width** and **Height**, move it with arrow keys, or remove it. Every recipient needs at least one Signature field. Keep all fields inside their pages; the request supports up to **100 fields**.
 
-**Date signed** fills automatically. **Date picker** asks the signer to choose a date.
+**Date signed** fills automatically. **Date picker** asks the signer to choose a date. **Title** asks the signer to type their title or role as plain text.
 
 ![PDF preparation shows fields assigned to Jordan Rivera and placed on the document](docs/images/userguide/v3.60/signature-fields.png)
 
@@ -2138,7 +2138,7 @@ If email verification is required, request the code, check the intended inbox, a
 
 On the signing page you can edit the typed name with ink still on the pad. The drawing takes precedence when ink is present. Clear the pad to use the typed name. If the org or template requires typed signatures, type both signatures and initials.
 
-**Date signed** fields fill automatically. A **Date picker** field needs a date you select.
+**Date signed** fields fill automatically. A **Date picker** field needs a date you select. A **Title** field lets you type your title or role as plain text.
 
 ![The signer can type or draw in the signature dialog before moving to the next field](docs/images/userguide/v3.60/signer-enter-signature.png)
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Title signature placement type (#704).** Signers can now enter their job title or role
+  as plain text using `{@Signature_Role:N:Title}` (or `{@Signature_Role:N:Title:inline}` for
+  compact inline placement) in Word and HTML templates, or by placing a **Title** field in
+  Canvas or **Prepare PDF**. Tag types normalize case-insensitively to their exact picklist
+  spelling (`Title` in `DocGen_Signature_Placement__c.Placement_Type__c`). During signing across
+  the Flow signer and Visualforce signing pages, `Title` fields hide the drawing pad, prompt
+  with an editable plain-text box (never prefilled with the signer's name, while honoring
+  pre-populated values), and stamp plain text without a signature stamp card into completed
+  PDF, DOCX, and HTML documents. The Authoring Kit tag menu, Canvas block toolbar, PDF Prepare
+  panel, and Signature Sender placement counts all include **Title**.
+  [Issue #704](https://github.com/Portwood-Global-Solutions/Portwood/issues/704)
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage
