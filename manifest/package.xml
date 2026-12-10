@@ -144,6 +144,8 @@
         <members>DocGenSignatureGuestSecurity</members>
         <members>DocGenSignatureImmutability</members>
         <members>DocGenSignatureImmutabilityTest</members>
+        <members>DocGenSignatureManagementController</members>
+        <members>DocGenSignatureManagementTest</members>
         <members>DocGenSignaturePdfFlowAction</members>
         <members>DocGenSignaturePdfTests</members>
         <members>DocGenSignaturePreparationController</members>
@@ -392,6 +394,10 @@
         <members>DocGen_Signature_Request__c.Status__c</members>
         <members>DocGen_Signature_Request__c.Template_Ids__c</members>
         <members>DocGen_Signature_Request__c.Template__c</members>
+        <members>DocGen_Signer_Email_Change__c.Corrected_Email__c</members>
+        <members>DocGen_Signer_Email_Change__c.Previous_Email__c</members>
+        <members>DocGen_Signer_Email_Change__c.Signature_Request__c</members>
+        <members>DocGen_Signer_Email_Change__c.Signer__c</members>
         <members>DocGen_Signer__c.Consent_Captured__c</members>
         <members>DocGen_Signer__c.Contact__c</members>
         <members>DocGen_Signer__c.Decline_Reason__c</members>
@@ -510,6 +516,7 @@
         <members>DocGen_Signature_PDF__e</members>
         <members>DocGen_Signature_Placement__c</members>
         <members>DocGen_Signature_Request__c</members>
+        <members>DocGen_Signer_Email_Change__c</members>
         <members>DocGen_Signer__c</members>
         <members>DocGen_Template_Version__c</members>
         <members>DocGen_Template__c</members>
@@ -584,6 +591,7 @@
         <members>docGenSendEmailButton</members>
         <members>docGenSetupWizard</members>
         <members>docGenSharing</members>
+        <members>docGenSignatureManagement</members>
         <members>docGenSignatureSender</members>
         <members>docGenSignatureSettings</members>
         <members>docGenSnippetAssets</members>
