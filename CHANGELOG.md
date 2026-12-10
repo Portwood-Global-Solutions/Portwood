@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Korean typed signatures render cleanly in signed PDFs (#621).** When embedding typed
+  Korean signatures or initials in the browser-composited signed PDF, the bundled TrueType
+  font subsetter (`DocGenKoreanSigningFont/fontkit.umd.min.js`) could emit `glyf` entries
+  without 4-byte boundary padding, causing strict PDF viewers to reject or misrender the
+  glyphs. Subsetted TrueType glyphs are now padded to 4-byte boundaries so typed Korean
+  signatures and initials display cleanly across PDF viewers.
+  [Issue #621](https://github.com/Portwood-Global-Solutions/Portwood/issues/621)
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage
