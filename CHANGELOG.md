@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Word templates preserve paragraph content, styling, and flow position alongside text
+  boxes in PDF output (#700).** When a Word (`.docx`) paragraph contained both a floating
+  text box and surrounding text or inline pictures, converting the template to PDF
+  previously dropped the sibling text and inline images, stripped the box's background fill,
+  border, and internal padding, and mispositioned paragraph-relative boxes over preceding
+  headings. Portwood now keeps surrounding runs and inline pictures in the same paragraph,
+  preserves box fill (without reusing border color when no fill is set), border, and padding
+  insets, and anchors paragraph- or line-relative boxes in document flow while keeping
+  page-anchored boxes fixed.
+  [Issue #700](https://github.com/Portwood-Global-Solutions/Portwood/issues/700)
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage

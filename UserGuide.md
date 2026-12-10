@@ -3983,6 +3983,10 @@ Compress source images, limit unnecessary related rows, and test the appropriate
 
 If you see a heap, timeout, or upload error, keep its exact text. Use [file and format limits](#limits) and job history to choose the next attempt.
 
+#### Text or pictures disappear next to a Word text box
+
+When converting a Word template (`.docx`) to PDF, text and inline pictures placed in the same paragraph as a Word text box stay visible alongside the box, and the box preserves its background fill, border, and internal padding. Text boxes anchored to a paragraph or line stay anchored in document flow instead of overlapping preceding headings, while page-anchored text boxes keep their page-relative position. For complex multi-column layouts, fixed-width Word tables remain more predictable across Word and PDF output.
+
 _Template builders · 6 min read_
 
 **Next:** [Choose the information in a document](#choose-data) · [File and format limits](#limits) · [Find and fix a problem](#troubleshooting)
