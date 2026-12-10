@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Default_Signed_Title__c</fullName>
+    <description
+    >Default title for the signed document produced by signature requests sent from this template (#550). Blank uses the standard signed-document title. Set in the template editor.</description>
+    <inlineHelpText
+    >Title pre-filled for the signed document when a signature request is sent from this template.</inlineHelpText>
+    <label>Default Signed Document Title</label>
+    <length>255</length>
+    <type>Text</type>
+</CustomField>

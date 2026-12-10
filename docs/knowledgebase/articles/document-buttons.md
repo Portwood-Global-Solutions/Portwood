@@ -7,6 +7,8 @@ Give people a short action such as **Generate Quote**, **Preview Brief**, or **E
 1. Open **Portwood → Buttons → New Button**.
 2. Choose the object and template.
 3. Choose the label, active setting, optional record types, title, and save-to-record behavior.
+    - **Record Types** lists every active record type of the object, including ones not assigned to your profile, because button rules apply to everyone in the org. Move the record types the button should appear for into **Show button for**. Leave it empty to show the button on every record type. Inactive record types are not listed.
+
 4. Choose **Delivery mode**:
 
 | Mode                   | The user gets                       |
@@ -39,3 +41,5 @@ For a headless preview action, use **docGenPreviewButton** and an active configu
 Sending generates the document, saves it to the record, and sends an attachment to the selected addresses. Review the preview and recipients before sending. An email-delivery failure is shown to the user; finding a generated file alone does not prove the email was sent.
 
 For very large related lists, use Portwood Runner or an appropriate background Flow action. The one-click document action uses a synchronous generation path.
+
+In **Recipients & message**, select **None** in the record-email picker to clear that choice and enter the address yourself. The subject is plain text. For a **Preview & Download** document button, close the Salesforce preview and use **Download** in the underlying dialog to retrieve that generated file.

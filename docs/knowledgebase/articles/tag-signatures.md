@@ -1,5 +1,7 @@
 Signature tags reserve places for named signing roles. A role in the template must match the role supplied when you create the signing request.
 
+Write signing tags directly in the template body. Portwood finds these positions before it expands shared snippets. Place the reusable wording beside the signing tags as shown in [Reuse terms and HTML snippets](#shared-content).
+
 **Before you start:** Choose the fields and relationships in [Choose information](#choose-data). For an orientation and the format checklist, open [Find the right merge tag](#merge-tags).
 
 #### Signatures
@@ -10,7 +12,9 @@ See [§10](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/UserG
 {@Signature_Buyer}                  v2 — typed full signature (default)
 {@Signature_Buyer:1:Full}           v3 — role=Buyer, order=1, type=Full signature
 {@Signature_Buyer:1:Initials}       v3 — initials
-{@Signature_Buyer:1:Date}           v3 — auto-filled signed date
+{@Signature_Buyer:1:Date}           v3 — auto-filled signed date ("November 13, 2026")
+{@Signature_Buyer:1:Date:local}     v3 — signed date in each signer's own format ("13 November 2026" in the UK)
+{@Signature_Buyer:1:Date:en-GB}     v3 — signed date in one fixed format for every signer
 {@Signature_Buyer:1:DatePick}       v3 — user-chosen date
 {@Signature_Loan_Officer:2:Full}    Role names with underscores for multi-word
 {@Signature_Buyer:1:Full:inline}    v3 — compact in-place mark, no stamp card (tight layouts)
@@ -20,6 +24,21 @@ See [§10](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/UserG
 - **Order**: sequence number per-role (optional, defaults to 1). Used for sequential signing and multi-placement per signer.
 - **Type**: `Full` | `Initials` | `Date` | `DatePick` (optional, defaults to `Full`).
 - **Style** (optional): add `:inline` as a final suffix (e.g. `{@Signature_Buyer:1:Full:inline}`, `{@Signature_Buyer:1:Date:inline}`) to render a **compact in-place mark** instead of the stamp card. See [§10.7.2](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/UserGuide.md#1072-stamp-card-vs-inline--how-a-signature-renders).
+- **Date format** (optional, `Date` only): the signed date is always the signer's own calendar day, in their time zone. A suffix chooses how it is written:
+
+    | Tag                               | Signer's browser | Prints            |
+    | --------------------------------- | ---------------- | ----------------- |
+    | `{@Signature_Buyer:1:Date}`       | any              | November 13, 2026 |
+    | `{@Signature_Buyer:1:Date:local}` | English (US)     | November 13, 2026 |
+    | `{@Signature_Buyer:1:Date:local}` | English (UK)     | 13 November 2026  |
+    | `{@Signature_Buyer:1:Date:local}` | German           | 13. November 2026 |
+    | `{@Signature_Buyer:1:Date:en-GB}` | any              | 13 November 2026  |
+    - `:local` follows the signer's **browser language setting**, not the country they are in. A UK signer whose browser is set to US English gets the US format.
+    - Dates are always written in **long form** with the month spelled out, so readers in other countries can't misread 03/04 as 3 April or March 4.
+    - Supported languages: English, French, German, Spanish, Italian, Portuguese and Dutch. Month names are built in, so they don't depend on the signing site's language. Other browser languages fall back to US English.
+    - **Several signers on one document:** with `:local`, each signer's date uses their own format, so one document can show two styles. To keep one style, use a fixed locale such as `:en-GB` or `:en-US` on every Date tag.
+    - Combine with `:inline` in any order, e.g. `{@Signature_Buyer:1:Date:local:inline}`.
+    - Date fields that a sender places on an uploaded PDF use the default format.
 
 Pre-signing, tags are preserved in the output (not replaced). Post-signing, each tag position carries the signer's mark as a **stamp card** — drawn ink or typed name in a signature font, with a "Signed by X · date" caption (see §10.10). Date tags stamp the signed date as text.
 
@@ -49,10 +68,10 @@ Per-row fields available inside the block:
 | `{SignedDate}`     | The date they signed (blank before signing)                                                     |
 | `{Status}`         | `Pending` before signing, `Signed` after                                                        |
 
-**Styling is yours.** The block is plain template content, so style `{Name}` however you like — a cursive web font for a handwritten look, a bordered box, a two-column table of signers, etc. (HTML templates have full CSS control within the Flying Saucer CSS 2.1 subset; Word templates can style the line too.)
+**Styling is yours.** The block is plain template content, so style `{Name}` however you like — an approved custom PDF face for a handwritten look, a bordered box, a two-column table of signers, etc. (HTML templates have full CSS control within the Flying Saucer CSS 2.1 subset; Word templates can style the line too.)
 
 Notes:
 
-- **Backwards-compatible and additive.** Role tags (`{@Signature_Role}`) are unchanged and continue to work exactly as before — use them when you want signatures in fixed, scattered positions. A template **without** a `{#Signatures}` block renders identically to previous releases. You can even combine both in one template.
+- For a variable number of signers, put the `{#Signatures}` block in the main template body and leave out fixed-role tags. If the template includes both, the sender uses the fixed positions and the loop can stay empty.
 - **Where it applies.** The loop is populated by the snapshot/PDF-viewer signing flow (the flow that re-renders the document from a send-time data snapshot and attaches the completed PDF + certificate to the record). Before signing, the block previews the invited signers with a `Pending` status; on completion it shows each signer's typed signature and signed date.
-- **Typed-name signatures** today (drawn-signature images are a planned future enhancement; the loop already supports per-row image fields for when that lands).
+- The `{#Signatures}` directory loop exposes the signer's typed name and signing details as text; it does not insert a drawn-signature image into that list. Drawn signatures remain supported through the template's guided signature placement fields.

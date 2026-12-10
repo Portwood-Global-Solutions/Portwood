@@ -1370,6 +1370,27 @@
                         }
                     }
 
+                    // The signer's date context, "<IANA time zone>|<browser locale>" (e.g.
+                    // 'Europe/London|en-GB'), sent as the value of an auto Date placement. The zone
+                    // picks the signer's calendar day instead of the site guest user's GMT day (#549);
+                    // the locale picks the format when the tag asks for it ({@Signature_X:1:Date:local}).
+                    // Either part is blank when the browser can't say; the server validates both.
+                    function signerDateContext() {
+                        var zone = '';
+                        var locale = '';
+                        try {
+                            zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+                        } catch (e) {
+                            /* zone is best-effort */
+                        }
+                        try {
+                            locale = (navigator.languages && navigator.languages[0]) || navigator.language || '';
+                        } catch (e2) {
+                            /* locale is best-effort */
+                        }
+                        return zone + '|' + locale;
+                    }
+
                     function handleConfirmStep() {
                         var current = placements[currentStepIndex];
                         if (!current) return;
@@ -1377,7 +1398,7 @@
                         var value = '';
                         var inputEl = document.getElementById('action-input');
                         if (current.type === 'Date') {
-                            value = ''; // Server auto-fills
+                            value = signerDateContext(); // Server auto-fills the date for this signer
                         } else if (inputEl) {
                             value = inputEl.value.trim();
                             if (!value && current.type !== 'Date') return;

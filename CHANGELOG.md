@@ -25,6 +25,557 @@ Portwood Admins can now see and manage a record's signature requests without lea
   Signer Email Change** with the old address, the new address, who made the change and when.
   The Portwood Admin permission set can read these records but not edit or delete them.
 
+## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
+
+Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage
+
+Large documents can now be opened and signed, and every signature send path refuses a document over 8 MB with a clear reason. Bulk Generation can merge a large run into one PDF in the browser and can run from a saved Salesforce report. A template can attach standard PDFs before or after the generated document, the **Generate Document** Flow action can save its output as a new version of an existing file, and Excel formulas, merges and print areas follow the rows a loop adds.
+
+The automatic signed date now shows the day it was where the signer was, not the next day in GMT. Template authors can also print that date in each signer's own format, such as "13 November 2026" in the UK and "November 13, 2026" in the US, or choose one format for everyone. [Issue #549](https://github.com/Portwood-Global-Solutions/Portwood/issues/549)
+
+### Added
+
+- **Signed date in the signer's own format (#549).** Add a suffix to a Date signature tag to choose
+  how the date is written:
+    - `{@Signature_Buyer:1:Date}` is unchanged: "November 13, 2026".
+    - `{@Signature_Buyer:1:Date:local}` follows each signer's browser language: "13 November
+      2026" for English (UK), "November 13, 2026" for English (US), "13. November 2026" for
+      German.
+    - `{@Signature_Buyer:1:Date:en-GB}` (or `en-US`, `fr`, `de`, `es`, `it`, `pt`, `nl`) uses one
+      format for every signer, so a document with several signers keeps one style.
+
+    Dates are always written in long form with the month spelled out, so they can't be misread
+    across countries. Month names are built in for English, French, German, Spanish, Italian,
+    Portuguese and Dutch, so they don't depend on the signing site's language. Other browser
+    languages fall back to US English. The format follows the signer's browser language
+    setting, not their location. The suffix combines with `:inline`. Date fields placed on an
+    uploaded PDF keep the default format.
+    - **Template designer:** the E-Signature section of the Merge tags panel has two new
+      chips, **Signed date (signer's format)** and **Signed date (UK format)**.
+    - New field `DocGen_Signature_Placement__c.Date_Format__c` (text), set from the tag
+      suffix when a request is sent. Readable in **DocGen_Guest_Signature**, editable in
+      **DocGen_Admin**, **DocGen_User** and **DocGen_Portal_Signer**, and added to the
+      signature placement page layout.
+
+- **Format Time fields and choose the time zone in merge tags (#530).** Time fields now
+  honor format patterns like dates do: `{Start_Time__c:h:mm a}` prints `2:30 PM` and
+  `{Start_Time__c:HH:mm}` prints `14:30`, where both used to print the raw value
+  `14:30:00.000Z`. A new `:tz=` suffix sets the time zone a Date/Time field prints in, so a
+  document no longer depends on the zone of the person who generates it.
+  `{Event_Start__c:h:mm a z:tz=America/New_York}` prints `9:30 AM EST` for everyone. The
+  zone can also come from the record with `tz=@Time_Zone__c`, from a related record with
+  `tz=@Owner.TimeZoneSidKey`, and can name a fallback with `tz=@Time_Zone__c|UTC`. Inside a
+  loop, each row reads its own zone. Use IANA zone IDs such as `Europe/Berlin` or
+  `Asia/Kolkata`; an unknown or blank zone with no fallback stops with an error that names
+  it, instead of printing GMT. `:tz=` works in document titles and in Giant Query
+  templates, and the tag menu in the template editor offers the new time and time-zone
+  formats. `:tz=` is refused on Time and Date fields, which have no fixed offset to
+  convert. A bare `{Start_Time__c}` now prints the user's locale clock (`2:30 PM`, or
+  `14:30` in a 24-hour locale) instead of `14:30:00.000Z`; existing Date and Date/Time
+  formats are unchanged.
+  [Issue #530](https://github.com/Portwood-Global-Solutions/Portwood/issues/530) ·
+  [PR #615](https://github.com/Portwood-Global-Solutions/Portwood/pull/615)
+- **Edit a template from its record page (#596).** A new **Portwood Template Editor**
+  component puts the Command Hub's template editor on the Portwood Template record page, as
+  part of the page rather than a pop-up. Admins see the template's name, type, output, base
+  object and status at the top, with **Generate test document**, **Open designer** (HTML and
+  Canvas) and **Open in Command Hub**, and the editor's tabs below. A save bar appears only
+  when something has changed; **Save as new version** (or Ctrl+S) creates a version exactly
+  as the Command Hub does, and the record's details and **Template Versions** related list
+  refresh on their own. Uploading a new version, activating an older one and the designer all
+  work from the page, and leaving with unsaved changes brings up Salesforce's own
+  unsaved-changes dialog. Users with only the Portwood User permission set see a read-only
+  summary with the template's settings, data, versions and copyable merge tags. On the
+  Salesforce mobile app, or in a column too narrow for the editor, everyone gets a read-only
+  card. The package ships the component but no record page: an admin adds it once in
+  Lightning App Builder (see "Edit a template from its record page" in the user guide).
+  Nothing changes for orgs that do not add it, and the Command Hub works as before; a link
+  to the hub with `c__templateId` now opens that template's editor.
+- **Save a generated document as a new version of an existing file (#593).** The **Generate
+  Document** Flow action has a new optional input, **Save as New Version Of**. Give it an
+  existing file's Content Document ID (`069…`; a Content Version ID `068…` also works) and
+  the document is saved as a new version of that file instead of a new file. The action
+  returns the same Content Document ID and the Content Version ID of the version it just
+  created, not an earlier version of the same file. Leave the
+  input blank to create a new file, as before. It works with Record ID, JSON Data, and JSON
+  Data without a record. With **Save to Record = True** the file is also attached to the
+  record if it is not attached yet. The running user needs to own the file or be a
+  Collaborator on it; Salesforce enforces this when the version is saved. A malformed ID, an
+  ID that is not a file, a deleted or hidden file, and a view-only file each return
+  **Success = False** with a plain **Error Message**, and nothing is saved.
+- **Rename signer input merge tags (#539).** Edit Template → **Signer Inputs** now shows an
+  editable **Merge Tag Key** beside each field, separate from the label the signer sees, so
+  a tag such as `{?New_Field_x7k2}` can become `{?PO_Number}`. Keys use letters, numbers,
+  and underscores and must be unique, ignoring case. Renaming a key requires **Save as New
+  Version**, which updates every matching tag in HTML and Canvas templates, including the
+  header, footer, and fallback text. For uploaded Word, PowerPoint, and PDF templates, update
+  the tag in the source file and upload the replacement before saving the new key.
+- **Signing requests keep their signer inputs (#539).** A request now captures its signer
+  input configuration when it is sent. Renaming or editing fields on the template no longer
+  changes the inputs, merge tags, record writeback, or Certificate of Completion of requests
+  that are already out for signature. Requests that were open before this release keep their
+  previous configuration the first time the template's signer inputs change.
+  [Issue #539](https://github.com/Portwood-Global-Solutions/Portwood/issues/539) ·
+  [PR #575](https://github.com/Portwood-Global-Solutions/Portwood/pull/575)
+- **Simpler forms for reporting a problem, suggesting an idea or asking for help on GitHub.**
+  The three long Markdown issue templates are replaced with short guided forms. **Report a
+  problem** asks one required question, "What happened?", and an optional "What did you
+  expect?". **Suggest an idea** asks what you would like to do and how you do it today, and
+  **Ask for help** asks where you are stuck and what you have tried. Each form opens with a
+  reminder that issues are public, so use made-up examples and leave out names, customer
+  documents and Salesforce links. The existing `bug`, `enhancement` and `question` labels are
+  still applied, and the contributor guide links to the new forms. This changes GitHub only;
+  nothing in the Salesforce package changes.
+  [PR #594](https://github.com/Portwood-Global-Solutions/Portwood/pull/594)
+- **Attach standard PDFs to a template (#405, PR #555).** Edit Template now has a **PDF
+  Attachments** tab. Find a Salesforce File by name, choose its exact PDF version, and add it
+  before or after the generated document. Use the arrows to set the order on each side, then
+  select **Save PDF Attachments**. Up to 20 PDFs can be attached to one template.
+    - Standard PDF generation in Runner (download and **Save to Record**) and the **Generate
+      Document** Flow action now includes every configured attachment automatically, merged
+      with the native PDF engine in the order **before → generated document → after**. A
+      later upload to the same Salesforce File does not change the pinned version.
+    - The generating user needs access to each attached file. Generation stops with an error
+      that names the file when an attachment is missing, inaccessible, or cannot be merged,
+      instead of producing an incomplete packet. The native merger's existing size and
+      file-format limits apply to the complete packet.
+    - Giant Query PDF output rejects templates with attachments before it starts, rather than
+      silently leaving the files out. Word, PowerPoint, and Excel output are unchanged.
+    - The attachment list is stored on the template and stays in place when another version
+      is activated. Reconfigure the files after moving a template to another org. For one-off
+      additions, keep using the **Portwood: Merge PDFs** Flow action.
+    - New field `DocGen_Template__c.Pdf_Attachments__c` (long text area), readable in
+      **DocGen_User** and editable in **DocGen_Admin**.
+- **Template defaults for signature requests (#373).** Edit Template now has optional
+  **Default Signing Order**, **Default Signed Document Title**, and **Default Link
+  Expiration in Days** settings. When a sender picks a single template in Send for
+  Signature, these values are filled in automatically, so the same settings no longer
+  have to be typed for every request. The sender can still change or clear any of them
+  before sending. A blank title uses the template name, and a blank expiration uses the
+  organization setting. Requests that combine several templates into one packet keep
+  the sender's usual settings. The defaults carry over when a template is exported,
+  imported, or cloned.
+- **Merge large bulk runs into one PDF in the browser (#541, PR #542).** Bulk Generation has a new
+  **Merge PDFs in Browser** output mode for HTML, Canvas, and Word templates with PDF
+  output. A Print-Ready Packet is built on the server and fails once the combined document
+  is too large. This mode creates a private PDF for each record in the background, and the
+  browser joins them into one download. A job can include up to 100,000 records, and each
+  generated PDF can be up to 1 MiB. The records are locked in order when the job starts, so
+  records edited or added during the run do not change the output. Open the finished job
+  from its notification or Recent Jobs and choose **Download merged PDF**. If the
+  connection drops or the tab closes, reopen the same job in the same browser profile to
+  resume. If some records fail, **Retry missing PDFs** creates only the missing ones. The
+  **Portwood: Bulk Generate** Flow action gains a **Merge PDFs in Browser** input and
+  returns a **Merged PDF Download URL** for the running user. Before starting the job, the
+  Bulk Generation screen still blocks every mode above 50,000 records, so split larger runs
+  into two filters or start them from Flow. Use a Batch Size of about 20 for faster jobs.
+  **Duplex Padding** works with this output: it adds a blank page after each document with
+  an odd page count, so every document starts on a new sheet when printed double-sided.
+  The saved PDFs keep their original pages.
+  [PR #542](https://github.com/Portwood-Global-Solutions/Portwood/pull/542)
+- **Use a saved Salesforce report for Bulk Generation (#609).** Bulk Generation can now
+  pick its records from a saved report as well as from a SOQL filter. Choose **Salesforce
+  Report**, search for the report by name, and select **Preview Report Records** to see how
+  many records will be generated. The report must be tabular and include the record ID
+  column of the template's object, for example **Account ID** for an Account template. The
+  preview counts each record once, skips records you cannot access, and applies the
+  template's own filter. Salesforce returns at most 2,000 report rows, so a larger report
+  asks you to confirm **Generate from the first 2,000 report rows** before it runs. If the
+  report's results change between the preview and the run, Portwood asks you to preview
+  again rather than generate a different set. A report works with every output: individual
+  files, Print-Ready Packet, and Merge PDFs in Browser.
+  [Issue #609](https://github.com/Portwood-Global-Solutions/Portwood/issues/609) ·
+  [PR #610](https://github.com/Portwood-Global-Solutions/Portwood/pull/610)
+- V3 query trees can join a child through a lookup on its parent using `parentKeyField`, and
+  merge one matching record as an object with `single: true`. The visual query builder preserves
+  these settings when saving. Child queries now select their lookup field only once (#452).
+- **Document zoom controls on the signing page (#424).** Zoom out, zoom in and **Fit width**
+  buttons sit above the document and show the current zoom level, giving a one-tap alternative
+  to pinching. On a computer, Ctrl/Command + mouse wheel zooms around the pointer, and `+`, `-`
+  and `0` zoom in, out and back to fit while the document has focus. Signature fields scale
+  with the page and still stamp at exactly the same spot on the signed PDF. Your browser's own
+  zoom remains available for accessibility.
+- **Show the currency code instead of the symbol (#296).** Add `:iso` to the end of a
+  currency tag to print the ISO code where the symbol would appear, so currencies that share
+  a symbol can be told apart. `{Amount:currency:SEK:iso}` prints `SEK 1,000.00`, where
+  `{Amount:currency:SEK}` prints `kr 1,000.00` — the same symbol Norwegian (NOK) and Danish
+  (DKK) krone use. Works with a locale (`{Amount:currency:SEK:sv_SE:iso}`), with the
+  record's own currency (`{Amount:currency:auto:iso}`), with `:convert`, and with aggregate
+  tags such as `{SUM:Items.Price:currency:auto:iso}`. Opt-in per tag; existing templates are
+  unchanged.
+
+### Changed
+
+- **The cleanup job also removes unfinished signing uploads (#576).** When **DocGen Chart CV
+  Reaper** (`DocGenChartCvReaper`) is scheduled, it now also deletes the temporary parts of a
+  large signed PDF that a signer started uploading but never finished, once they are an
+  hour old. A completed signature removes its own parts straight away.
+- **A bare Time merge tag prints a readable time (#530).** `{Start_Time__c}` with no format
+  used to print the raw value `14:30:00.000Z`. It now prints the generating user's locale
+  time, such as `2:30 PM`, or `14:30` in a 24-hour locale. Bulk and integration runs
+  therefore follow the running user's locale. To keep a fixed shape, add a format such as
+  `{Start_Time__c:HH:mm}`.
+- **Excel stores plain number fields as numbers (#639).** A worksheet cell that contains only
+  one unformatted number field, such as `{Quantity}`, `{Amount}` or a number from a JSON data
+  source, is now written as a numeric cell instead of text. `SUM`, `COUNT` and the cell's
+  number format in the template now work on it. Formatted values (`{Amount:#,##0}`,
+  `{Amount:currency}`), numbers mixed with other text in the same cell (`Qty: {Quantity}`)
+  and text fields that only look like numbers (an Account Number of `00123`) stay text. The
+  cell's template style is kept. [Issue #639](https://github.com/Portwood-Global-Solutions/Portwood/issues/639)
+  · [PR #671](https://github.com/Portwood-Global-Solutions/Portwood/pull/671)
+
+### Fixed
+
+- **Large documents can now be opened and signed (#576).** The signing page moved the whole
+  PDF in a single request each way, so a large document hit Salesforce's request size limits.
+  Above about 9 MB the signer saw "Document unavailable." with an Experience Cloud setup hint
+  that sent administrators after the wrong cause. A smaller document, about 6 MB, opened but
+  failed at **Sign** with "Input too long." after the signer had completed every field. The
+  page now loads the PDF in parts, and uploads large signed PDFs in parts too. A document up
+  to 8 MB opens and signs, and shows its loading progress. Signed PDFs that fit in one request
+  are saved exactly as before.
+- **Documents over 8 MB are refused when they are sent, with a clear reason (#576).** Sending
+  a template for signature now stops with a message that gives the document's size and the
+  8 MB limit, and suggests compressing or removing images or splitting the document. A
+  request sent before this change with a larger document now tells the signer it is too
+  large to sign online, instead of showing "Document unavailable.". The Screen Flow signing
+  component shows the same message.
+- **Signed date showed the next day for evening signers (#549).** A `{@Signature_Role:1:Date}`
+  field was stamped in the signing site guest user's time zone, which is GMT by default. A
+  signer in the US who signed in the evening got tomorrow's date, which could also disagree
+  with the "Signed by … ·" stamp under their signature. The signing pages now send the
+  signer's browser time zone, and the date is stamped for that day. The server clock is still
+  the source of the date. If the browser does not report a valid time zone, the previous
+  behaviour applies. The finished document now prints the stored date instead of
+  recalculating it in the time zone of the user who finalizes the request.
+- **Bulk filters accept child-record subqueries (#600).** A bulk generation filter can now
+  select records by their child records, for example Household Accounts with a Contact
+  who prefers a mailed acknowledgement:
+
+    ```sql
+    RecordType.DeveloperName = 'HH_Account'
+      AND npo02__OppAmountLastYear__c > 0
+      AND Id IN (SELECT AccountId FROM Contact WHERE Acknowledgement_Preference__c = 'Mail - One-Time Year End')
+    ```
+
+    Before this fix, any filter containing `SELECT` failed with **Invalid filter condition**,
+    even a simple `Id IN (SELECT AccountId FROM Opportunity WHERE IsWon = true)`. Version 3.65
+    fixed the `RecordType.DeveloperName` part of this report, but not the subquery. `IN` and
+    `NOT IN` subqueries now work in **Validate Filter**, in the bulk job itself, and in the
+    **Portwood: Generate Bulk Documents** Flow action, including alongside the Flow's record
+    IDs and the template's own Record Filter. Portwood checks every field on both objects
+    before running the query. It refuses subqueries joined with `OR` or placed inside
+    parentheses, more than two subqueries, a subquery inside another subquery, and ID fields
+    that refer to different objects, because Salesforce does not allow these. An invalid
+    subquery now fails when the job is submitted rather than leaving the job in
+    **Processing**. Filters without a subquery are validated exactly as before.
+
+- **The Bulk Generation template list closes when you click away.** After the template
+  search box was clicked, the list of templates stayed open until a template was chosen,
+  covering the Recent Jobs below it. The list now closes when you click anywhere outside
+  it. Clicking the search box, the list, or the refresh button keeps it open, and choosing
+  a template works as before.
+- **Totals over nested loops no longer print zero (#603).** An Account template that prints
+  Opportunities and their line items in two nested loops can now total those lines in a
+  footer. Tags such as `{SUM:Opportunities.OpportunityLineItems.TotalPrice:currency}`
+  printed 0 even though the lines above showed amounts. SUM, AVG, MIN, MAX and COUNT now
+  use the same filtered lines the loops print, in standard generation and in Bulk
+  Generation with one document per account. AVG weighs every line equally.
+  `{COUNT:Opportunities.OpportunityLineItems}` counts every printed line, and
+  `{COUNT:Opportunities.OpportunityLineItems.TotalPrice}` counts only lines with a price.
+  Canvas adds the fields these footers need to its suggested query. Giant Query templates
+  still total only direct fields of their large relationship, and now stop with a clear
+  message that names the unsupported tag instead of printing 0.
+  [Issue #603](https://github.com/Portwood-Global-Solutions/Portwood/issues/603) ·
+  [PR #604](https://github.com/Portwood-Global-Solutions/Portwood/pull/604)
+- **Large report-based Print-Ready Packets finish.** If a batch hits the Salesforce query
+  limit, the job retries it with fewer records instead of failing. Incomplete runs now show
+  which batches failed and how many records were generated.
+  [PR #610](https://github.com/Portwood-Global-Solutions/Portwood/pull/610)
+- **Excel formulas follow the rows a loop adds (#623).** When a loop row repeated, every new
+  row kept the template row's formula (`=B2*C2` on each line), and a total below the loop
+  still covered only the template row, so an invoice could show the first line's amount as
+  its total. Each generated row now gets its own formula (`=B3*C3`, `=B4*C4`), and a total
+  such as `=SUM(D2:D2)` or `=SUM(D2)` grows to cover every generated row. Absolute
+  references (`$A$1`), text in quotes, table column names such as `Sales[FY2026]` and
+  whole-row ranges are handled, and formulas Excel stores as a fill-right or fill-down are
+  expanded first. A formula on another sheet that points at the loop rows is not adjusted
+  yet. The workbook now recalculates when it is opened, so it never shows the template's old
+  results.
+  Worksheets with no loop rows are left unchanged.
+  [Issue #623](https://github.com/Portwood-Global-Solutions/Portwood/issues/623) ·
+  [PR #672](https://github.com/Portwood-Global-Solutions/Portwood/pull/672)
+- **Merges, print area and other Excel ranges follow the rows a loop adds (#669).** When a
+  loop pushed rows down, everything outside the cells stayed on the template rows. A merged
+  notes cell could land on unrelated rows and hide them, rows below the loop dropped out of
+  the print area, and a table or filter left out the generated lines. These now follow the
+  moved rows: merged cells (a merge on the loop row is repeated on every line), conditional
+  formatting and data validation with their formulas (a rule on the loop row applies to
+  every line), autofilters, tables, hyperlinks, manual page breaks, frozen panes and the
+  saved selection, defined names such as the print area and print titles, chart and image
+  positions, and chart data ranges.
+  [Issue #669](https://github.com/Portwood-Global-Solutions/Portwood/issues/669) ·
+  [PR #673](https://github.com/Portwood-Global-Solutions/Portwood/pull/673)
+- **Custom fonts from Static Resources now load in the Designer preview (part of #481, PR #567).**
+  A template's `@font-face` rule can point at a Static Resource with a full
+  `https://<org>.my.salesforce.com/resource/...` URL. The Designer runs on the
+  `lightning.force.com` domain, so the browser blocked that request (a CORS or 404 error),
+  and the preview showed a fallback font such as Arial. The preview now loads those fonts
+  from the Lightning domain. URLs that point at another org or an outside website are
+  blocked in the preview. Embedded `data:` fonts and relative `/resource/...` URLs are
+  unchanged. The saved template keeps its original URLs; only the live preview is
+  rewritten. Generated documents are not affected.
+- **Repeating table rows survive editing in the HTML Designer (#481, PR #566).** A loop or
+  condition tag placed between table rows or cells, such as `{#Contacts}` before a `<tr>` or
+  `{#IF …}`/`{:else}` between two `<td>` cells, was moved above the table as soon as the
+  template opened in the Visual view. The PDF then printed an empty table or one blank row
+  with no error, so the output looked complete when it was missing every child record. The
+  Designer now keeps these tags in place by storing them as HTML comments
+  (`<!--{#Contacts}-->`), which the merge engine still reads, so each row and conditional cell
+  repeats correctly after any number of Visual and Code round trips. In the Visual view these
+  tags are hidden rather than shown as pills. A template that was saved while broken keeps its
+  misplaced tags: paste the original HTML back in and save it again. Templates with a running
+  header or footer are not covered yet, and the custom font and slow PDF preview parts of
+  #481 are tracked separately.
+- **Button Builder lists every active record type (#459).** The record type picker in
+  **Portwood → Buttons** now shows all active record types for the selected object, not only
+  the ones assigned to the administrator's own profile. Button rules apply to the whole
+  organization, so an administrator can now limit a button to any active record type without
+  typing its developer name into the button's custom metadata record. Inactive and Master
+  record types are still hidden.
+- **Signing actions stay on screen when you zoom the document on a phone (#424).** Pinching
+  the PDF on the signing page used to zoom the whole page, so the Decline, Next field and Sign
+  bar grew with it and slid off the screen; signers had to zoom back out to act. Pinching now
+  zooms only the document, around your fingers, while the action bar stays its normal size and
+  in place, in portrait and landscape. The document area scrolls on its own, and on a narrow
+  phone the "Signing as" line now sits above the buttons instead of wrapping one word per line.
+  [Issue #424](https://github.com/Portwood-Global-Solutions/Portwood/issues/424) ·
+  [PR #558](https://github.com/Portwood-Global-Solutions/Portwood/pull/558)
+- **Word templates keep every floating text box in a paragraph (#378).** When a Word
+  template's body, header, or footer held two or more floating text boxes in the same
+  paragraph, the PDF showed only the first one and silently dropped the rest, along with any
+  merge tags inside them. This was common in documents exported from LibreOffice, where a
+  footer is often built from one text box per line. Every text box now renders once, in its
+  original order, with its merge tags resolved. Pictures that sit in their own drawing render
+  once instead of twice, and a text box placed inside another text box flows inside its
+  outer box. Single-text-box and text-box-free templates render exactly as before, and Word
+  (.docx) output is unchanged. A picture that shares a paragraph with a floating text box is
+  still dropped; that case is tracked separately.
+- **Rich text in Word templates keeps the template's styling (#375).** When a Word template
+  merged a Rich Text field, the value ignored the font, size, and color set on its merge tag
+  and came out in a plain default style, while a plain-text field in the same spot looked
+  right. Text after the tag on the same line could also lose its styling. Rich text values
+  now take the merge tag's font, size, and color on every line they produce, and the text
+  after the tag keeps its original look. Formatting written inside the rich text itself,
+  such as bold or a custom color, still takes priority, and links stay blue and underlined.
+  Paragraph layout such as indentation and spacing is not copied from the tag's paragraph.
+  Plain-text fields, Excel, and PowerPoint output are unchanged.
+
+## v3.65.0 — iPhone signing in Screen Flows
+
+Released 2026-11-21 · `04tVx000001FJD3IAO` (build 3.65.0-1) · ancestor 3.64.0-1 · 79% package coverage
+
+The PDF now opens when a customer signs inside a Screen Flow in the Salesforce iPhone app. The embedded viewer could stall while preparing the first page because of how WebKit handled its asynchronous code under Lightning Web Security. The classic PDF.js library and worker now compile those operations for the Flow runtime. [Issue #589](https://github.com/Portwood-Global-Solutions/Portwood/issues/589) · [PR #590](https://github.com/Portwood-Global-Solutions/Portwood/pull/590)
+
+The Visualforce signing page now loads the bundled Korean font library through a declarative Salesforce static-resource include. The font file is still fetched only when the signature needs Korean characters. [Issue #592](https://github.com/Portwood-Global-Solutions/Portwood/issues/592)
+
+Validation passed on all 2,309 local Apex tests, 19 end-to-end suites (332 assertions) and 110 Flow signer checks. Salesforce Code Analyzer reported zero High or Critical findings. We upgraded from 3.64.0-1, completed the original signing request in WebKit and verified the signed PDF in the appointment’s Files.
+
+## v3.64.0 — Sign inside a Screen Flow, flatten fillable PDFs, configuration migration, and signing in Korean
+
+Released 2026-11-20 · `04tVx000001FBU1IAO` (build 3.64.0-1) · ancestor 3.63.0 · 2,357 tests,
+79% coverage
+
+Seventeen PRs land together. People who are already signed in can now review and sign a document inside a Screen Flow without leaving it, and a fillable PDF template can flatten its form on generation so recipients cannot edit the Salesforce values. A new draft `sf portwood migrate` command copies your Portwood setup between sandboxes and scratch orgs. Signing now works in Korean and other non-Latin languages and stays sharp on phones and high-resolution screens, large Excel workbooks generate reliably in the background, and number formats honor optional decimal places. The rest is a sweep of signing, fillable-PDF, bulk-filter, asset and Command Hub fixes.
+
+### Added
+
+- **Sign a document inside a Screen Flow (#533).** A new **Portwood: Sign in Flow** screen
+  component lets a signed-in user review and sign a Portwood signature request in the same
+  tab, on a Lightning page, a record page, or an Experience Cloud site, then continues the
+  Flow once the signature is recorded. Pass it the **Signer URLs** from **Portwood: Create
+  Signature Request**. Signers click **SIGN HERE** on the document to open the signing
+  dialog over it, draw or type their signature, and confirm consent in a **Complete
+  Signing** dialog. Signed fields show as a compact mark on the signature line, as on the
+  signing page. It supports guided signature, initials, date and date-picker fields, signer
+  form fields, email verification, decline, and multi-signer progress. The component returns
+  **Signed**, **Declined**, **Request complete**, **Signer status**, and **Error message**
+  for branching, and moves to the next screen automatically unless **Wait for the user to
+  select Next after signing** is on. It uses the same signing service as the emailed link, so
+  the audit record, document hash, Certificate of Completion, and completion emails are the
+  same. Guests are refused, and prepared uploaded-PDF requests still use the signing link.
+  Includes a **Portwood Portal Signer** permission set for Experience Cloud signers.
+- **Flatten fillable PDF templates on generation (#534).** A new **Flatten PDF on
+  generation** option appears on Create Template (**Bring an Existing Template**, Type =
+  **PDF**) and on Edit Template → **Settings** → **Output & Page Setup** for PDF templates.
+  When it is on, Portwood fills the form, draws each field's value into the page, and
+  removes the form, so recipients cannot edit Salesforce values after download. It applies
+  to every generation path: download, preview, save to record, bulk, Flow, and signature
+  documents. Off by default; existing templates are unchanged. Template export and import
+  carry the setting; older bundles import with it off.
+- New field `DocGen_Template__c.Flatten_PDF__c` (checkbox, default unchecked), readable in
+  **DocGen_User** and **DocGen_Guest_Signature** and editable in **DocGen_Admin**, and
+  added to the template page layout.
+- **Migrate Portwood configuration between orgs with one command (#573, #532).** A new
+  Salesforce CLI plugin in `scripts/migration` adds `sf portwood migrate`, which copies
+  shared images, fonts, snippets, brands, email templates, templates, and selected signing
+  settings from a source org to a destination org. `--dry-run` compares stable keys and
+  reports items to create, conflicts, missing or ambiguous keys, and settings that need
+  mapping, without writing. Apply checks every source item first, writes each item in its
+  own transaction, stops at the first failure with a report of what was applied, and reuses
+  matching items on a rerun. Org-specific values (record IDs, org-wide email addresses,
+  signing-site URLs) come from a `--mappings` JSON file. `--only <kind>` limits the scope and
+  `--conflict skip` leaves differing destination items in place. The command writes only
+  between sandboxes and scratch orgs and refuses a production org. That check lives in the
+  command, not in the org: the REST API below accepts writes in any org, including
+  production, from a user who has migration access, always limited to that user's own
+  object and field access.
+- Native template bodies (DOCX, XLSX, XLSM, PPTX, PDF) and shared images up to
+  10,000,000 bytes, and static TTF fonts up to 9,000,000 bytes, stream through Salesforce
+  Files with byte-count and checksum verification. Migrated fonts arrive **Staged** and must
+  be approved in Portwood Assets before templates that use them are copied.
+- New `/portwood/migration/v1/` REST API (`DocGenMigrationRest`), gated by the new
+  `Migrate_DocGen_Configuration` custom permission, which the new **Portwood Configuration
+  Migration** permission set (`DocGen_Migration`) grants. Guest users are always refused.
+  Salesforce also grants a package's custom permissions at install time: an **Install for
+  Admins Only** install gives this one to the System Administrator profile, and an
+  **Install for All Users** install gives it to most profiles, so the permission set is not
+  the only way users get it. Every request still runs with the caller's own object and
+  field access — the API never returns or changes records the user could not already see or
+  edit in Salesforce.
+- New user guide lesson: **Migrate your Portwood setup between orgs**.
+
+### Changed
+
+- **Upgrade-safe access to the new field.** Users whose Portwood access comes from custom
+  permission sets or profiles without the new field are never blocked: the template list,
+  editor, save, export, import, and generation all keep working, and the Flatten option is
+  hidden until an admin grants access. Generation always honors a template's flatten
+  setting, whoever runs it.
+- **New fillable-PDF uploads are stored server-ready more often.** A PDF that keeps any
+  objects in compressed object streams is now normalized at upload, not only when its form
+  fields are compressed. Its content is unchanged; document metadata such as the PDF's
+  title and author is not carried over. Templates already uploaded are untouched.
+- If flattening is on and a template's pages are still stored in compressed object
+  streams, generation stops with a message asking to upload the PDF again as a new version,
+  instead of returning an editable PDF.
+- **Large Excel and macro workbooks generate reliably in the background (#529).**
+  Asynchronous Excel generation — bulk runs, Flows and scheduled jobs — now keeps each
+  merged worksheet compressed between passes instead of holding every sheet in memory at
+  once, so workbooks that previously failed partway through with an out-of-memory error
+  now finish. Macro-enabled `.xlsm` workbooks keep their macros, and every sheet in a
+  multi-sheet workbook is merged. Generating from a record page is unchanged. A workbook
+  that is still too large to finish now stops with a clear message asking you to reduce
+  its rows or columns, instead of failing without explanation.
+- **Clearer wording on the signing screen for initials fields (#582).** The Add Initials
+  window now says "Draw or type your initials for this field." instead of "Type your
+  initials for this field.", and the drawing area is labelled "Draw your initials" instead
+  of "Draw your signature". Signature fields keep the "Draw your signature" label. Where
+  **Allow Typed Signatures Only** is turned on for the organization or the template, there
+  is no drawing area, so the wording stays "Type your initials for this field."
+
+### Fixed
+
+- **The Download button after a file preview now downloads the file (#516).** A record
+  button set to the **Preview and download** delivery mode opens the generated document in
+  the Salesforce file preview. The dialog behind the preview offers a copy to download, but
+  clicking **Download** could do nothing, with no file and no error. **Download** is now a
+  standard link to the exact file just generated, so the browser downloads it directly. The
+  **Download** and **Preview** delivery modes are unchanged.
+- **Filling a field that already had an appearance no longer leaves fragments behind.**
+  Removing a dictionary value, such as an existing checkbox `/AP << /N << … >> >>`, cut
+  only its first characters and left the rest inside the field. The whole value is now
+  removed, matching the browser-side decomposer.
+- **Text fields set to Auto font size now render.** A field whose default appearance used
+  size 0 received an appearance with invisible text. The text is now sized to fit the
+  field, up to 12 pt.
+- **Bulk Generation record filters accept Record Type and other standard relationship fields
+  (#535).** Step 2 (Record Filter) rejected valid SOQL such as
+  `RecordType.DeveloperName = 'Partner_Account'` or `RecordType.Name = 'Partner Account'` with
+  "Invalid field in filter condition", so a bulk run could not be limited to one Record Type.
+  Filters can now traverse any standard lookup — `RecordType.*`, `Owner.*`, `CreatedBy.*`,
+  `Account.*` on Contact — as well as custom `__r` relationships, and the same rule applies to
+  child-record filters. `RecordTypeId='012…'` also validates when typed without spaces round the
+  operator.
+- **Clearer Step 2 filter errors.** Filtering by Record Type on an object that has no Record
+  Types now says so, and a malformed value (for example `RecordTypeId = 'abc'`) reports the
+  Salesforce reason instead of a generic error. Unknown fields and disallowed SOQL keywords are
+  still rejected exactly as before.
+- **Portwood User can send signature requests without Portwood Admin (#409).** Users with
+  only the Portwood User permission set got `Insufficient FLS to create DocGen_Signature_Request__c.Template__c`
+  when sending a document for signature, from both the record-page sender and the
+  **Portwood: Create Signature Request** Flow action. Portwood User now has Edit on Signature
+  Requests, Create on Signers, and Edit on the fields the send fills in (template, status,
+  related record, snapshot fields, and the signer's name, email, role, contact, order, and
+  status). Signing tokens are still generated by the server and stay unreadable and
+  uneditable for senders.
+- **Certificate verification links are clickable on signed uploaded PDFs (#476).** The
+  Certificate of Completion added to a signed uploaded or existing PDF now carries a real
+  clickable link over the full verification URL, including every line when the URL wraps.
+  Before, PDF readers often left the wrapped link unclickable or opened only its first line.
+  The same certificate renderer serves template-generated signatures, so they get the
+  clickable link too.
+- **Certificate verification URLs use the correct site address (#476).** Verification
+  links now normalize the signing site URL the same way signing links do: a missing
+  `https://` is added, and trailing `/` and an Experience Cloud `/s` suffix are removed. When
+  no valid http or https site URL is configured, the certificate omits the link instead of
+  printing a broken one. Document-upload verification on the verify page still works.
+- **Salesforce File images in HTML rich-text fields now render on Download (#478).**
+  When an HTML template merged a rich-text value whose image pointed at a Salesforce File
+  by its full web address, **Download** showed a broken-image icon, while **Save to Record**
+  showed the same image correctly. These images now render in every generation mode.
+  Only addresses on your own org's domains are converted. The image's size and other
+  settings are kept, and File addresses from any other site are left out of the PDF.
+- Word-to-PDF conversion preserves zero page margins and header/footer distances so full-page covers fit on the intended page (#479).
+- **Signing-page PDFs stay sharp on phones, HiDPI screens and when zoomed (#413).**
+  The guided signing page now draws each PDF page at the screen's real pixel density
+  (up to 3×), so contract text and fine print no longer look soft on phones and Retina
+  displays. When the signer pinch-zooms or uses browser zoom, the pages in view are redrawn
+  at the zoomed resolution, and they return to normal resolution when zoom is reset. Per-page
+  and whole-document pixel limits keep memory safe on mobile browsers. Signature, initial and
+  field positions are unchanged, and only the on-screen viewer is affected: the signed PDF
+  itself is the same as before.
+- **Signing works in Korean and other non-Latin languages (#513).** Signing failed with an
+  encoding error when the signer's browser was set to Korean — or any language whose names
+  and dates fall outside the Latin alphabet — because the date stamp could not be written
+  into the PDF. The signing page now embeds a font that covers those characters, so the
+  signer's name, the signing date and the Certificate of Completion all render correctly.
+  Only the characters actually used are embedded, so the signed file stays small.
+- **Number formats with optional decimal places now honor them (#484).** A custom number
+  format using `#` after the decimal point — such as `{Amount:#,##0.##}` — always padded the
+  value out to a fixed number of decimals, so `100` printed as `100.00`. Optional places are
+  now dropped when they are not needed and kept when they are: `100` prints as `100`, `100.1`
+  as `100.1`, and places written as `0` are still always shown. This applies everywhere a
+  number format is used, including grand totals on very large templates.
+- **The signature template list only offers templates that fit the record (#446).** Sending
+  a document for signature from a record page listed every active template, including ones
+  built for a different object, so choosing the wrong one produced an error or an empty
+  document. The list now shows only templates whose base object matches the record you are
+  on, and deactivated templates are left out.
+- **Command Hub shows every navigation tab straight away (#531).** Reloading Portwood
+  briefly showed only part of the left-hand navigation — **Buttons** and **Send Email**
+  were missing until the page finished loading, then appeared on their own with no action
+  from you. The navigation now renders immediately, and the two tabs whose visibility
+  depends on your permissions show a short "Checking available actions…" note while that
+  is confirmed, instead of being absent. The Command Hub also no longer loads the whole
+  template list just to draw its navigation, so it opens faster.
+- **Reactivate a deactivated image asset from the Assets tab (#580).** Deactivating a
+  shared image asset was previously irreversible from the UI — the row menu offered no
+  Activate action and the list gave no sign of which assets were inactive, so the only
+  way back was editing the record by hand. The Assets list now shows an **Active /
+  Inactive** status column, the row menu offers **Activate** on an inactive asset (and
+  **Deactivate** on an active one), and reactivating restores the same latest image
+  version, so templates using `{%asset:key}` render it again.
+- **The migration command runs on Windows.** It failed in PowerShell, Command Prompt, and
+  Git Bash with "Salesforce CLI request failed", because Node cannot start the CLI's
+  `sf.cmd` launcher directly. It now launches `sf.cmd` through `cmd.exe` with arguments
+  escaped for both cmd.exe passes, so SOQL queries and aliases reach the CLI unchanged. The
+  error message now also includes the underlying reason.
+
+## v3.63.0 — Upgrade hotfix
+
+Released 2026-11-05 · `04tVx000001CfejIAC`. Upgrades from an earlier package could roll back during the 3.62 post-install script. The hotfix allows the upgrade to complete. See [the release notes](https://github.com/Portwood-Global-Solutions/Portwood/releases/tag/v3.63.0).
+
 ## v3.62.0 — Resend and revoke signatures, reusable terms and snippets, PDF merge Flow action, and version-activation fixes
 
 Released 2026-11-05 · `04tVx000001CeFdIAK` (build 3.62.0-1) · ancestor 3.61.0 · 2,292 tests,
@@ -112,6 +663,10 @@ Eleven PRs land together. Signature senders can resend or revoke a request strai
 - A revoke email for an uploaded-PDF request is titled "Document", and declined signers also receive it.
 - Each Save as New Version of an HTML-backed template now copies the body file, which increases storage.
 - `Portwood: Merge PDFs` and its classes are permanent global API, and the **Portwood: PDF Merge Demo** Flow ships as a Draft in every org.
+
+## v3.61.0 — Signing, HTML saves and email composition
+
+Released 2026-10-28 · `04tVx000001BaZ3IAK`. Parallel-signing notices identify the signer who acted. The signing page keeps the typed name and drawing editable, and the decline confirmation uses a plain layout. Large HTML templates save more reliably. The Send Email wizard accepts a manual recipient and a plain-text subject. See [the release notes](https://github.com/Portwood-Global-Solutions/Portwood/releases/tag/v3.61.0).
 
 ## v3.60.0 — Customer-uploaded PDF signing, branded signing experience, and custom font embedding
 

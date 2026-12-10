@@ -2972,6 +2972,97 @@ private class DocGenHtmlRendererTest {
     }
 
     @IsTest
+    static void testZeroPageMarginsUsePlainCssLengths() {
+        String xml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            '<w:p><w:r><w:t>Full bleed cover</w:t></w:r></w:p>' +
+            '<w:sectPr><w:pgSz w:w="12240" w:h="14400"/>' +
+            '<w:pgMar w:top="0" w:right="0" w:bottom="0" w:left="0" w:header="0" w:footer="0"/>' +
+            '</w:sectPr></w:body></w:document>';
+
+        String html = DocGenHtmlRenderer.convertToHtml(xml);
+
+        System.assert(
+            html.contains('@page { size: 8.5in 10in; margin: 0in 0in 0in 0in;'),
+            'Zero margins and whole-number page sizes must be valid CSS lengths, without scientific notation: ' + html
+        );
+        System.assert(
+            html.contains('body { margin: 0;'),
+            'Word page margins must not acquire the HTML body default inset, which overflows a full-page cover: ' + html
+        );
+    }
+
+    @IsTest
+    static void testZeroFirstPageMarginsUsePlainCssLengths() {
+        String xml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            '<!-- DOCGEN_HEADER_START --><w:hdr><w:p><w:r><w:t>Default header</w:t></w:r></w:p></w:hdr><!-- DOCGEN_HEADER_END -->' +
+            '<!-- DOCGEN_FOOTER_START --><w:ftr><w:p><w:r><w:t>Default footer</w:t></w:r></w:p></w:ftr><!-- DOCGEN_FOOTER_END -->' +
+            '<w:p><w:r><w:t>Cover without header or footer</w:t></w:r></w:p>' +
+            '<w:sectPr><w:titlePg/><w:pgSz w:w="12240" w:h="15840"/>' +
+            '<w:pgMar w:top="0" w:right="0" w:bottom="0" w:left="0" w:header="0" w:footer="0"/>' +
+            '</w:sectPr></w:body></w:document>';
+
+        String html = DocGenHtmlRenderer.convertToHtml(xml);
+
+        System.assert(
+            html.contains('@page :first { margin: 0in 0in 0in 0in;'),
+            'The cover must retain zero margins when later pages reserve space for running headers and footers: ' + html
+        );
+    }
+
+    @IsTest
+    static void testZeroHeaderFooterDistancesUsePlainCssLengths() {
+        String xml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            '<!-- DOCGEN_HEADER_START --><w:hdr><w:p><w:r><w:t>Header</w:t></w:r></w:p></w:hdr><!-- DOCGEN_HEADER_END -->' +
+            '<!-- DOCGEN_FOOTER_START --><w:ftr><w:p><w:r><w:t>Footer</w:t></w:r></w:p></w:ftr><!-- DOCGEN_FOOTER_END -->' +
+            '<!-- DOCGEN_HEADER_FIRST_START --><w:hdr><w:p><w:r><w:t>First header</w:t></w:r></w:p></w:hdr><!-- DOCGEN_HEADER_FIRST_END -->' +
+            '<!-- DOCGEN_FOOTER_FIRST_START --><w:ftr><w:p><w:r><w:t>First footer</w:t></w:r></w:p></w:ftr><!-- DOCGEN_FOOTER_FIRST_END -->' +
+            '<w:p><w:r><w:t>Body</w:t></w:r></w:p>' +
+            '<w:sectPr><w:titlePg/><w:pgSz w:w="12240" w:h="15840"/>' +
+            '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="0" w:footer="0"/>' +
+            '</w:sectPr></w:body></w:document>';
+
+        String html = DocGenHtmlRenderer.convertToHtml(xml);
+
+        for (String region : new List<String>{ 'header', 'header-first', 'footer', 'footer-first' }) {
+            String padding = region.startsWith('header') ? 'top' : 'bottom';
+            System.assert(
+                html.contains(
+                    'element(docgen-running-' +
+                        region +
+                        '); vertical-align: ' +
+                        padding +
+                        '; padding-' +
+                        padding +
+                        ': 0in;'
+                ),
+                'Word zero distance must remain a valid CSS length for ' + region + ': ' + html
+            );
+        }
+    }
+
+    @IsTest
+    static void testFractionalPageMarginsRetainTwipPrecision() {
+        String xml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            '<w:p><w:r><w:t>Asymmetric margins</w:t></w:r></w:p>' +
+            '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>' +
+            '<w:pgMar w:top="1" w:right="792" w:bottom="1440" w:left="0"/>' +
+            '</w:sectPr></w:body></w:document>';
+
+        String html = DocGenHtmlRenderer.convertToHtml(xml);
+
+        System.assert(html.contains('margin: 0.000694444'), 'A one-twip margin must not be rounded away: ' + html);
+        System.assert(html.contains('in 0.55in 1in 0in;'), 'Fractional, whole and zero margins must coexist: ' + html);
+        System.assert(
+            html.contains('size: 8.268055555'),
+            'Page dimensions must retain their original precision: ' + html
+        );
+    }
+
+    @IsTest
     static void testTallFirstPageHeaderDoesNotGrowNormalPageMargin() {
         String firstHeader = '<w:hdr><w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="1280160"/></wp:inline></w:drawing></w:r></w:p></w:hdr>';
         String docXml =
@@ -3275,6 +3366,123 @@ private class DocGenHtmlRendererTest {
             'Enclosing styled paragraph must be replaced whole, not split (no orphaned <w:pPr>): ' + result
         );
         System.assert(!result.contains('<mc:AlternateContent'), 'AlternateContent textbox should be unwrapped');
+    }
+
+    private static String floatingTextbox(String label, Integer verticalOffset) {
+        return '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor>' +
+            '<wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>' +
+            '<wp:positionV relativeFrom="paragraph"><wp:posOffset>' +
+            verticalOffset +
+            '</wp:posOffset></wp:positionV><wp:extent cx="2743200" cy="228600"/>' +
+            '<wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>' +
+            label +
+            '</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp>' +
+            '</wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox><w:txbxContent>' +
+            '<w:p><w:r><w:t>Duplicate fallback</w:t></w:r></w:p>' +
+            '</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r>';
+    }
+
+    @IsTest
+    static void unwrapTextboxes_keepsSiblingBoxesInBodyHeaderAndFooter() {
+        String body =
+            '<w:p>' +
+            floatingTextbox('First body box', 0) +
+            floatingTextbox('Second body box', 300000) +
+            '</w:p>';
+        String header =
+            '<w:p>' +
+            floatingTextbox('First header box', 0) +
+            floatingTextbox('Second header box', 300000) +
+            '</w:p>';
+        String footer =
+            '<w:p>' +
+            floatingTextbox('First footer box', 0) +
+            floatingTextbox('Second footer box', 300000) +
+            '</w:p>';
+        String following = '<w:p><w:r><w:t>Following paragraph</w:t></w:r></w:p>';
+        String xml =
+            '<w:document><w:body>' +
+            body +
+            following +
+            '</w:body></w:document>' +
+            '<!-- DOCGEN_HEADER_START --><w:hdr>' +
+            header +
+            '</w:hdr><!-- DOCGEN_HEADER_END -->' +
+            '<!-- DOCGEN_FOOTER_START --><w:ftr>' +
+            footer +
+            '</w:ftr><!-- DOCGEN_FOOTER_END -->';
+
+        String html = DocGenHtmlRenderer.convertToHtml(xml);
+        for (String region : new List<String>{ 'body', 'header', 'footer' }) {
+            Integer first = html.indexOf('First ' + region + ' box');
+            Integer second = html.indexOf('Second ' + region + ' box');
+            System.assert(first >= 0 && second > first, 'Preserve both ' + region + ' textboxes in order');
+            System.assertEquals(second, html.lastIndexOf('Second ' + region + ' box'), 'Emit each textbox once');
+        }
+        System.assert(
+            html.indexOf('Following paragraph') > html.indexOf('Second body box'),
+            'Keep following paragraph'
+        );
+        System.assert(!html.contains('Duplicate fallback'), 'Use the modern Choice once');
+        System.assert(!html.contains('__DGTXBX_'), 'Resolve all textbox markers');
+    }
+
+    @IsTest
+    static void unwrapTextboxes_nestedTextboxRendersOnceInsideOuterBox() {
+        // A textbox holding another textbox. The block must end at its own
+        // closing tag, so the outer Fallback is never emitted as a second box.
+        String nested = '<w:p>' + floatingTextbox('Inner box', 0) + '</w:p>';
+        String outerBox =
+            '<w:p><w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor>' +
+            '<wp:extent cx="2743200" cy="914400"/><wps:wsp><wps:txbx><w:txbxContent>' +
+            '<w:p><w:r><w:t>Outer box</w:t></w:r></w:p>' +
+            nested +
+            '</w:txbxContent></wps:txbx></wps:wsp></wp:anchor></w:drawing></mc:Choice>' +
+            '<mc:Fallback><w:pict><v:textbox><w:txbxContent>' +
+            '<w:p><w:r><w:t>Outer fallback</w:t></w:r></w:p>' +
+            nested +
+            '</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>';
+        String xml =
+            '<w:document><w:body>' +
+            outerBox +
+            '<w:p><w:r><w:t>Following paragraph</w:t></w:r></w:p></w:body></w:document>';
+
+        String html = DocGenHtmlRenderer.convertToHtml(xml);
+        Integer outerAt = html.indexOf('Outer box');
+        Integer innerAt = html.indexOf('Inner box');
+        System.assert(outerAt >= 0 && innerAt > outerAt, 'Keep nested box text after outer text');
+        System.assertEquals(outerAt, html.lastIndexOf('Outer box'), 'Emit outer box once');
+        System.assertEquals(innerAt, html.lastIndexOf('Inner box'), 'Emit inner box once');
+        System.assertEquals(1, html.countMatches('docgen-textbox'), 'Nested box flows inside the outer box');
+        System.assert(!html.contains('Outer fallback'), 'Skip outer Fallback');
+        System.assert(!html.contains('Duplicate fallback'), 'Skip inner Fallback');
+        System.assert(!html.contains('__DGTXBX_'), 'Resolve all textbox markers');
+        System.assert(html.indexOf('Following paragraph') > innerAt, 'Keep following paragraph');
+    }
+
+    @IsTest
+    static void unwrapTextboxes_pictureAlternateContentRendersOnce() {
+        // A picture in AlternateContent (no textbox) beside a floating textbox.
+        // The picture's paragraph stays, and only its Choice branch renders.
+        String picture =
+            '<w:p><w:r><w:t>Logo caption</w:t></w:r><w:r><mc:AlternateContent><mc:Choice Requires="wps">' +
+            '<w:drawing><wp:anchor><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData><pic:pic>' +
+            '<pic:blipFill><a:blip r:embed="rIdLogo"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>' +
+            '</wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape>' +
+            '<v:imagedata r:id="rIdLogo"/></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>';
+        String xml =
+            '<w:document><w:body>' +
+            picture +
+            '<w:p>' +
+            floatingTextbox('Box after logo', 0) +
+            '</w:p></w:body></w:document>';
+        String src = '/sfc/servlet.shepherd/version/download/068000000000001AAA';
+
+        String html = DocGenHtmlRenderer.convertToHtml(xml, new Map<String, String>{ 'rIdLogo' => src });
+        System.assert(html.contains('Logo caption'), 'Keep the picture paragraph');
+        System.assertEquals(1, html.countMatches(src), 'Render the picture once');
+        System.assert(html.indexOf('Box after logo') > html.indexOf(src), 'Keep textbox after the picture');
+        System.assert(!html.contains('Duplicate fallback'), 'Use the textbox Choice once');
     }
 
     @IsTest

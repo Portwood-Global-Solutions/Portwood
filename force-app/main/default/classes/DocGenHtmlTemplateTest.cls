@@ -939,6 +939,61 @@ private class DocGenHtmlTemplateTest {
         System.assert(result.contains('Before') && result.contains('After'), 'Surrounding HTML preserved: ' + result);
     }
 
+    @IsTest
+    static void richTextAbsoluteFileUrlUsesRelativePdfPath() {
+        String path = '/sfc/servlet.shepherd/version/download/068000000000001';
+        String suffix = '?operationContext=S1&amp;dgsz=128x150';
+        String attributes = ' width="128" height="150" alt="Related image"/>';
+        String relativeTag = '<img src="' + path + suffix + '"' + attributes;
+        for (
+            String host : new Set<String>{
+                URL.getOrgDomainUrl().getHost(),
+                DomainCreator.getContentHostname(),
+                DomainCreator.getLightningHostname()
+            }
+        ) {
+            String absoluteTag = '<img src="https://' + host + path + suffix + '"' + attributes;
+            System.assertEquals(
+                '<p>Before ' + relativeTag + ' After</p>',
+                DocGenService.convertRichTextToHtml('<p>Before ' + absoluteTag + ' After</p>'),
+                'Same-org File images should preserve the query and dimensions on a relative URL'
+            );
+        }
+        System.assertEquals(relativeTag, DocGenService.convertRichTextToHtml(relativeTag));
+    }
+
+    @IsTest
+    static void richTextForeignFileUrlIsDiscarded() {
+        String path = '/sfc/servlet.shepherd/version/download/068000000000001';
+        String localHost = URL.getOrgDomainUrl().getHost();
+        for (
+            String src : new List<String>{
+                'https://untrusted.example' + path,
+                'https://' +
+                localHost +
+                '.untrusted.example' +
+                path,
+                'https://' +
+                localHost +
+                '@untrusted.example' +
+                path,
+                'http://' +
+                localHost +
+                path,
+                'https://' +
+                localHost +
+                path +
+                '?redirect=https://untrusted.example'
+            }
+        ) {
+            System.assertEquals(
+                '<p>Before  After</p>',
+                DocGenService.convertRichTextToHtml('<p>Before <img src="' + src + '"/> After</p>'),
+                'Unapproved absolute File URL should not be emitted'
+            );
+        }
+    }
+
     // Lightning inline rich-text images use ContentReference IDs (0EM prefix),
     // which aren't queryable as ContentVersion/ContentDocument. We can't rewrite
     // those to /sfc/, so leave the original absolute rtaImage URL — Blob.toPdf
@@ -1086,6 +1141,36 @@ private class DocGenHtmlTemplateTest {
         String result = DocGenService.processXmlForTest('<p>{Name}</p>', data, 'HTML');
         Test.stopTest();
         System.assertEquals('<p>A &amp; B &lt;C&gt;</p>', result, 'XML-special chars escaped');
+    }
+
+    @IsTest
+    static void designerTableCommentsPreserveNestedRowBoundaries() {
+        String html =
+            '<table><thead><tr><!--{#IF ShowPrice}--><th>Price</th><!--{/IF}--></tr></thead>' +
+            '<tbody><!--{#Items}--><!--{#IF Heading}--><tr><td>{Heading}</td></tr><!--{/IF}-->' +
+            '<tr><td>{Name}</td><td>{Price}</td></tr><!--{/Items}--></tbody></table>';
+        Map<String, Object> data = new Map<String, Object>{
+            'ShowPrice' => true,
+            'Items' => new List<Object>{
+                new Map<String, Object>{ 'Heading' => 'Bundle A', 'Name' => 'First item', 'Price' => 12 },
+                new Map<String, Object>{ 'Name' => 'Second item', 'Price' => 24 }
+            }
+        };
+        String rendered = DocGenService.processXmlForTest(html, data, 'HTML').replace('<!---->', '');
+        System.assertEquals(
+            '<table><thead><tr><th>Price</th></tr></thead><tbody>' +
+                '<tr><td>Bundle A</td></tr><tr><td>First item</td><td>12</td></tr>' +
+                '<tr><td>Second item</td><td>24</td></tr></tbody></table>',
+            rendered,
+            'Designer-preserved controls must repeat both rows without commenting out merged data'
+        );
+        data.put('ShowPrice', false);
+        data.put('Items', new List<Object>());
+        System.assertEquals(
+            '<table><thead><tr></tr></thead><tbody></tbody></table>',
+            DocGenService.processXmlForTest(html, data, 'HTML').replace('<!---->', ''),
+            'False conditions and empty child lists must remove their complete structural blocks'
+        );
     }
 
     // Designer live PDF preview: draft HTML replaces the saved body for the

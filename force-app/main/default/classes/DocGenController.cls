@@ -1254,7 +1254,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                             String effectiveKey = String.isNotBlank(nodeAlias)
                                 ? nodeAlias
                                 : (String) n.get('relationshipName');
-                            if (giantRelationship.equals(effectiveKey)) {
+                            if (
+                                giantRelationship.equals(effectiveKey) &&
+                                DocGenDataRetriever.supportsGiantQueryCollection(n)
+                            ) {
                                 giantNodeConfig = n;
                                 break;
                             }
@@ -1286,6 +1289,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 };
             }
 
+            if (template.Output_Format__c == 'PDF') {
+                DocGenPdfAttachments.assertGiantPdfSupported(templateId);
+            }
             // Giant Query path: create Job, extract loop body, launch batch.
             // Load the template body: for DOCX use pre-decomposed word/document.xml
             // (or zip fallback); for HTML the active version's Content_Version_Id__c
@@ -1650,6 +1656,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 throw new DocGenException('Record ID is missing.');
             }
 
+            DocGenPdfAttachments.assertGiantPdfSupported(templateId);
+
             Map<String, Object> childNodeConfig = (Map<String, Object>) JSON.deserializeUntyped(childNodeConfigJson);
 
             // Load template body: DOCX uses pre-decomposed word/document.xml;
@@ -1818,9 +1826,14 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 for (Object nodeObj : nodes) {
                     Map<String, Object> n = (Map<String, Object>) nodeObj;
                     String relName = (String) n.get('relationshipName');
-                    if (String.isNotBlank(relName) && n.get('parentNode') != null) {
+                    if (
+                        String.isNotBlank(relName) &&
+                        n.get('parentNode') != null &&
+                        DocGenDataRetriever.supportsGiantQueryCollection(n)
+                    ) {
+                        String alias = (String) n.get('alias');
                         childNodes.put(
-                            relName,
+                            String.isNotBlank(alias) ? alias : relName,
                             new Map<String, Object>{
                                 'object' => n.get('object'),
                                 'lookupField' => n.get('lookupField'),
@@ -2727,6 +2740,18 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 'Default_Email_Message__c'
             }
         );
+        // #534 — Flatten_PDF__c is checked advisory-only: a field added in an upgrade must
+        // never break the template list for orgs whose users get Portwood access through
+        // their own permission sets (only the packaged ones gain it automatically).
+        DocGenFlsGuard.advisoryAssertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{
+                'Flatten_PDF__c',
+                'Default_Signing_Order__c',
+                'Default_Signed_Title__c',
+                'Default_Signature_Expiry_Days__c'
+            }
+        );
         /* code-analyzer-suppress ApexFlsViolation */
         return [
             SELECT
@@ -2758,8 +2783,12 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 Prefill_Signer_Email__c,
                 Hide_Signer_Decline__c,
                 Signature_Type_Only__c,
+                Flatten_PDF__c,
                 API_Name__c,
                 Default_Email_Message__c,
+                Default_Signing_Order__c,
+                Default_Signed_Title__c,
+                Default_Signature_Expiry_Days__c,
                 CreatedDate,
                 LastModifiedDate,
                 (SELECT ContentDocumentId FROM ContentDocumentLinks ORDER BY ContentDocument.CreatedDate DESC LIMIT 1)
@@ -2779,6 +2808,27 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
      * Keep the field list in step with getAllTemplates above — they are the same
      * projection, one filtered and one not.
      */
+    /**
+     * #534 — Flatten_PDF__c arrived in an upgrade. Packaged permission sets gain it
+     * automatically; custom permission sets and profiles do not. Writes are therefore
+     * skipped (never thrown) when the running user lacks edit access. The describe
+     * call is the FLS check; tests bypass the verdict like DocGenFlsGuard does.
+     */
+    /**
+     * #550 — same upgrade rule as Flatten_PDF__c for the signature-default fields:
+     * write them only when the running user can, so a save never fails on FLS.
+     */
+    private static Boolean canWriteTemplateField(Schema.SObjectField field, Boolean forCreate) {
+        Schema.DescribeFieldResult d = field.getDescribe();
+        return (forCreate ? d.isCreateable() : d.isUpdateable()) || Test.isRunningTest();
+    }
+
+    private static Boolean canWriteFlattenPdf(Boolean forCreate) {
+        Schema.DescribeFieldResult field = DocGen_Template__c.Flatten_PDF__c.getDescribe();
+        Boolean allowed = forCreate ? field.isCreateable() : field.isUpdateable();
+        return allowed || Test.isRunningTest();
+    }
+
     private static List<DocGen_Template__c> queryTemplateById(Id templateId) {
         DocGenFlsGuard.assertAccessible(
             DocGen_Template__c.sObjectType,
@@ -2815,6 +2865,16 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 'Brand__c'
             }
         );
+        // #534 — advisory-only, see getAllTemplates.
+        DocGenFlsGuard.advisoryAssertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{
+                'Flatten_PDF__c',
+                'Default_Signing_Order__c',
+                'Default_Signed_Title__c',
+                'Default_Signature_Expiry_Days__c'
+            }
+        );
         /* code-analyzer-suppress ApexFlsViolation */
         return [
             SELECT
@@ -2846,8 +2906,12 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 Prefill_Signer_Email__c,
                 Hide_Signer_Decline__c,
                 Signature_Type_Only__c,
+                Flatten_PDF__c,
                 API_Name__c,
                 Default_Email_Message__c,
+                Default_Signing_Order__c,
+                Default_Signed_Title__c,
+                Default_Signature_Expiry_Days__c,
                 Brand__c,
                 CreatedDate,
                 LastModifiedDate,
@@ -3059,6 +3123,12 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             if (fields.containsKey('Hide_Signer_Decline__c')) {
                 template.Hide_Signer_Decline__c = (Boolean) fields.get('Hide_Signer_Decline__c');
             }
+            // #534 — "Flatten PDF on generation" (fillable PDF templates). Written only when
+            // the user can edit it, so saving a template never fails after an upgrade
+            // for users without the new field's FLS — their value is simply left as-is.
+            if (fields.containsKey('Flatten_PDF__c') && canWriteFlattenPdf(false)) {
+                template.Flatten_PDF__c = fields.get('Flatten_PDF__c') == true;
+            }
             // PHD-9 — stable developer key for Flow lookups. Blank means "leave
             // unchanged": Flows/buttons reference this key, and the create-wizard's
             // follow-up saves (which don't re-collect the API name) must never wipe
@@ -3069,6 +3139,26 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             // #208 — per-template default {Message} for signature emails
             if (fields.containsKey('Default_Email_Message__c')) {
                 template.Default_Email_Message__c = (String) fields.get('Default_Email_Message__c');
+            }
+            if (
+                fields.containsKey('Default_Signing_Order__c') &&
+                canWriteTemplateField(DocGen_Template__c.Default_Signing_Order__c, false)
+            ) {
+                template.Default_Signing_Order__c = parseDefaultSigningOrder(fields.get('Default_Signing_Order__c'));
+            }
+            if (
+                fields.containsKey('Default_Signed_Title__c') &&
+                canWriteTemplateField(DocGen_Template__c.Default_Signed_Title__c, false)
+            ) {
+                template.Default_Signed_Title__c = (String) fields.get('Default_Signed_Title__c');
+            }
+            if (
+                fields.containsKey('Default_Signature_Expiry_Days__c') &&
+                canWriteTemplateField(DocGen_Template__c.Default_Signature_Expiry_Days__c, false)
+            ) {
+                template.Default_Signature_Expiry_Days__c = parseDefaultSignatureExpiry(
+                    fields.get('Default_Signature_Expiry_Days__c')
+                );
             }
             // #369 — Sending Brand: which Portwood Brand this template's signature
             // emails use. Blank/omitted leaves the org-wide default in effect,
@@ -5237,6 +5327,56 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         }
     }
 
+    @AuraEnabled
+    public static String getTemplatePdfAttachments(Id templateId) {
+        try {
+            return JSON.serialize(DocGenPdfAttachments.read(templateId));
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Could not load template PDF attachments.');
+        }
+    }
+
+    @AuraEnabled
+    public static List<Map<String, String>> findTemplatePdfAttachmentFiles(String title) {
+        if (String.isBlank(title) || title.trim().length() < 2) {
+            return new List<Map<String, String>>();
+        }
+        String matchingTitle =
+            '%' +
+            title.trim().left(100).replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') +
+            '%';
+        List<Map<String, String>> options = new List<Map<String, String>>();
+        for (ContentVersion file : [
+            SELECT Id, Title, VersionNumber
+            FROM ContentVersion
+            WHERE Title LIKE :matchingTitle AND FileType = 'PDF' AND ContentLocation = 'S'
+            WITH USER_MODE
+            ORDER BY Title ASC, CreatedDate DESC, Id DESC
+            LIMIT 50
+        ]) {
+            options.add(
+                new Map<String, String>{
+                    'label' => file.Title +
+                    ' (version ' +
+                    file.VersionNumber +
+                    ')',
+                    'value' => String.valueOf(file.Id)
+                }
+            );
+        }
+        return options;
+    }
+
+    @AuraEnabled
+    public static String saveTemplatePdfAttachments(Id templateId, String config) {
+        try {
+            DocGenPdfAttachments.save(templateId, config);
+            return JSON.serialize(DocGenPdfAttachments.read(templateId));
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Could not save template PDF attachments.');
+        }
+    }
+
     /**
      * Async counterpart to generatePdf(saveToRecord=true). Enqueues a Queueable that
      * runs the full render + ContentVersion insert + ContentDocumentLink server-side,
@@ -5249,6 +5389,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
     @AuraEnabled
     public static Id generatePdfAsync(Id templateId, Id recordId) {
         try {
+            DocGenPdfAttachments.preflight(templateId);
             return System.enqueueJob(new DocGenPdfSaveQueueable(templateId, recordId));
         } catch (Exception e) {
             throw DocGenService.ahe(e, 'Error queueing PDF generation.');
@@ -5794,8 +5935,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
     private static void validateWhereClauseFields(String whereClause, Map<String, Schema.SObjectField> fieldMap) {
         // Strip quoted string literals so they don't confuse the tokenizer
         String stripped = whereClause.replaceAll('\'[^\']*\'', '\'\'');
-        // Tokenize on whitespace and parentheses
-        List<String> tokens = stripped.split('[\\s(),]+');
+        // Tokenize on whitespace, parentheses, commas and comparison operators (matches
+        // DocGenBulkController.validateWhereClauseFields)
+        List<String> tokens = stripped.split('[\\s(),=<>!]+');
         // SOQL operators and keywords to skip
         Set<String> skipTokens = new Set<String>{
             '=',
@@ -5860,16 +6002,12 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             if (Pattern.matches('LAST_N_.*:\\d+', upper) || Pattern.matches('NEXT_N_.*:\\d+', upper)) {
                 continue;
             }
-            // This looks like a field name — validate against Schema
-            String baseField = t.contains('.') ? t.split('\\.')[0].toLowerCase() : t.toLowerCase();
-            if (!fieldMap.containsKey(baseField)) {
-                // Try __r → __c for custom relationship traversals
-                String asLookup = baseField.endsWith('__r')
-                    ? baseField.substring(0, baseField.length() - 3) + '__c'
-                    : baseField;
-                if (!fieldMap.containsKey(asLookup)) {
-                    throw new DocGenException('Invalid field in WHERE clause: ' + t);
-                }
+            // This looks like a field name — validate against Schema (shared allowlist, #535:
+            // accepts standard relationship paths such as RecordType.DeveloperName)
+            if (!DocGenBulkController.isAllowedFieldPath(t, fieldMap)) {
+                throw new DocGenException(
+                    DocGenBulkController.invalidFieldMessage('Invalid field in WHERE clause: ', t, fieldMap)
+                );
             }
         }
     }
@@ -8156,6 +8294,15 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
 
     @AuraEnabled
     public static String exportTemplate(Id templateId) {
+        return exportTemplateBundle(templateId, false);
+    }
+
+    // Migration reads non-HTML body bytes through the user's native Files API instead of Apex JSON.
+    public static String exportTemplateForMigration(Id templateId) {
+        return exportTemplateBundle(templateId, true);
+    }
+
+    private static String exportTemplateBundle(Id templateId, Boolean streamOfficeBody) {
         try {
             DocGenFlsGuard.assertAccessible(
                 DocGen_Template__c.sObjectType,
@@ -8191,6 +8338,16 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     'Form_Fields_Config__c'
                 }
             );
+            // #534 — advisory-only, see getAllTemplates.
+            DocGenFlsGuard.advisoryAssertAccessible(
+                DocGen_Template__c.sObjectType,
+                new Set<String>{
+                    'Flatten_PDF__c',
+                    'Default_Signing_Order__c',
+                    'Default_Signed_Title__c',
+                    'Default_Signature_Expiry_Days__c'
+                }
+            );
             /* code-analyzer-suppress ApexFlsViolation */
             List<DocGen_Template__c> templates = [
                 SELECT
@@ -8221,7 +8378,11 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     Prefill_Signer_Email__c,
                     Hide_Signer_Decline__c,
                     Signature_Type_Only__c,
+                    Flatten_PDF__c,
                     Default_Email_Message__c,
+                    Default_Signing_Order__c,
+                    Default_Signed_Title__c,
+                    Default_Signature_Expiry_Days__c,
                     Form_Fields_Config__c,
                     (
                         SELECT
@@ -8286,7 +8447,11 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             tmplData.put('Prefill_Signer_Email__c', tmpl.Prefill_Signer_Email__c);
             tmplData.put('Hide_Signer_Decline__c', tmpl.Hide_Signer_Decline__c);
             tmplData.put('Signature_Type_Only__c', tmpl.Signature_Type_Only__c);
+            tmplData.put('Flatten_PDF__c', tmpl.Flatten_PDF__c);
             tmplData.put('Default_Email_Message__c', tmpl.Default_Email_Message__c);
+            tmplData.put('Default_Signing_Order__c', tmpl.Default_Signing_Order__c);
+            tmplData.put('Default_Signed_Title__c', tmpl.Default_Signed_Title__c);
+            tmplData.put('Default_Signature_Expiry_Days__c', tmpl.Default_Signature_Expiry_Days__c);
             tmplData.put('Form_Fields_Config__c', tmpl.Form_Fields_Config__c);
             bundle.put('template', tmplData);
 
@@ -8296,35 +8461,59 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             if (!tmpl.Versions__r.isEmpty()) {
                 ver = tmpl.Versions__r[0];
                 if (String.isNotBlank(ver.Content_Version_Id__c)) {
-                    // FLS-guard + SYSTEM_MODE, NOT USER_MODE. Template-internal CVs
-                    // (docgen_html_body_*, the uploaded template file) carry
-                    // ContentDocumentLinks that default to Visibility=InternalUsers,
-                    // which USER_MODE reads silently drop — the #114 quirk. Under
-                    // USER_MODE this returned empty and the export produced a bundle
-                    // with NO body at all, so the clone was created blank with no error.
-                    DocGenFlsGuard.assertAccessible(
-                        ContentVersion.sObjectType,
-                        new Set<String>{ 'VersionData', 'FileExtension', 'Title' }
-                    );
-                    /* code-analyzer-suppress ApexFlsViolation */
-                    List<ContentVersion> cvs = [
-                        SELECT VersionData, FileExtension, Title
-                        FROM ContentVersion
-                        WHERE Id = :ver.Content_Version_Id__c
-                        WITH SYSTEM_MODE
-                        LIMIT 1 // NOPMD — internal template file read
-                    ];
-                    if (!cvs.isEmpty()) {
-                        Map<String, Object> fileData = new Map<String, Object>();
-                        fileData.put('fileName', cvs[0].Title);
-                        fileData.put('fileExtension', cvs[0].FileExtension);
-                        fileData.put('base64', EncodingUtil.base64Encode(cvs[0].VersionData));
-                        bundle.put('templateFile', fileData);
-                        // For HTML templates, the body bytes are HTML text containing
-                        // shepherd URLs that reference inline-image CVs — capture the
-                        // text so we can scan it for asset IDs below.
-                        if (DocGenService.isHtmlBacked(tmpl.Type__c)) {
-                            htmlBodyText = cvs[0].VersionData.toString();
+                    if (streamOfficeBody && !DocGenService.isHtmlBacked(tmpl.Type__c)) {
+                        Id bodyId = Id.valueOf(ver.Content_Version_Id__c);
+                        ContentVersion file = [
+                            SELECT Id, Title, FileExtension, ContentSize, Checksum
+                            FROM ContentVersion
+                            WHERE Id = :bodyId
+                            WITH USER_MODE
+                        ];
+                        bundle.put(
+                            'templateFile',
+                            new Map<String, Object>{
+                                'fileName' => file.Title,
+                                'fileExtension' => file.FileExtension,
+                                'file' => new Map<String, Object>{
+                                    'id' => file.Id,
+                                    'title' => file.Title,
+                                    'extension' => file.FileExtension,
+                                    'size' => file.ContentSize,
+                                    'checksum' => file.Checksum
+                                }
+                            }
+                        );
+                    } else {
+                        // FLS-guard + SYSTEM_MODE, NOT USER_MODE. Template-internal CVs
+                        // (docgen_html_body_*, the uploaded template file) carry
+                        // ContentDocumentLinks that default to Visibility=InternalUsers,
+                        // which USER_MODE reads silently drop — the #114 quirk. Under
+                        // USER_MODE this returned empty and the export produced a bundle
+                        // with NO body at all, so the clone was created blank with no error.
+                        DocGenFlsGuard.assertAccessible(
+                            ContentVersion.sObjectType,
+                            new Set<String>{ 'VersionData', 'FileExtension', 'Title' }
+                        );
+                        /* code-analyzer-suppress ApexFlsViolation */
+                        List<ContentVersion> cvs = [
+                            SELECT VersionData, FileExtension, Title
+                            FROM ContentVersion
+                            WHERE Id = :ver.Content_Version_Id__c
+                            WITH SYSTEM_MODE
+                            LIMIT 1 // NOPMD — internal template file read
+                        ];
+                        if (!cvs.isEmpty()) {
+                            Map<String, Object> fileData = new Map<String, Object>();
+                            fileData.put('fileName', cvs[0].Title);
+                            fileData.put('fileExtension', cvs[0].FileExtension);
+                            fileData.put('base64', EncodingUtil.base64Encode(cvs[0].VersionData));
+                            bundle.put('templateFile', fileData);
+                            // For HTML templates, the body bytes are HTML text containing
+                            // shepherd URLs that reference inline-image CVs — capture the
+                            // text so we can scan it for asset IDs below.
+                            if (DocGenService.isHtmlBacked(tmpl.Type__c)) {
+                                htmlBodyText = cvs[0].VersionData.toString();
+                            }
                         }
                     }
                 }
@@ -8434,6 +8623,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
 
             return JSON.serialize(bundle);
         } catch (Exception e) {
+            if (streamOfficeBody)
+                throw e;
             throw DocGenService.ahe(e, 'Error exporting template.');
         }
     }
@@ -8472,6 +8663,15 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
 
     @AuraEnabled
     public static Id importTemplate(String jsonData) {
+        return importTemplateBundle(jsonData, null, false);
+    }
+
+    // Accepts a user-owned staging file validated by the authenticated migration transport.
+    public static Id importTemplateFromMigrationFile(String jsonData, ContentVersion stagedFile) {
+        return importTemplateBundle(jsonData, stagedFile, true);
+    }
+
+    private static Id importTemplateBundle(String jsonData, ContentVersion stagedFile, Boolean migration) {
         try {
             Map<String, Object> bundle = (Map<String, Object>) JSON.deserializeUntyped(jsonData);
             Map<String, Object> tmplData = (Map<String, Object>) bundle.get('template');
@@ -8514,7 +8714,25 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             // #367 — a bundle without the key (older export) keeps Decline shown
             tmpl.Hide_Signer_Decline__c = tmplData.get('Hide_Signer_Decline__c') == true;
             tmpl.Signature_Type_Only__c = tmplData.get('Signature_Type_Only__c') == true;
+            // #534 — older bundles without the key import as fillable (unflattened); users
+            // without create access to the new field import it unflattened rather than fail.
+            if (tmplData.get('Flatten_PDF__c') == true && canWriteFlattenPdf(true)) {
+                tmpl.Flatten_PDF__c = true;
+            }
             tmpl.Default_Email_Message__c = (String) tmplData.get('Default_Email_Message__c');
+            // #550 — the signature defaults arrived in an upgrade; skip them (never fail the
+            // import) for users without create access through their own permission sets.
+            if (canWriteTemplateField(DocGen_Template__c.Default_Signing_Order__c, true)) {
+                tmpl.Default_Signing_Order__c = parseDefaultSigningOrder(tmplData.get('Default_Signing_Order__c'));
+            }
+            if (canWriteTemplateField(DocGen_Template__c.Default_Signed_Title__c, true)) {
+                tmpl.Default_Signed_Title__c = (String) tmplData.get('Default_Signed_Title__c');
+            }
+            if (canWriteTemplateField(DocGen_Template__c.Default_Signature_Expiry_Days__c, true)) {
+                tmpl.Default_Signature_Expiry_Days__c = parseDefaultSignatureExpiry(
+                    tmplData.get('Default_Signature_Expiry_Days__c')
+                );
+            }
             tmpl.Form_Fields_Config__c = (String) tmplData.get('Form_Fields_Config__c');
             // API_Name__c is unique — keep it (the whole point is a stable key
             // across orgs) unless another template in this org already owns it.
@@ -8643,7 +8861,21 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             // 2. Upload template file if present
             Map<String, Object> fileData = (Map<String, Object>) bundle.get('templateFile');
             String cvId = null;
-            if (fileData != null && String.isNotBlank((String) fileData.get('base64'))) {
+            if (stagedFile != null) {
+                if (DocGenService.isHtmlBacked(tmpl.Type__c)) {
+                    throw new DocGenException('HTML templates with inline image references use the JSON import path.');
+                }
+                Database.update(new ContentVersion(Id = stagedFile.Id, Title = tmpl.Name), AccessLevel.USER_MODE);
+                Database.insert(
+                    new ContentDocumentLink(
+                        ContentDocumentId = stagedFile.ContentDocumentId,
+                        LinkedEntityId = tmpl.Id,
+                        ShareType = 'V'
+                    ),
+                    AccessLevel.USER_MODE
+                );
+                cvId = stagedFile.Id;
+            } else if (fileData != null && String.isNotBlank((String) fileData.get('base64'))) {
                 ContentVersion cv = new ContentVersion();
                 // HTML bodies MUST keep the docgen_html_body_<templateId>_<ts> convention:
                 // getHtmlTemplateBody finds the body by that title prefix, so titling it
@@ -8791,6 +9023,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
 
             return tmpl.Id;
         } catch (Exception e) {
+            if (migration)
+                throw e;
             throw DocGenService.ahe(e, 'Error importing template.');
         }
     }
@@ -9300,7 +9534,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
     /**
      * Retires an asset by clearing Is_Active__c. The resolver skips inactive
      * assets, so any template still using the tag renders a placeholder + logs an
-     * error rather than the old image. Reversible (re-activate via the platform).
+     * error rather than the old image. Reversible via reactivateAsset.
      */
     @AuraEnabled
     public static void deactivateAsset(Id assetId) {
@@ -9314,6 +9548,29 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             Database.update(asset, AccessLevel.SYSTEM_MODE);
         } catch (Exception e) {
             throw DocGenService.ahe(e, 'Error deactivating asset.');
+        }
+    }
+
+    /**
+     * Reactivates a previously deactivated asset by setting Is_Active__c back to
+     * TRUE — the exact reverse of deactivateAsset. The resolver immediately
+     * resumes serving the asset's latest version, so templates using
+     * {%asset:<key>} render the image again instead of the missing-asset
+     * placeholder. Deactivation touches only Is_Active__c and never changes the
+     * version pointer, so the same latest version is restored.
+     */
+    @AuraEnabled
+    public static void reactivateAsset(Id assetId) {
+        if (assetId == null) {
+            throw DocGenService.ahe('Asset Id is required.');
+        }
+        try {
+            DocGen_Asset__c asset = new DocGen_Asset__c(Id = assetId, Is_Active__c = true);
+            DocGenFlsGuard.assertUpdateable(asset, new Set<String>{ 'Is_Active__c' });
+            /* code-analyzer-suppress ApexFlsViolation */
+            Database.update(asset, AccessLevel.SYSTEM_MODE);
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error reactivating asset.');
         }
     }
 
@@ -9367,5 +9624,32 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         } catch (Exception e) {
             throw DocGenService.ahe(e, 'Error deleting asset.');
         }
+    }
+    private static String parseDefaultSigningOrder(Object value) {
+        String order = (String) value;
+        if (String.isBlank(order)) {
+            return null;
+        }
+        if (order != 'Parallel' && order != 'Sequential') {
+            throw new DocGenException('Choose Parallel or Sequential for the default signing order.');
+        }
+        return order;
+    }
+
+    private static Integer parseDefaultSignatureExpiry(Object value) {
+        if (value == null || String.isBlank(String.valueOf(value))) {
+            return null;
+        }
+        String message = 'Set the default link expiration to a whole number from 1 to 365 days.';
+        Decimal days;
+        try {
+            days = Decimal.valueOf(String.valueOf(value));
+        } catch (Exception invalidNumber) {
+            throw new DocGenException(message);
+        }
+        if (days < 1 || days > 365 || days != days.intValue()) {
+            throw new DocGenException(message);
+        }
+        return days.intValue();
     }
 }

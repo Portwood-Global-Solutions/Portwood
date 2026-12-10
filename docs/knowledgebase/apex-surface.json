@@ -25,10 +25,12 @@
             "global String jobLabel",
             "global Boolean combinedPdfOnly",
             "global Boolean keepIndividualFiles",
+            "global Boolean browserMerge",
             "global Boolean duplexPadding",
             "global Integer batchSize",
             "global class Response",
             "global Id jobId",
+            "global String downloadUrl",
             "global String errorMessage",
             "global Boolean success",
             "global static List<Response> generateBulkDocuments(List<Request> requests)"
@@ -123,6 +125,7 @@
             "global String documentTitle",
             "global String outputFormatOverride",
             "global String jsonData",
+            "global String saveAsNewVersionOf",
             "global class Response",
             "global Id contentDocumentId",
             "global Id contentVersionId",
@@ -149,6 +152,17 @@
             "global String errorMessage",
             "global Boolean success",
             "global static List<Response> generateDocument(List<Request> requests)"
+        ]
+    },
+    {
+        "name": "DocGenMigrationRest",
+        "package": "Core",
+        "file": "force-app/main/default/classes/DocGenMigrationRest.cls",
+        "declarations": [
+            "global with sharing class DocGenMigrationRest",
+            "global static void readConfiguration()",
+            "global static void createConfiguration()",
+            "global static void discardStage()"
         ]
     },
     {

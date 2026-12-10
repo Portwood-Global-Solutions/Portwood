@@ -411,11 +411,20 @@ public without sharing class DocGenSignatureService {
      * finalize context). Returns an empty list when the template has none or can't
      * be read — the certificate then renders without a Form Field Responses section.
      */
-    private static List<DocGenFieldWritebackService.FormFieldDef> loadCertFieldDefs(Id templateId) {
+    private static List<DocGenFieldWritebackService.FormFieldDef> loadCertFieldDefs(Id requestId, Id templateId) {
         if (templateId == null) {
             return new List<DocGenFieldWritebackService.FormFieldDef>();
         }
         try {
+            List<DocGen_Signature_Request__c> requests = [
+                SELECT Form_Fields_Snapshot__c
+                FROM DocGen_Signature_Request__c
+                WHERE Id = :requestId
+                WITH SYSTEM_MODE
+            ];
+            if (!requests.isEmpty() && String.isNotBlank(requests[0].Form_Fields_Snapshot__c)) {
+                return DocGenFieldWritebackService.parseConfig(requests[0].Form_Fields_Snapshot__c);
+            }
             DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Form_Fields_Config__c' });
             /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
             List<DocGen_Template__c> tmpls = [
@@ -495,11 +504,13 @@ public without sharing class DocGenSignatureService {
      * Site/SiteDetail query within buildVerificationBlockHtml).
      */
     public static String buildVerifyUrl(Id requestId, String siteUrl) {
-        if (String.isBlank(siteUrl)) {
+        siteUrl = DocGenSignatureSenderController.normalizeSiteBaseUrl(siteUrl);
+        if (String.isBlank(siteUrl) || siteUrl.contains('<')) {
             return null;
         }
-        if (siteUrl.endsWith('/')) {
-            siteUrl = siteUrl.substring(0, siteUrl.length() - 1);
+        String scheme = siteUrl.substringBefore('://').toLowerCase();
+        if (scheme != 'https' && scheme != 'http') {
+            return null;
         }
         String ns = DocGenSignatureService.class.getName().substringBefore('.');
         String verifyPage = (String.isNotBlank(ns) && ns != 'DocGenSignatureService')
@@ -877,17 +888,57 @@ public without sharing class DocGenSignatureService {
             // Signed-date enrichment is best-effort — fall back to blank dates.
         }
 
-        for (DocGen_Signer__c s : signers) {
-            rows.add(
-                buildSignerLoopRow(
-                    String.isNotBlank(s.Signature_Data__c) ? s.Signature_Data__c : s.Signer_Name__c,
-                    s.Signer_Name__c,
-                    s.Role_Name__c,
-                    s.Signer_Email__c,
-                    signedDates.get(s.Id),
-                    s.Status__c
-                )
+        // #549 — a signer's Date placement stores the day in the signer's own time zone.
+        // Use it so {SignedDate} matches the Date tag on the same document instead of
+        // re-formatting the audit timestamp in the finalizing user's time zone. A
+        // default-format placement wins over one with a locale suffix.
+        Map<Id, String> signerDayText = new Map<Id, String>();
+        Set<Id> defaultFormatSeen = new Set<Id>();
+        try {
+            DocGenFlsGuard.assertAccessible(
+                DocGen_Signature_Placement__c.sObjectType,
+                new Set<String>{ 'Signer__c', 'Placement_Type__c', 'Signed_Value__c', 'Date_Format__c' }
             );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            List<DocGen_Signature_Placement__c> datePlacements = [
+                SELECT Signer__c, Signed_Value__c, Date_Format__c
+                FROM DocGen_Signature_Placement__c
+                WHERE Signature_Request__c = :requestId AND Placement_Type__c = 'Date' AND Signed_Value__c != NULL
+                WITH SYSTEM_MODE
+                ORDER BY Sequence_Order__c ASC
+            ];
+            for (DocGen_Signature_Placement__c p : datePlacements) {
+                if (p.Signer__c == null) {
+                    continue;
+                }
+                Boolean isDefaultFormat = String.isBlank(p.Date_Format__c);
+                if (
+                    !signerDayText.containsKey(p.Signer__c) ||
+                    (isDefaultFormat && !defaultFormatSeen.contains(p.Signer__c))
+                ) {
+                    signerDayText.put(p.Signer__c, p.Signed_Value__c);
+                }
+                if (isDefaultFormat) {
+                    defaultFormatSeen.add(p.Signer__c);
+                }
+            }
+        } catch (Exception e) {
+            // Best-effort, like the audit dates above.
+        }
+
+        for (DocGen_Signer__c s : signers) {
+            Map<String, Object> row = buildSignerLoopRow(
+                String.isNotBlank(s.Signature_Data__c) ? s.Signature_Data__c : s.Signer_Name__c,
+                s.Signer_Name__c,
+                s.Role_Name__c,
+                s.Signer_Email__c,
+                signedDates.get(s.Id),
+                s.Status__c
+            );
+            if (signerDayText.containsKey(s.Id) && signedDates.get(s.Id) != null) {
+                row.put('SignedDate', signerDayText.get(s.Id));
+            }
+            rows.add(row);
         }
         return rows;
     }
@@ -1051,7 +1102,12 @@ public without sharing class DocGenSignatureService {
         } else if (pType == 'Initials') {
             return value; // Just the initials
         } else if (pType == 'Date') {
-            // Auto server timestamp
+            // signPlacement already stamped the date in the signer's time zone and format (#549).
+            // Re-formatting Signed_At__c here would use whichever user runs finalization (often the
+            // GMT site guest) and could print a different day. Legacy rows without a value fall back.
+            if (String.isNotBlank(value)) {
+                return value;
+            }
             DateTime dt = plc.Signed_At__c != null ? plc.Signed_At__c : System.now();
             return dt.format('MMMM d, yyyy');
         } else if (pType == 'DatePick') {
@@ -2105,7 +2161,7 @@ public without sharing class DocGenSignatureService {
             String verifyBlock = buildVerificationBlockHtml(
                 reqId,
                 fullSigners,
-                loadCertFieldDefs(templateId),
+                loadCertFieldDefs(reqId, templateId),
                 formValues
             );
             html = injectVerifyBlockBeforeLastBody(html, verifyBlock);
@@ -2330,7 +2386,7 @@ public without sharing class DocGenSignatureService {
             String verifyBlock = buildVerificationBlockHtml(
                 reqId,
                 fullSigners,
-                loadCertFieldDefs(templateIds.isEmpty() ? null : templateIds[0]),
+                loadCertFieldDefs(reqId, templateIds.isEmpty() ? null : templateIds[0]),
                 formValues
             );
             // injectVerifyBlockBeforeLastBody handles the multi-</body> case —

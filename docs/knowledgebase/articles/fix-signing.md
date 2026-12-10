@@ -13,7 +13,7 @@ Changing DNS or email security policy requires your email administrator. Use the
 
 #### The public link says Invalid page
 
-Ask the administrator to check **Signature Site URL**. An Experience Cloud base URL should not end with `/s`. Confirm the signing Visualforce pages are enabled on the site currently serving the links, and that its own guest user has **Portwood Guest Signature**.
+Ask the administrator to check **Signature Site URL**. An Experience Cloud base URL should not end with `/s`. Confirm the signing Visualforce pages are enabled on the site currently serving the links, and that its own guest user has Portwood license coverage and **Portwood Guest Signature**. With per-user licensing, check **Managed Packages** on that guest user. [Check public and authenticated signing licenses](#user-licenses)
 
 After correcting setup, test a fresh request. Moving to another site does not transfer the old site's guest assignments automatically.
 
@@ -22,6 +22,10 @@ After correcting setup, test a fresh request. Moving to another site does not tr
 For Experience Cloud, check **Administration → Preferences → Let guest users view asset files, library files, and CMS content available to the site**. Then confirm guest permissions and test again outside a signed-in Salesforce session.
 
 Classic Salesforce Sites do not use that particular Experience Cloud preference.
+
+#### The signer sees that the document is too large to sign online
+
+A document sent for signature can be up to **8 MB**. Larger documents are refused when you send them, with a message that gives the document's size. A request sent before Portwood 3.66 with a larger document shows the signer that it is too large to sign online. Reduce the size or number of images in the template, for example by compressing full-page images, or split it into smaller documents, then send a new request. Uploaded PDFs have their own, lower limit of 2 MB.
 
 #### The link expired or was already used
 

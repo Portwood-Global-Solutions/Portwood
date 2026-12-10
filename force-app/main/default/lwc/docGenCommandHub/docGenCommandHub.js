@@ -1,24 +1,44 @@
 import { LightningElement, track, wire } from 'lwc';
-import getAllTemplates from '@salesforce/apex/DocGenController.getAllTemplates';
+import { CurrentPageReference } from 'lightning/navigation';
 import getOrgId from '@salesforce/apex/DocGenController.getOrgId';
 import canManageButtons from '@salesforce/apex/DocGenButtonAdminController.canManageButtons';
 import DOCGEN_LOGO from '@salesforce/resourceUrl/DocGenLogo';
 
+const HUB_SECTIONS = ['templates', 'bulk', 'signatures', 'assets', 'buttons', 'sendEmail', 'email', 'brands', 'help'];
+
 export default class DocGenCommandHub extends LightningElement {
     logoUrl = DOCGEN_LOGO;
-    @track templateCount = 0;
     communityOrgId = '';
-    @track showBanner = false;
-    @track bannerDismissed = false;
     @track activeSection = 'templates';
-    @track isLoaded = false;
     // The Buttons tab is shown only to users who have the DocGen_Button_Manager
     // permission set (needed to call canManageButtons at all) AND the platform
     // metadata-write permission the builder's Metadata API deploy requires. A
     // user without class access gets a rejected promise → tab stays hidden.
     @track showButtonsTab = false;
+    buttonAccessPending = true;
+    // #596 — a link from a template record page: open that template's editor.
+    deepLinkTemplateId;
 
-    _wiredTemplates;
+    // #596 — ?c__templateId=… opens a template; ?c__section=… picks a sidebar section.
+    // A subscriber org namespaces the keys (portwoodglobal__templateId), so match on
+    // the suffix rather than one literal key.
+    @wire(CurrentPageReference)
+    wiredPageRef(pageRef) {
+        const state = (pageRef && pageRef.state) || {};
+        const pick = (name) => {
+            const key = Object.keys(state).find((k) => k === 'c__' + name || k.endsWith('__' + name));
+            return key ? state[key] : undefined;
+        };
+        const section = pick('section');
+        if (section && HUB_SECTIONS.includes(section)) {
+            this.activeSection = section;
+        }
+        const templateId = pick('templateId');
+        if (templateId) {
+            this.activeSection = 'templates';
+            this.deepLinkTemplateId = templateId;
+        }
+    }
 
     connectedCallback() {
         canManageButtons()
@@ -27,6 +47,9 @@ export default class DocGenCommandHub extends LightningElement {
             })
             .catch(() => {
                 this.showButtonsTab = false;
+            })
+            .finally(() => {
+                this.buttonAccessPending = false;
             });
     }
 
@@ -39,30 +62,6 @@ export default class DocGenCommandHub extends LightningElement {
 
     get communityUrl() {
         return 'https://portwood.dev/community?view=signup&orgId=' + this.communityOrgId;
-    }
-
-    @wire(getAllTemplates)
-    wiredTemplates(result) {
-        this._wiredTemplates = result;
-        if (result.data) {
-            this.templateCount = result.data.length;
-            if (!this.bannerDismissed && this.templateCount < 10) {
-                this.showBanner = true;
-            }
-            this.isLoaded = true;
-        } else if (result.error) {
-            this.isLoaded = true;
-        }
-    }
-
-    get bannerHeading() {
-        return this.templateCount === 0 ? 'Welcome to Portwood' : 'Portwood';
-    }
-
-    get bannerSubtext() {
-        return this.templateCount === 0
-            ? "Let's create your first template. It takes about 3 minutes."
-            : 'Generate PDFs, Word docs, Excel spreadsheets, and PowerPoint from any record.';
     }
 
     get isTemplates() {
@@ -152,11 +151,6 @@ export default class DocGenCommandHub extends LightningElement {
     }
     handleShowHelp() {
         this.activeSection = 'help';
-    }
-
-    handleDismissBanner() {
-        this.showBanner = false;
-        this.bannerDismissed = true;
     }
 
     handleCopyTag(event) {

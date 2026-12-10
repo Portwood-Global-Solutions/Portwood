@@ -208,6 +208,21 @@ private class DocGenCurrencyTest {
         );
         System.assertEquals('currency:EUR', DocGenCurrency.stripConvertSegment('currency:EUR'), 'strip is a no-op');
 
+        // #548 — :convert and :iso are trailing modifiers in either order
+        System.assertEquals(true, DocGenCurrency.wantsConversion('currency:EUR:convert:iso'), 'convert then iso');
+        System.assertEquals(true, DocGenCurrency.wantsConversion('currency:EUR:iso:convert'), 'iso then convert');
+        System.assertEquals(false, DocGenCurrency.wantsConversion('currency:EUR:iso'), 'iso alone');
+        System.assertEquals(
+            'currency:EUR:iso',
+            DocGenCurrency.stripConvertSegment('currency:EUR:convert:iso'),
+            'strip keeps iso'
+        );
+        System.assertEquals(
+            'currency:EUR:iso',
+            DocGenCurrency.stripConvertSegment('currency:EUR:iso:convert'),
+            'strip trailing convert'
+        );
+
         System.assertEquals('EUR', DocGenCurrency.explicitTargetIso('currency:EUR:convert'), 'explicit ISO');
         System.assertEquals(null, DocGenCurrency.explicitTargetIso('currency:auto'), 'auto has no explicit ISO');
         System.assertEquals(null, DocGenCurrency.explicitTargetIso('currency:auto=X__c'), 'auto=Field either');

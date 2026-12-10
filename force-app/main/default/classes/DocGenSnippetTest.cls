@@ -276,6 +276,32 @@ private class DocGenSnippetTest {
     }
 
     @IsTest
+    static void giantLoopTagBetweenRowsKeepsHeaderRow() {
+        String source = '<table><thead><tr><th>Name</th></tr></thead><tbody><!--{#Contacts}--><tr><td>{LastName}</td></tr><!--{/Contacts}--></tbody></table>';
+        Integer open = source.indexOf('{#Contacts}');
+        Integer rowStart = DocGenGiantQueryAssembler.giantLoopRowStart(source, open);
+        System.assertEquals(source.indexOf('<!--{#Contacts}'), rowStart);
+        String shell = DocGenGiantQueryAssembler.replaceGiantLoopTableTail(
+            source,
+            open,
+            rowStart,
+            source.indexOf('</table>', open)
+        );
+        System.assertEquals('<table><thead><tr><th>Name</th></tr></thead><tbody>{ROWS}</table>', shell);
+
+        String inRow = '<table><tr><th>Name</th></tr><tr>{#Contacts}<td>{LastName}</td>{/Contacts}</tr></table>';
+        Integer inOpen = inRow.indexOf('{#Contacts}');
+        System.assertEquals(
+            inRow.lastIndexOf('<tr', inOpen),
+            DocGenGiantQueryAssembler.giantLoopRowStart(inRow, inOpen)
+        );
+
+        String bare = '<table><tr><th>Name</th></tr>{#Contacts}<tr><td>{LastName}</td></tr>{/Contacts}</table>';
+        Integer bareOpen = bare.indexOf('{#Contacts}');
+        System.assertEquals(bareOpen, DocGenGiantQueryAssembler.giantLoopRowStart(bare, bareOpen));
+    }
+
+    @IsTest
     static void giantRowsUseHtmlContextForSharedRichText() {
         create('rich-row', '<p>{Description}</p>');
         String rendered = DocGenService.renderLoopBodyForRecords(

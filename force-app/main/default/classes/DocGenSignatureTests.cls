@@ -583,6 +583,51 @@ private class DocGenSignatureTests {
         System.assertNotEquals(null, templates);
     }
 
+    @IsTest
+    static void testSignatureTemplatePickerFiltersInactiveAndWrongObject() {
+        Account account = [SELECT Id FROM Account LIMIT 1];
+        DocGen_Template__c activeAccount = new DocGen_Template__c(
+            Name = 'Active Account for Sender',
+            Type__c = 'HTML',
+            Output_Format__c = 'PDF',
+            Base_Object_API__c = 'Account',
+            Is_Active__c = true
+        );
+        DocGen_Template__c inactiveAccount = new DocGen_Template__c(
+            Name = 'Inactive Account for Sender',
+            Type__c = 'HTML',
+            Output_Format__c = 'PDF',
+            Base_Object_API__c = 'Account',
+            Is_Active__c = false
+        );
+        DocGen_Template__c activeContact = new DocGen_Template__c(
+            Name = 'Active Contact for Sender',
+            Type__c = 'HTML',
+            Output_Format__c = 'PDF',
+            Base_Object_API__c = 'Contact',
+            Is_Active__c = true
+        );
+        insert new List<DocGen_Template__c>{ activeAccount, inactiveAccount, activeContact };
+
+        Test.startTest();
+        Set<Id> recordTemplateIds = new Map<Id, DocGen_Template__c>(
+                DocGenSignatureSenderController.getDocGenTemplatesForRecord(account.Id)
+            )
+            .keySet();
+        Set<Id> globalTemplateIds = new Map<Id, DocGen_Template__c>(
+                DocGenSignatureSenderController.getDocGenTemplates()
+            )
+            .keySet();
+        Test.stopTest();
+
+        Assert.isTrue(recordTemplateIds.contains(activeAccount.Id));
+        Assert.isFalse(recordTemplateIds.contains(inactiveAccount.Id));
+        Assert.isFalse(recordTemplateIds.contains(activeContact.Id));
+        Assert.isTrue(globalTemplateIds.contains(activeAccount.Id));
+        Assert.isTrue(globalTemplateIds.contains(activeContact.Id));
+        Assert.isFalse(globalTemplateIds.contains(inactiveAccount.Id));
+    }
+
     // =========================================================================
     // Setup Controller — Signature Settings
     // =========================================================================
@@ -4311,6 +4356,143 @@ private class DocGenSignatureTests {
 
         System.assertEquals('Signed', result[0].get('status'));
         System.assertNotEquals(null, result[0].get('signedValue'), 'Date should be auto-filled');
+    }
+
+    // #549 — the auto Date is stamped in the signer's browser time zone, not the site guest's GMT.
+    @isTest
+    static void testSignPlacement_dateUsesSignerTimeZone() {
+        DocGen_Signer__c signer = getTestSigner();
+        DocGen_Signature_Request__c req = getTestRequest();
+        signer.PIN_Verified_At__c = System.now();
+        Database.update(signer, AccessLevel.SYSTEM_MODE);
+        DocGen_Signature_Placement__c plc = new DocGen_Signature_Placement__c(
+            Signer__c = signer.Id,
+            Signature_Request__c = req.Id,
+            Document_Index__c = 0,
+            Sequence_Order__c = 1,
+            Placement_Type__c = 'Date',
+            Status__c = 'Pending',
+            Tag_Text__c = '{@Signature_Signer:1:Date}'
+        );
+        insert plc;
+
+        String signerToken = [SELECT Secure_Token__c FROM DocGen_Signer__c WHERE Id = :signer.Id].Secure_Token__c;
+        // UTC+14 — always a different calendar day from the UTC-11 zone below, so this proves the
+        // signer's zone was used rather than the running user's.
+        String zone = 'Pacific/Kiritimati';
+
+        Test.startTest();
+        DocGenSignatureController.signPlacement(signerToken, plc.Id, zone);
+        Test.stopTest();
+
+        DocGen_Signature_Placement__c saved = [
+            SELECT Signed_Value__c, Signed_At__c
+            FROM DocGen_Signature_Placement__c
+            WHERE Id = :plc.Id
+        ];
+        System.assertEquals(
+            saved.Signed_At__c.format('MMMM d, yyyy', zone),
+            saved.Signed_Value__c,
+            'Date must be formatted in the signer time zone'
+        );
+        System.assertNotEquals(
+            saved.Signed_At__c.format('MMMM d, yyyy', 'Pacific/Pago_Pago'),
+            saved.Signed_Value__c,
+            'Date must not be formatted in an unrelated zone'
+        );
+    }
+
+    // A {@Signature_X:1:Date:local} placement prints the date in the signer's browser locale.
+    @isTest
+    static void testSignPlacement_dateLocalUsesSignerLocale() {
+        DocGen_Signer__c signer = getTestSigner();
+        DocGen_Signature_Request__c req = getTestRequest();
+        signer.PIN_Verified_At__c = System.now();
+        Database.update(signer, AccessLevel.SYSTEM_MODE);
+        DocGen_Signature_Placement__c plc = new DocGen_Signature_Placement__c(
+            Signer__c = signer.Id,
+            Signature_Request__c = req.Id,
+            Document_Index__c = 0,
+            Sequence_Order__c = 1,
+            Placement_Type__c = 'Date',
+            Date_Format__c = 'local',
+            Status__c = 'Pending',
+            Tag_Text__c = '{@Signature_Signer:1:Date:local}'
+        );
+        insert plc;
+
+        String signerToken = [SELECT Secure_Token__c FROM DocGen_Signer__c WHERE Id = :signer.Id].Secure_Token__c;
+
+        Test.startTest();
+        DocGenSignatureController.signPlacement(signerToken, plc.Id, 'Europe/London|en-GB');
+        Test.stopTest();
+
+        DocGen_Signature_Placement__c saved = [
+            SELECT Signed_Value__c, Signed_At__c
+            FROM DocGen_Signature_Placement__c
+            WHERE Id = :plc.Id
+        ];
+        System.assertEquals(
+            DocGenSignatureDateFormatter.format(saved.Signed_At__c, 'Europe/London', 'en-GB', null),
+            saved.Signed_Value__c,
+            'Local Date placement must use the signer locale'
+        );
+        System.assert(
+            Pattern.matches('\\d{1,2} [A-Z][a-z]+ \\d{4}', saved.Signed_Value__c),
+            'en-GB prints day-first long form, got: ' + saved.Signed_Value__c
+        );
+    }
+
+    // The tag's date-format suffix is parsed onto the placement; unknown tokens are ignored.
+    @isTest
+    static void testParseSignaturePlacements_dateFormatSuffix() {
+        List<DocGenSignatureSenderController.PlacementInfo> placements = DocGenSignatureSenderController.parseSignaturePlacements(
+            '{@Signature_Buyer:1:Date} {@Signature_Buyer:2:Date:local} {@Signature_Buyer:3:Date:en_gb:inline}' +
+            ' {@Signature_Buyer:4:Date:xx-YY} {@Signature_Buyer:5:Full:local}'
+        );
+        System.assertEquals(5, placements.size());
+        System.assertEquals(null, placements[0].dateFormat, 'No suffix keeps the default format');
+        System.assertEquals('local', placements[1].dateFormat);
+        System.assertEquals('en-GB', placements[2].dateFormat, 'Locale code is normalized');
+        System.assert(placements[2].renderInline, ':inline still applies alongside a date format');
+        System.assertEquals(null, placements[3].dateFormat, 'Unsupported locale is ignored');
+        System.assertEquals(null, placements[4].dateFormat, 'Date format applies to Date placements only');
+    }
+
+    // #549 — the finalized document prints the stored signer-zone date, not Signed_At__c
+    // re-formatted in whichever user runs finalization.
+    @isTest
+    static void testBuildPlacementText_dateUsesStoredSignerValue() {
+        DocGen_Signer__c signer = getTestSigner();
+        DocGen_Signature_Request__c req = getTestRequest();
+
+        DocGen_Signature_Placement__c plc = new DocGen_Signature_Placement__c(
+            Signer__c = signer.Id,
+            Signature_Request__c = req.Id,
+            Placement_Type__c = 'Date',
+            Status__c = 'Signed',
+            Signed_Value__c = 'November 13, 2026',
+            Signed_At__c = Datetime.newInstanceGmt(2026, 11, 14, 3, 38, 51),
+            Tag_Text__c = '{@Signature_Signer:1:Date}'
+        );
+        insert plc;
+
+        Test.startTest();
+        DocGenSignatureService.StampResult xmlResult = DocGenSignatureService.stampSignaturesInXml(
+            '<w:t>{@Signature_Signer:1:Date}</w:t>',
+            '<rels/>',
+            '<types/>',
+            new List<DocGenSignatureService.SignerImageData>(),
+            new List<DocGen_Signature_Placement__c>{ plc }
+        );
+        String html = DocGenSignatureService.stampSignaturesInHtml(
+            '<p>{@Signature_Signer:1:Date}</p>',
+            new List<DocGen_Signature_Placement__c>{ plc }
+        );
+        Test.stopTest();
+
+        System.assertEquals('<w:t>November 13, 2026</w:t>', xmlResult.documentXml);
+        System.assertEquals('<p>November 13, 2026</p>', html);
     }
 
     @isTest
