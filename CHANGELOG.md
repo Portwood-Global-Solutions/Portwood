@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Generate Document Flow action validates Record ID when Save to Record is true (#709).**
+  Supplying **JSON Data** with **Save to Record = True** and a blank **Record ID**
+  previously passed validation, rendered the document, and then threw an unhandled
+  `REQUIRED_FIELD_MISSING` (`LinkedEntityId`) exception when inserting the
+  `ContentDocumentLink`, crashing the Flow and failing every request in a bulk batch.
+  `DocGenFlowAction.generateDocument` now validates up front that **Record ID** is provided
+  whenever **Save to Record** is true (even when **JSON Data** is supplied), returning
+  `Success = false` with a readable **Error Message** without stopping other items in a
+  bulk batch, and clarifies the **Record ID** input description in Flow Builder.
+  [Issue #709](https://github.com/Portwood-Global-Solutions/Portwood/issues/709)
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage

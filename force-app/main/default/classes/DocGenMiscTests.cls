@@ -537,6 +537,86 @@ private class DocGenMiscTests {
         System.assertEquals(0, linkCount, 'Document must NOT be linked when saveToRecord=false');
     }
 
+    @IsTest
+    static void testFlowAction_jsonData_saveToRecord_true_withoutRecordId_failsCleanly() {
+        TestDataFactory.attachRealDocxToTestTemplate();
+        DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+
+        DocGenFlowAction.Request req = new DocGenFlowAction.Request();
+        req.templateId = tpl.Id;
+        req.jsonData = '{"Name":"Repro Co"}';
+        req.saveToRecord = true;
+        req.recordId = null;
+
+        Integer beforeCvCount = [SELECT COUNT() FROM ContentVersion];
+        Test.startTest();
+        List<DocGenFlowAction.Response> responses = DocGenFlowAction.generateDocument(
+            new List<DocGenFlowAction.Request>{ req }
+        );
+        Test.stopTest();
+
+        System.assertEquals(1, responses.size());
+        System.assertEquals(
+            false,
+            responses[0].success,
+            'Blank recordId with saveToRecord=true must return success=false'
+        );
+        System.assert(
+            responses[0].errorMessage != null && responses[0].errorMessage.contains('Record ID'),
+            'Error message must name Record ID: ' + responses[0].errorMessage
+        );
+        System.assertEquals(null, responses[0].contentDocumentId, 'Must not render a file when validation fails');
+        System.assertEquals(beforeCvCount, [SELECT COUNT() FROM ContentVersion], 'No ContentVersion should be created');
+    }
+
+    @IsTest
+    static void testFlowAction_jsonData_saveToRecord_true_withoutRecordId_bulkIsolatesFailure() {
+        TestDataFactory.attachRealDocxToTestTemplate();
+        DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+        Account acc = TestDataFactory.getTestAccount();
+
+        DocGenFlowAction.Request invalidReq = new DocGenFlowAction.Request();
+        invalidReq.templateId = tpl.Id;
+        invalidReq.jsonData = '{"Name":"Invalid Row"}';
+        invalidReq.saveToRecord = true;
+        invalidReq.recordId = null;
+
+        DocGenFlowAction.Request validReq = new DocGenFlowAction.Request();
+        validReq.templateId = tpl.Id;
+        validReq.jsonData = '{"Name":"Valid Row"}';
+        validReq.saveToRecord = true;
+        validReq.recordId = acc.Id;
+
+        Test.startTest();
+        List<DocGenFlowAction.Response> responses = DocGenFlowAction.generateDocument(
+            new List<DocGenFlowAction.Request>{ invalidReq, validReq }
+        );
+        Test.stopTest();
+
+        System.assertEquals(2, responses.size());
+        System.assertEquals(false, responses[0].success, 'Invalid request should fail cleanly');
+        System.assert(
+            responses[0].errorMessage != null && responses[0].errorMessage.contains('Record ID'),
+            'Invalid request should explain Record ID requirement: ' + responses[0].errorMessage
+        );
+        System.assertEquals(
+            true,
+            responses[1].success,
+            'Valid sibling request must still succeed: ' + responses[1].errorMessage
+        );
+        System.assertNotEquals(
+            null,
+            responses[1].contentDocumentId,
+            'Valid sibling should still return ContentDocumentId'
+        );
+        Integer linkCount = [
+            SELECT COUNT()
+            FROM ContentDocumentLink
+            WHERE LinkedEntityId = :acc.Id AND ContentDocumentId = :responses[1].contentDocumentId
+        ];
+        System.assert(linkCount > 0, 'Valid sibling document should still attach to its record');
+    }
+
     // Regression: GitHub #90 — standard recordId path (no JSON Data) must honor saveToRecord=false.
     @IsTest
     static void testFlowAction_recordId_saveToRecord_false_doesNotAttach() {
