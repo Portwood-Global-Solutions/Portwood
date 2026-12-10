@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Email Templates help text now displays merge token names (#711).** In **Portwood
+  Command Hub → Email Templates**, the help text under **Merge tokens for this email**
+  previously left out `{SignerName}`, `{ActionButton}`, `{DocumentInfo}`, `{SecurityNote}`,
+  `{VerificationCode}`, `{CompanyName}`, and `{BrandColor}` because LWC parsed those literal
+  braces as undefined component property bindings. The braces in `docGenEmailTemplates.html` are
+  now entity-escaped so every token name renders visibly in both **Portwood layout** and
+  **Full custom HTML** modes.
+  [Issue #711](https://github.com/Portwood-Global-Solutions/Portwood/issues/711)
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage

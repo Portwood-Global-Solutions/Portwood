@@ -165,13 +165,15 @@
                                 <lightning-badge key={tok} label={tok} class="slds-m-right_xx-small"></lightning-badge>
                             </template>
                             <p class="slds-text-body_small slds-text-color_weak slds-p-top_xx-small">
-                                Type a token (e.g. {SignerName}) into the subject or body. {ActionButton},
-                                {DocumentInfo}, {SecurityNote} and {VerificationCode} are rendered as branded blocks.
+                                Type a token (e.g. &#123;SignerName&#125;) into the subject or body.
+                                &#123;ActionButton&#125;, &#123;DocumentInfo&#125;, &#123;SecurityNote&#125; and
+                                &#123;VerificationCode&#125; are rendered as branded blocks.
                             </p>
                             <template if:true={isFullHtml}>
                                 <p class="slds-text-body_small slds-text-color_weak slds-p-top_xx-small">
                                     Full HTML mode: your markup is the entire email — Portwood adds no header/footer.
-                                    Reference org values with {CompanyName} and {BrandColor} if you want them.
+                                    Reference org values with &#123;CompanyName&#125; and &#123;BrandColor&#125; if you
+                                    want them.
                                 </p>
                             </template>
                         </div>
