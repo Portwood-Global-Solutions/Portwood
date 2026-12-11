@@ -5421,14 +5421,18 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         result.put('extendedStatus', job.ExtendedStatus);
 
         if (job.Status == 'Completed' && job.NumberOfErrors == 0) {
-            Datetime floor = requestedAt == null ? Datetime.now().addMinutes(-10) : requestedAt.addSeconds(-5);
+            // The file THIS job saved, found by the label DocGenPdfSaveQueueable puts
+            // on it (#664). Not "the newest PDF on the record since requestedAt": two
+            // generations on one record at once both matched that, so both callers
+            // downloaded whichever file finished last. requestedAt is no longer read;
+            // it stays in the signature for existing callers.
+            String jobMarker = DocGenPdfSaveQueueable.jobMarker(jobId);
             /* code-analyzer-suppress ApexFlsViolation */
             List<ContentVersion> generated = [
                 SELECT Id, Title, CreatedDate
                 FROM ContentVersion
-                WHERE FirstPublishLocationId = :recordId AND FileExtension = 'pdf' AND CreatedDate >= :floor
+                WHERE FirstPublishLocationId = :recordId AND FileExtension = 'pdf' AND ReasonForChange = :jobMarker
                 WITH SYSTEM_MODE
-                ORDER BY CreatedDate DESC
                 LIMIT 1
             ];
             if (!generated.isEmpty()) {
