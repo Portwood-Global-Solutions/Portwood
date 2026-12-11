@@ -6,7 +6,7 @@ Make one document per record without opening every record yourself.
 
 1. Open **Portwood → Bulk Generation**.
 2. Select the template.
-3. Choose a saved filter or enter a **SOQL Condition**. For the fictional Accounts in this guide:
+3. Choose **SOQL filter** and enter a condition or load a saved filter. For the fictional Accounts in this guide:
 
     ```sql
     Name IN ('Northstar Bikes', 'Willow and Pine', 'Bluebird Studio')
@@ -19,14 +19,18 @@ Make one document per record without opening every record yourself.
 8. Click **Run Bulk Generation**.
 9. Review the job and its files when processing finishes.
 
-Enter the condition that follows the main query's `WHERE`. For an Account template, this example selects households with a Contact in California.
+To use a saved report, choose **Salesforce report**, search by name, and select a tabular report containing the template object's record ID column. Click **Preview Report Records** to see the number of distinct eligible records after the template filter. If Salesforce truncates the report, you can narrow its filters or confirm generation from the first 2,000 rows. Choose **Merge PDFs in Browser** to stream those records into one PDF.
+
+The condition is the filter only. Do not start it with `SELECT` or the word `WHERE`.
+
+To select records by their child records, use an `IN` or `NOT IN` subquery. For an Account template, this selects households that have a Contact in California:
 
 ```sql
 RecordType.DeveloperName = 'HH_Account'
 AND Id IN (SELECT AccountId FROM Contact WHERE MailingState = 'CA')
 ```
 
-Use your org's record type developer name. Salesforce supports up to two top-level `IN` or `NOT IN` subqueries joined by `AND`. The count also applies the selected template's saved Record Filter.
+Use your org's record type developer name. Join subqueries to the rest of the filter with `AND`, not `OR`, and keep them outside parentheses. A filter can use at most two subqueries. The count also applies the selected template's saved Record Filter.
 
 Filters can traverse supported standard lookups as well as custom relationships. For example, use `RecordType.DeveloperName = 'Partner_Account'`, `Owner.Email = 'owner@example.com'`, or a custom `Account__r.Region__c = 'West'` condition when those fields are available on the selected object. The same relationship rule applies to child-record filters. If the object has no Record Types, or a Record Type value is malformed, the validation message explains the issue. Keep the filter to conditions the builder allows; unknown fields and disallowed SOQL keywords remain rejected.
 
@@ -58,9 +62,9 @@ Choose **Sort By** and **Direction** before running. This controls processing an
 
 #### Print double-sided
 
-For Print-Ready Packet or Combined + Individual, turn on **Duplex Padding** when each document should start on the front of a sheet. Portwood adds a blank page after odd-length documents in the combined packet. Individual files are left unpadded.
+For Print-Ready Packet, Combined + Individual, or Merge PDFs in Browser, turn on **Duplex Padding** when each document should start on the front of a sheet. Portwood adds a blank page after odd-length documents in the combined packet. Individual files are left unpadded.
 
-Duplex packets have a size estimate based on the sample record. Large images or embedded fonts can reduce how many documents fit in one packet. Split large runs or choose Individual Files when the estimate or job asks for it.
+Server-side duplex packets have a size estimate based on the sample record. Large images or embedded fonts can reduce how many documents fit in one packet. Split large runs or choose Individual Files when the estimate or job asks for it.
 
 #### Save a filter for next time
 

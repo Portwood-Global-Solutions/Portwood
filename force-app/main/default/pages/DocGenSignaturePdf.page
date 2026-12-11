@@ -478,6 +478,7 @@
                     display: flex;
                     flex-direction: column;
                     height: calc(100vh - 2rem);
+                    height: calc(100dvh - 2rem);
                 }
 
                 /* Top bar */
@@ -528,14 +529,37 @@
                     background: #525659;
                     border-left: 1px solid #e5e5e5;
                     border-right: 1px solid #e5e5e5;
-                    min-height: 360px;
+                    min-height: 0;
                     position: relative;
                     text-align: center;
+                    touch-action: pan-x pan-y;
+                    overflow-anchor: none;
+                }
+                .pdf-zoom-controls {
+                    display: flex;
+                    flex-shrink: 0;
+                    justify-content: center;
+                    align-items: center;
+                    gap: 0.5rem;
+                    padding: 0.25rem;
+                    background: #fff;
+                }
+                .pdf-zoom-controls .btn {
+                    min-width: 44px;
+                    min-height: 44px;
+                    padding: 0.25rem 0.65rem;
+                }
+                .pdf-zoom-controls .btn:disabled {
+                    cursor: default;
+                    opacity: 0.55;
+                }
+                .pdf-viewer .dg-page-frame {
+                    margin: 12px auto;
                 }
                 /* PDF.js impl: one positioned wrap per page holding its canvas + chips. */
                 .pdf-viewer .dg-page-wrap {
                     position: relative;
-                    margin: 12px auto;
+                    transform-origin: top left;
                     background: #fff;
                     box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
                 }
@@ -840,28 +864,27 @@
                     box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
                 }
 
-                @media (max-width: 640px) {
+                @media (max-width: 640px), (pointer: coarse) and (max-height: 640px) {
                     .page-wrapper {
                         padding: 0;
                         justify-content: flex-start;
                     }
                     .pdf-wrapper {
-                        height: auto;
-                        min-height: 100vh;
+                        height: 100vh;
+                        height: 100dvh;
+                        min-height: 0;
                         border-radius: 0;
-                    }
-                    .pdf-viewer {
-                        min-height: 60vh;
                     }
                     .pdf-header {
                         padding: 0.75rem 1rem;
                     }
                     .pdf-action-bar {
                         padding: 0.75rem 1rem;
-                        position: sticky;
-                        bottom: 0;
-                        z-index: 100;
+                        gap: 0.4rem 0.75rem;
                         border-top: 3px solid #0176d3;
+                    }
+                    .pdf-action-bar .signer-context {
+                        flex: 1 0 100%;
                     }
                     .sig-card {
                         padding: 1.25rem;
@@ -946,8 +969,24 @@
                             <span id="pdf-role-badge" class="role-badge" style="display: none"></span>
                         </div>
 
+                        <div class="pdf-zoom-controls" role="group" aria-label="Document zoom">
+                            <button
+                                id="pdf-zoom-out"
+                                class="btn"
+                                type="button"
+                                aria-label="Zoom out"
+                                disabled="disabled"
+                            >
+                                &minus;
+                            </button>
+                            <button id="pdf-zoom-fit" class="btn" type="button" disabled="disabled">Fit width</button>
+                            <button id="pdf-zoom-in" class="btn" type="button" aria-label="Zoom in" disabled="disabled">
+                                +
+                            </button>
+                            <output id="pdf-zoom-level" aria-live="polite">100%</output>
+                        </div>
                         <!-- DocGenPdfViewer.render() renders into this container. -->
-                        <div class="pdf-viewer" id="pdf-viewer-container">
+                        <div class="pdf-viewer" id="pdf-viewer-container" tabindex="0" aria-label="Signing document">
                             <div class="spinner-container"><div class="spinner"></div></div>
                         </div>
 
@@ -1177,7 +1216,7 @@
                     var ZOOM_WATCH_MS = 400;
 
                     var pdfjsLib = null; // resolved ESM module (cached after first import)
-                    // { pageNum, viewport, textContent, wrapEl, pdfPage, canvas, ratio, task, pendingRatio }
+                    // { pageNum, viewport, textContent, wrapEl, frame, pdfPage, canvas, ratio, task, pendingRatio }
                     var pages = [];
                     var ready = false;
                     var docPageCount = 1;
@@ -1185,6 +1224,9 @@
                     var zoomListening = false;
                     var zoomWatch = null; // interval id while pinch-zoomed
                     var viewerEl = null;
+                    var documentZoom = 1;
+                    var MAX_DOCUMENT_ZOOM = 5;
+                    var ZOOM_STEP = 1.25;
                     var lastViewKey = '';
                     var lastMovedAt = 0;
                     var refreshedViewKey = ''; // view the last refresh evaluated
@@ -1235,7 +1277,7 @@
                     // small pages don't blow up past native resolution.
                     function fitScale(page, containerEl) {
                         var base = page.getViewport({ scale: 1 });
-                        var avail = Math.max(320, (containerEl.clientWidth || 640) - 28);
+                        var avail = Math.max(1, (containerEl.clientWidth || 640) - 28);
                         return Math.min(MAX_SCALE, avail / base.width);
                     }
 
@@ -1270,7 +1312,7 @@
                     // (the visual viewport, which pinch-zoom shrinks)?
                     function inView(entry) {
                         var r = entry.wrapEl.getBoundingClientRect();
-                        var box = entry.wrapEl.parentNode ? entry.wrapEl.parentNode.getBoundingClientRect() : r;
+                        var box = viewerEl ? viewerEl.getBoundingClientRect() : r;
                         var vv = window.visualViewport;
                         var left = Math.max(box.left, vv ? vv.offsetLeft : 0);
                         var top = Math.max(box.top, vv ? vv.offsetTop : 0);
@@ -1335,7 +1377,7 @@
                             var base = backingRatio(entry.viewport, docPageCount);
                             var target = entry.ratio;
                             if (visible.indexOf(entry) >= 0) {
-                                target = zoomedRatio(entry.viewport, base, dpr, zoom, allowance);
+                                target = zoomedRatio(entry.viewport, base, dpr, zoom * displayScale(entry), allowance);
                             } else if (entry.ratio > base * (1 + ZOOM_MIN_CHANGE)) {
                                 target = base; // left the view: hand its zoom pixels back
                             }
@@ -1366,6 +1408,8 @@
                             window.scrollX,
                             window.scrollY,
                             viewerEl ? viewerEl.scrollTop : 0,
+                            viewerEl ? viewerEl.scrollLeft : 0,
+                            documentZoom,
                             vv ? vv.offsetLeft : 0,
                             vv ? vv.offsetTop : 0,
                             pinchZoom()
@@ -1403,19 +1447,160 @@
                         }, ZOOM_WATCH_MS);
                     }
 
+                    // Fit follows the current viewer width, but the stored viewport and
+                    // signature-chip coordinates stay in their original PDF.js units.
+                    function displayScale(entry) {
+                        return viewerEl
+                            ? (documentZoom * fitScale(entry.pdfPage, viewerEl)) / entry.viewport.scale
+                            : documentZoom;
+                    }
+
+                    function sizePage(entry) {
+                        var scale = displayScale(entry);
+                        entry.frame.style.width = entry.viewport.width * scale + 'px';
+                        entry.frame.style.height = entry.viewport.height * scale + 'px';
+                        entry.wrapEl.style.transform = 'scale(' + scale + ')';
+                    }
+
+                    function updateZoomControls() {
+                        var out = document.getElementById('pdf-zoom-out');
+                        var fit = document.getElementById('pdf-zoom-fit');
+                        var zoomIn = document.getElementById('pdf-zoom-in');
+                        if (!out || !fit || !zoomIn) return;
+                        out.disabled = !ready || documentZoom === 1;
+                        fit.disabled = !ready || documentZoom === 1;
+                        zoomIn.disabled = !ready || documentZoom === MAX_DOCUMENT_ZOOM;
+                        document.getElementById('pdf-zoom-level').textContent = Math.round(documentZoom * 100) + '%';
+                    }
+
+                    function zoomDocument(scale, clientX, clientY) {
+                        if (!ready || !viewerEl) return;
+                        var next = Math.max(1, Math.min(MAX_DOCUMENT_ZOOM, scale));
+                        if (next === documentZoom) return;
+                        var box = viewerEl.getBoundingClientRect();
+                        var x = clientX == null ? box.left + box.width / 2 : clientX;
+                        var y = clientY == null ? box.top + box.height / 2 : clientY;
+                        var anchor = pages.find(function (entry) {
+                            var bounds = entry.wrapEl.getBoundingClientRect();
+                            return y >= bounds.top && y <= bounds.bottom;
+                        });
+                        var before = anchor && anchor.wrapEl.getBoundingClientRect();
+                        var ratio = next / documentZoom;
+                        documentZoom = next;
+                        pages.forEach(sizePage);
+                        if (before) {
+                            var after = anchor.wrapEl.getBoundingClientRect();
+                            viewerEl.scrollLeft += after.left + (x - before.left) * ratio - x;
+                            viewerEl.scrollTop += after.top + (y - before.top) * ratio - y;
+                        }
+                        updateZoomControls();
+                        scheduleRefresh();
+                    }
+
+                    function wireDocumentZoom(containerEl) {
+                        var spread = 0;
+                        function distance(touches) {
+                            return Math.hypot(
+                                touches[0].clientX - touches[1].clientX,
+                                touches[0].clientY - touches[1].clientY
+                            );
+                        }
+                        containerEl.addEventListener(
+                            'touchstart',
+                            function (e) {
+                                spread = e.touches.length === 2 ? distance(e.touches) : 0;
+                            },
+                            { passive: true }
+                        );
+                        containerEl.addEventListener(
+                            'touchmove',
+                            function (e) {
+                                if (e.touches.length !== 2 || !spread) return;
+                                e.preventDefault();
+                                var touches = e.touches;
+                                var nextSpread = distance(touches);
+                                if (!nextSpread) return;
+                                zoomDocument(
+                                    (documentZoom * nextSpread) / spread,
+                                    (touches[0].clientX + touches[1].clientX) / 2,
+                                    (touches[0].clientY + touches[1].clientY) / 2
+                                );
+                                spread = nextSpread;
+                            },
+                            { passive: false }
+                        );
+                        ['touchend', 'touchcancel'].forEach(function (name) {
+                            containerEl.addEventListener(name, function () {
+                                spread = 0;
+                            });
+                        });
+                        ['gesturestart', 'gesturechange'].forEach(function (name) {
+                            containerEl.addEventListener(
+                                name,
+                                function (e) {
+                                    e.preventDefault();
+                                },
+                                { passive: false }
+                            );
+                        });
+                        containerEl.addEventListener(
+                            'wheel',
+                            function (e) {
+                                if (!e.ctrlKey && !e.metaKey) return;
+                                e.preventDefault();
+                                zoomDocument(documentZoom * Math.exp(-e.deltaY / 100), e.clientX, e.clientY);
+                            },
+                            { passive: false }
+                        );
+                        containerEl.addEventListener('keydown', function (e) {
+                            if (e.target !== containerEl || e.ctrlKey || e.metaKey || e.altKey) return;
+                            if (e.key === '+' || e.key === '=') zoomDocument(documentZoom * ZOOM_STEP);
+                            else if (e.key === '-') zoomDocument(documentZoom / ZOOM_STEP);
+                            else if (e.key === '0') zoomDocument(1);
+                            else return;
+                            e.preventDefault();
+                        });
+                        [
+                            [
+                                'pdf-zoom-out',
+                                function () {
+                                    zoomDocument(documentZoom / ZOOM_STEP);
+                                }
+                            ],
+                            [
+                                'pdf-zoom-fit',
+                                function () {
+                                    zoomDocument(1);
+                                }
+                            ],
+                            [
+                                'pdf-zoom-in',
+                                function () {
+                                    zoomDocument(documentZoom * ZOOM_STEP);
+                                }
+                            ]
+                        ].forEach(function (control) {
+                            var button = document.getElementById(control[0]);
+                            if (button) button.addEventListener('click', control[1]);
+                        });
+                    }
+
                     function listenForZoom(containerEl) {
                         viewerEl = containerEl;
                         if (zoomListening) {
                             return;
                         }
                         zoomListening = true;
+                        wireDocumentZoom(containerEl);
                         if (window.visualViewport) {
                             window.visualViewport.addEventListener('resize', scheduleRefresh);
                             window.visualViewport.addEventListener('scroll', scheduleRefresh);
                         }
-                        window.addEventListener('resize', scheduleRefresh); // browser zoom changes devicePixelRatio
-                        // On a phone the viewer isn't height-bound, so the document scrolls; on a
-                        // desktop the viewer box does. Either brings different pages into view.
+                        window.addEventListener('resize', function () {
+                            pages.forEach(sizePage);
+                            scheduleRefresh(); // browser zoom changes devicePixelRatio
+                        });
+                        // The outer document can still scroll when browser zoom is used.
                         window.addEventListener('scroll', scheduleRefresh, { passive: true });
                         containerEl.addEventListener('scroll', scheduleRefresh, { passive: true });
                     }
@@ -1438,24 +1623,30 @@
                             canvas.style.width = viewport.width + 'px';
                             canvas.style.height = viewport.height + 'px';
                             wrap.appendChild(canvas);
-                            containerEl.appendChild(wrap);
+                            var frame = document.createElement('div');
+                            frame.className = 'dg-page-frame';
+                            frame.appendChild(wrap);
+                            containerEl.appendChild(frame);
                             return page
                                 .render({ canvasContext: canvas.getContext('2d'), viewport: renderViewport })
                                 .promise.then(function () {
                                     return page.getTextContent();
                                 })
                                 .then(function (tc) {
-                                    pages.push({
+                                    var entry = {
                                         pageNum: pageNum,
                                         viewport: viewport,
                                         textContent: tc,
                                         wrapEl: wrap,
+                                        frame: frame,
                                         pdfPage: page,
                                         canvas: canvas,
                                         ratio: ratio,
                                         task: null,
                                         pendingRatio: ratio
-                                    });
+                                    };
+                                    sizePage(entry);
+                                    pages.push(entry);
                                 });
                         });
                     }
@@ -1527,10 +1718,21 @@
                     }
 
                     return {
+                        // showMessage(containerEl, text) — replace the viewer's content with a
+                        // status line (e.g. load progress). The page script lives outside this
+                        // module, so it must call this rather than the private helper (#576).
+                        showMessage: function (containerEl, text) {
+                            if (containerEl) showMessage(containerEl, text);
+                        },
                         // render(base64, containerEl) — see contract header above.
                         // Returns a Promise that resolves when every page is painted.
-                        render: function (base64, containerEl) {
+                        // failureMessage (optional): with no base64, show this instead of the
+                        // generic "Document unavailable." + Experience Cloud hint — used when
+                        // the server says why (e.g. the document is too large, #576).
+                        render: function (base64, containerEl, failureMessage) {
                             ready = false;
+                            documentZoom = 1;
+                            updateZoomControls();
                             pages.forEach(function (p) {
                                 if (p.task) {
                                     p.task.cancel();
@@ -1538,6 +1740,10 @@
                             });
                             pages = [];
                             if (!containerEl) {
+                                return Promise.resolve();
+                            }
+                            if (!base64 && failureMessage) {
+                                showMessage(containerEl, failureMessage);
                                 return Promise.resolve();
                             }
                             if (!base64) {
@@ -1586,6 +1792,7 @@
                                         return a.pageNum - b.pageNum;
                                     });
                                     ready = true;
+                                    updateZoomControls();
                                     // #413 — sharpen on pinch/browser zoom; also picks up a zoom
                                     // the signer applied while a long document was still loading.
                                     listenForZoom(containerEl);
@@ -2087,33 +2294,138 @@
                     }
 
                     // ===== PDF LOAD + RENDER (via DocGenPdfViewer) =====
+                    // #576 — the PDF arrives in base64 chunks (getSourcePdfChunk) so no single
+                    // remoting response nears the 15 MB cap. Chunk boundaries are multiples
+                    // of 4 characters, so joining the chunks rebuilds the exact base64. A
+                    // small PDF is one chunk: one call, as before.
                     function loadPdf() {
                         var containerEl = document.getElementById('pdf-viewer-container');
-                        Visualforce.remoting.Manager.invokeAction(
-                            '{!$RemoteAction.DocGenSignatureController.getSourcePdfBase64}',
-                            token,
-                            function (result, event) {
-                                if (event.status && result && result.base64) {
-                                    // Keep the bytes for client-side compositing at finish.
-                                    sourcePdfBase64 = result.base64;
-                                    sourcePdfRevision = result.pdfRevision != null ? Number(result.pdfRevision) : null;
-                                    // The viewer module owns rendering — the page never touches
-                                    // blobs/iframes/PDF.js directly. Once painted, try to set up
-                                    // the guided sign-spot overlay (no-op when there are no
-                                    // placements — the single-modal flow stays in effect).
-                                    DocGenPdfViewer.render(result.base64, containerEl)
-                                        .then(function () {
-                                            initGuidedOverlay();
-                                        })
-                                        .catch(function () {
-                                            /* render error already shown by the viewer */
-                                        });
-                                } else {
-                                    DocGenPdfViewer.render(null, containerEl);
+                        fetchSourcePdf(containerEl, 0, function (result) {
+                            if (result && result.base64) {
+                                // Keep the bytes for client-side compositing at finish.
+                                sourcePdfBase64 = result.base64;
+                                sourcePdfRevision = result.pdfRevision != null ? Number(result.pdfRevision) : null;
+                                // The viewer module owns rendering — the page never touches
+                                // blobs/iframes/PDF.js directly. Once painted, try to set up
+                                // the guided sign-spot overlay (no-op when there are no
+                                // placements — the single-modal flow stays in effect).
+                                DocGenPdfViewer.render(result.base64, containerEl)
+                                    .then(function () {
+                                        initGuidedOverlay();
+                                    })
+                                    .catch(function () {
+                                        /* render error already shown by the viewer */
+                                    });
+                            } else if (result && result.errorCode === 'TOO_LARGE' && result.error) {
+                                // Say why, instead of the Experience Cloud hint (#206), which
+                                // would send the admin after the wrong cause.
+                                DocGenPdfViewer.render(null, containerEl, result.error);
+                            } else {
+                                DocGenPdfViewer.render(null, containerEl);
+                            }
+                        });
+                    }
+
+                    // Fetches every chunk and calls done({base64, pdfRevision}) or done(errorResult).
+                    // Chunk 0 says how many chunks there are; the rest are then fetched in
+                    // parallel (each call re-reads the file server-side, so one-at-a-time was
+                    // the slow part). restarts: how many times the source changed under us
+                    // (another signer finished between chunk calls); start over, not forever.
+                    function fetchSourcePdf(containerEl, restarts, onDone) {
+                        // Called at most once per attempt, even if a callback below throws.
+                        var finished = false;
+                        function done(value) {
+                            if (finished) return;
+                            finished = true;
+                            onDone(value);
+                        }
+                        function fetchChunk(index) {
+                            return new Promise(function (resolve, reject) {
+                                Visualforce.remoting.Manager.invokeAction(
+                                    '{!$RemoteAction.DocGenSignatureController.getSourcePdfChunk}',
+                                    token,
+                                    index,
+                                    function (result, event) {
+                                        if (!event.status) {
+                                            console.error(
+                                                'Portwood: document chunk ' + index + ' failed',
+                                                event.message
+                                            );
+                                            reject({ result: null });
+                                            return;
+                                        }
+                                        if (!result || !result.base64) {
+                                            reject({ result: result });
+                                            return;
+                                        }
+                                        resolve(result);
+                                    },
+                                    { escape: false, buffer: false, timeout: 120000 }
+                                );
+                            });
+                        }
+                        fetchChunk(0)
+                            .then(function (first) {
+                                var count = Number(first.chunkCount) || 1;
+                                if (count === 1) {
+                                    return { first: first, parts: [first.base64] };
                                 }
-                            },
-                            { escape: false, buffer: false, timeout: 120000 }
-                        );
+                                var loaded = 1;
+                                var progress = function () {
+                                    // The viewer's helper — this script can't see its private one.
+                                    DocGenPdfViewer.showMessage(
+                                        containerEl,
+                                        'Loading document… ' + Math.round((loaded / count) * 100) + '%'
+                                    );
+                                };
+                                progress();
+                                var rest = [];
+                                for (var i = 1; i < count; i++) {
+                                    rest.push(
+                                        fetchChunk(i).then(function (r) {
+                                            loaded++;
+                                            progress();
+                                            return r;
+                                        })
+                                    );
+                                }
+                                return Promise.all(rest).then(function (others) {
+                                    var parts = [first.base64];
+                                    for (var j = 0; j < others.length; j++) {
+                                        if (others[j].sourceKey !== first.sourceKey) {
+                                            throw { restart: true };
+                                        }
+                                        parts.push(others[j].base64);
+                                    }
+                                    return { first: first, parts: parts };
+                                });
+                            })
+                            .then(function (loadedPdf) {
+                                var base64 = loadedPdf.parts.join('');
+                                var expected = loadedPdf.first.totalChars;
+                                if (expected != null && base64.length !== Number(expected)) {
+                                    console.error('Portwood: document chunks did not add up', base64.length, expected);
+                                    done(null);
+                                    return;
+                                }
+                                done({ base64: base64, pdfRevision: loadedPdf.first.pdfRevision });
+                            })
+                            .catch(function (err) {
+                                if (err && err.restart) {
+                                    if (restarts < 2) {
+                                        finished = true;
+                                        fetchSourcePdf(containerEl, restarts + 1, onDone);
+                                    } else {
+                                        done(null);
+                                    }
+                                    return;
+                                }
+                                if (!err || err.result === undefined) {
+                                    // A script error, not a server answer — never fail silently.
+                                    console.error('Portwood: document load failed', err);
+                                }
+                                done(err && err.result !== undefined ? err.result : null);
+                            });
                     }
 
                     // ===== GUIDED SIGN-SPOT OVERLAY =====
@@ -2358,7 +2670,7 @@
                             '{!$RemoteAction.DocGenSignatureController.signPlacement}',
                             token,
                             spot.placement.id,
-                            '',
+                            signerDateContext(),
                             function (placements, event) {
                                 if (!event.status) {
                                     // Don't strand the signer — show the manual modal
@@ -2511,6 +2823,27 @@
                                 { escape: false }
                             );
                         });
+                    }
+
+                    // The signer's date context, "<IANA time zone>|<browser locale>" (e.g.
+                    // 'Europe/London|en-GB'), sent as the value of an auto Date placement. The zone
+                    // picks the signer's calendar day instead of the site guest user's GMT day (#549);
+                    // the locale picks the format when the tag asks for it ({@Signature_X:1:Date:local}).
+                    // Either part is blank when the browser can't say; the server validates both.
+                    function signerDateContext() {
+                        var zone = '';
+                        var locale = '';
+                        try {
+                            zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+                        } catch (e) {
+                            /* zone is best-effort */
+                        }
+                        try {
+                            locale = (navigator.languages && navigator.languages[0]) || navigator.language || '';
+                        } catch (e2) {
+                            /* locale is best-effort */
+                        }
+                        return zone + '|' + locale;
                     }
 
                     // Build a timestamp matching the server audit format
@@ -3270,41 +3603,103 @@
                                 });
                             })
                             .then(function (outBytes) {
-                                var outB64 = bytesToB64(outBytes);
-                                var ua = navigator.userAgent || 'Unknown';
-                                return new Promise(function (resolve, reject) {
-                                    var saveArguments = [
-                                        sourcePdfRevision == null
-                                            ? '{!$RemoteAction.DocGenSignatureController.saveCompositedSignedPdf}'
-                                            : '{!$RemoteAction.DocGenSignatureController.savePreparedSignedPdf}',
-                                        token,
-                                        outB64,
-                                        consentGiven,
-                                        capturedIp,
-                                        ua,
-                                        formFieldJson != null ? formFieldJson : '{}'
-                                    ];
-                                    if (sourcePdfRevision != null) saveArguments.push(sourcePdfRevision);
-                                    saveArguments.push(
-                                        function (result, event) {
-                                            if (!event.status || !result || result.success === false) {
-                                                reject(
-                                                    new Error(
-                                                        (result && result.message) || event.message || 'Save failed'
-                                                    )
-                                                );
-                                                return;
-                                            }
-                                            resolve(result);
-                                        },
-                                        { escape: false, buffer: false, timeout: 120000 }
-                                    );
-                                    Visualforce.remoting.Manager.invokeAction.apply(
-                                        Visualforce.remoting.Manager,
-                                        saveArguments
-                                    );
-                                });
+                                return saveSignedPdf(bytesToB64(outBytes), consentGiven, formFieldJson, btn);
                             });
+                    }
+
+                    // #576 — one remoting REQUEST can carry far less than a response
+                    // ("Input too long." on a ~6 MB PDF). Must match
+                    // DocGenSignatureController.UPLOAD_CHUNK_CHARS (a multiple of 4).
+                    var UPLOAD_CHUNK_CHARS = 2000000;
+
+                    function remotingPromise(args) {
+                        return new Promise(function (resolve, reject) {
+                            args.push(
+                                function (result, event) {
+                                    if (!event.status || !result || result.success === false) {
+                                        reject(new Error((result && result.message) || event.message || 'Save failed'));
+                                        return;
+                                    }
+                                    resolve(result);
+                                },
+                                { escape: false, buffer: false, timeout: 120000 }
+                            );
+                            Visualforce.remoting.Manager.invokeAction.apply(Visualforce.remoting.Manager, args);
+                        });
+                    }
+
+                    function newUploadId() {
+                        var bytes = new Uint8Array(16);
+                        (window.crypto || window.msCrypto).getRandomValues(bytes);
+                        var hex = '';
+                        for (var i = 0; i < bytes.length; i++) {
+                            hex += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
+                        }
+                        return hex;
+                    }
+
+                    // Sends the signed PDF and finalizes. A PDF that fits one request takes
+                    // the original single-call path; a larger one is staged in chunks, then
+                    // finalized by saveStagedSignedPdf (same server-side finalize).
+                    function saveSignedPdf(outB64, consentGiven, formFieldJson, btn) {
+                        var ua = navigator.userAgent || 'Unknown';
+                        var ffJson = formFieldJson != null ? formFieldJson : '{}';
+                        if (outB64.length <= UPLOAD_CHUNK_CHARS) {
+                            var saveArguments = [
+                                sourcePdfRevision == null
+                                    ? '{!$RemoteAction.DocGenSignatureController.saveCompositedSignedPdf}'
+                                    : '{!$RemoteAction.DocGenSignatureController.savePreparedSignedPdf}',
+                                token,
+                                outB64,
+                                consentGiven,
+                                capturedIp,
+                                ua,
+                                ffJson
+                            ];
+                            if (sourcePdfRevision != null) saveArguments.push(sourcePdfRevision);
+                            return remotingPromise(saveArguments);
+                        }
+
+                        var uploadId = newUploadId();
+                        var chunkCount = Math.ceil(outB64.length / UPLOAD_CHUNK_CHARS);
+                        var chain = Promise.resolve();
+                        // Finalize reads the staged parts back by Id: a guest's title search
+                        // cannot see the files it staged (#616).
+                        var partIds = [];
+                        for (var c = 0; c < chunkCount; c++) {
+                            (function (index) {
+                                chain = chain.then(function () {
+                                    if (btn) {
+                                        btn.textContent = 'Uploading… ' + Math.round((index / chunkCount) * 100) + '%';
+                                    }
+                                    return remotingPromise([
+                                        '{!$RemoteAction.DocGenSignatureController.stageSignedPdfChunk}',
+                                        token,
+                                        uploadId,
+                                        index,
+                                        chunkCount,
+                                        outB64.substring(index * UPLOAD_CHUNK_CHARS, (index + 1) * UPLOAD_CHUNK_CHARS)
+                                    ]).then(function (staged) {
+                                        partIds[index] = staged && staged.partId;
+                                        return staged;
+                                    });
+                                });
+                            })(c);
+                        }
+                        return chain.then(function () {
+                            if (btn) btn.textContent = 'Signing…';
+                            return remotingPromise([
+                                '{!$RemoteAction.DocGenSignatureController.saveStagedSignedPdf}',
+                                token,
+                                uploadId,
+                                partIds,
+                                consentGiven,
+                                capturedIp,
+                                ua,
+                                ffJson,
+                                sourcePdfRevision
+                            ]);
+                        });
                     }
 
                     function openPlacementCapture(spot, forceModal, openNext) {
@@ -3939,7 +4334,9 @@
                         if (type === 'Date') {
                             activeSpot.imageData = null;
                             activeSpot.value = '';
-                            serverValue = '';
+                            // A Date carries no typed value — send the signer's time zone and
+                            // locale so the server stamps their local date (#549) in their format.
+                            serverValue = signerDateContext();
                         } else if (drew) {
                             activeSpot.imageData = DrawPad.toPng();
                             activeSpot.value = null;

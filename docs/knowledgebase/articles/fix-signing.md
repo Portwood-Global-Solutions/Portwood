@@ -23,6 +23,10 @@ For Experience Cloud, check **Administration → Preferences → Let guest users
 
 Classic Salesforce Sites do not use that particular Experience Cloud preference.
 
+#### The signer sees that the document is too large to sign online
+
+A document sent for signature can be up to **8 MB**. Larger documents are refused when you send them, with a message that gives the document's size. A request sent before Portwood 3.66 with a larger document shows the signer that it is too large to sign online. Reduce the size or number of images in the template, for example by compressing full-page images, or split it into smaller documents, then send a new request. Uploaded PDFs have their own, lower limit of 2 MB.
+
 #### The link expired or was already used
 
 Open the request's status. A resend replaces unsigned signers' old links; a revoke invalidates them; a completed signer cannot sign again. Send the person the newest valid link through the intended workflow rather than copying an old invitation.

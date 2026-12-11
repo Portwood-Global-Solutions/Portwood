@@ -1,4 +1,22 @@
-/** Validates and composes the WHERE fragment for a user-mode bulk selector. */
+/**
+ * Validates and composes the WHERE fragment for a user-mode bulk selector when it
+ * contains a semi-join or anti-join (#600), e.g.
+ *
+ *     RecordType.DeveloperName = 'HH_Account'
+ *       AND Id IN (SELECT AccountId FROM Contact WHERE Email != null)
+ *
+ * The keyword blocklist in DocGenBulkController.sanitizeCondition() rejects any
+ * fragment containing SELECT, so these filters were refused outright. Relaxing the
+ * blocklist is not enough on its own: SOQL only allows a semi-join in the TOP-LEVEL
+ * WHERE expression, and the bulk pipeline parenthesises the job condition before
+ * ANDing the template's Record_Filter__c onto it — which nests the semi-join and
+ * fails at query time. So this class parses the fragment instead of pattern-
+ * matching it: every token is either a Schema-validated field path, a literal, or
+ * grammar, and semi-joins are hoisted to the top level when two fragments combine.
+ *
+ * Only fragments that contain a sub-select take this path (see hasSubquery);
+ * every other condition keeps the blocklist path it has always used.
+ */
 public with sharing class DocGenBulkCondition {
     private static final Integer MAX_GROUP_DEPTH = 20;
     private static final Integer MAX_RELATIONSHIP_HOPS = 5;
@@ -53,6 +71,47 @@ public with sharing class DocGenBulkCondition {
         'NOT LIKE'
     };
     private static final Set<String> ESCAPES = new Set<String>{ '\\', '\'', '"', 'n', 'r', 't', 'b', 'f', '_', '%' };
+
+    private static final Pattern QUOTED_LITERAL = Pattern.compile('\'(?:[^\'\\\\]|\\\\.)*\'');
+    private static final Pattern SUB_SELECT = Pattern.compile('(?i)\\bSELECT\\s');
+
+    /**
+     * True when a fragment contains a sub-select outside a quoted literal. Callers
+     * route only these fragments through validate()/combine(); everything else keeps
+     * the existing keyword-blocklist path, so filters that worked before behave
+     * exactly as they did.
+     */
+    public static Boolean hasSubquery(String condition) {
+        if (String.isBlank(condition)) {
+            return false;
+        }
+        String unquoted = QUOTED_LITERAL.matcher(condition).replaceAll('\'\'');
+        return SUB_SELECT.matcher(unquoted).find();
+    }
+
+    /**
+     * The one routing rule every bulk path shares (#542, #600). Filters with a sub-select
+     * are parsed by combine(), which keeps semi-joins at the top level. Every other filter
+     * keeps the keyword blocklist it has always used and is parenthesised before joining,
+     * so shipped filters with date functions (CALENDAR_YEAR) or currency literals
+     * (USD5000) keep working.
+     */
+    public static String combineRouted(String objectName, String jobCondition, String templateCondition) {
+        if (hasSubquery(jobCondition) || hasSubquery(templateCondition)) {
+            return combine(objectName, jobCondition, templateCondition);
+        }
+        String job = String.isBlank(jobCondition) ? null : DocGenBulkController.sanitizeConditionInternal(jobCondition);
+        String tf = String.isBlank(templateCondition)
+            ? null
+            : DocGenBulkController.sanitizeConditionInternal(templateCondition);
+        if (String.isBlank(tf)) {
+            return job;
+        }
+        if (String.isBlank(job)) {
+            return '(' + tf + ')';
+        }
+        return '(' + job + ') AND (' + tf + ')';
+    }
 
     public static String validate(String objectName, String condition) {
         return combine(objectName, condition, null);

@@ -34,6 +34,7 @@ import {
     safeColor,
     hexToRgba,
     safeUrl,
+    signerDateContext,
     MAX_COMPOSITE_BASE64_CHARS
 } from './signerCore';
 import { createDrawPad } from './drawPad';
@@ -484,6 +485,11 @@ export default class DocGenFlowSigner extends LightningElement {
                 this._loadLibs()
             ]).then((r) => [r[0], r[1]]);
             if (!this._alive) return;
+            if (src && src.errorCode === 'TOO_LARGE' && src.error) {
+                // #576 — over the signing size limit: say so, don't offer a pointless retry.
+                this._fail('error', src.error, false, "This document can't be signed here");
+                return;
+            }
             if (!src || !src.base64) {
                 this._fail('error', 'The document could not be loaded. Please try again, or contact the sender.', true);
                 return;
@@ -966,7 +972,13 @@ export default class DocGenFlowSigner extends LightningElement {
 
     async _autoDate(spot, openNext) {
         try {
-            const placements = await signPlacement({ token: this._token, placementId: spot.placement.id, value: '' });
+            // A Date carries no typed value — send the signer's time zone and locale so the server
+            // stamps their local date (#549) in their format when the tag asks for it.
+            const placements = await signPlacement({
+                token: this._token,
+                placementId: spot.placement.id,
+                value: signerDateContext()
+            });
             this._syncPlacements(placements);
             spot.signed = true;
             spot.imageData = null;

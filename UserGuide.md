@@ -73,6 +73,7 @@ Choose a task to get started. You can make your first document, set up Portwood 
 - **Keep your team organized**
     - [Save changes and return to an earlier version](#template-versions)
     - [Organize and limit template choices](#organize-templates)
+    - [Edit a template from its record page](#template-record-page)
     - [Move a template between orgs](#move-templates)
     - [Migrate your Portwood setup between orgs](#migrate-configuration)
     - [Give people the right access](#manage-access)
@@ -269,7 +270,7 @@ Use a Salesforce administrator who can install packages and assign permission se
 
 Open the [Portwood listing on Salesforce AppExchange](https://appexchange.salesforce.com/appxListingDetail?listingId=5a580bd8-2745-41e5-b62c-c495957857d3) for the managed package. Choose the production org or sandbox where you want to install it.
 
-Sign in to the intended org. Choose **Install for Admins Only**, then complete Salesforce's installation prompts. When installation finishes, open **Setup → Installed Packages** and find **Portwood**. The current release is **3.65.0**.
+Sign in to the intended org. Choose **Install for Admins Only**, then complete Salesforce's installation prompts. When installation finishes, open **Setup → Installed Packages** and find **Portwood**. The current release is **3.66.0**.
 
 #### 2. License the people who will use Portwood
 
@@ -834,6 +835,31 @@ Use Excel or PowerPoint when the recipient needs a spreadsheet or slide deck. Bo
 7. Open it in Excel. Check formulas, shifted rows, formatting, and any macros.
 
 Use one repeating region per row. With several Contacts, the example row expands down; rows below it move down. With no Contacts, the repeating row is removed.
+
+Formulas follow the rows the loop adds. Write the formula for the single example row:
+
+- A formula on the loop row is copied to each new row and points at that row. `=B2*C2` in D2 becomes `=B3*C3` in D3, and so on.
+- A total below the loop grows to cover every new row. `=SUM(D2:D2)` or `=SUM(D2)` becomes `=SUM(D2:D4)` for three lines. `AVERAGE`, `MIN`, `MAX`, `COUNT` and `SUBTOTAL` work the same way.
+- An absolute reference such as `$A$1` keeps pointing at the same cell, for example a tax rate above the table.
+- Table column names such as `Sales[FY2026]` are left as written. A formula on another sheet that points at the loop rows is not adjusted.
+
+The workbook recalculates when it opens, so the totals are always current.
+
+Set up the rest of the sheet for the single example row too. It follows the new rows:
+
+- A merged cell, conditional format or dropdown list on the loop row is repeated on every new row.
+- An Excel table or filter that includes the loop row grows to include every new row.
+- The print area grows, and print titles stay on their rows.
+- A chart that plots the loop row's cells plots every new row.
+- Frozen rows that include the loop grow with it.
+- Page breaks, hyperlinks, charts and images below the loop move down with their rows.
+
+A cell that contains only one number field, such as `{Amount}` or `{Quantity}`, becomes a real number in the workbook. Formulas such as `=SUM(B2:B20)` add it up, and the number format you set on that cell in the template is applied. To control how the number looks, format the cell in Excel rather than in the tag. These stay text:
+
+- a formatted tag, such as `{Amount:#,##0}` or `{Amount:currency}`
+- a number with other text in the same cell, such as `Qty: {Quantity}`
+- a text field that only looks like a number, such as an Account Number of `00123`
+- a number with more than 15 significant digits, which Excel would round
 
 Image tags, shared-asset images, chart-tag images, and rich-text formatting are not supported like they are in Word/PDF output. Choose Word or HTML when those are essential.
 
@@ -1484,6 +1510,16 @@ Only approved faces become available for new selections. Upload regular, bold, a
 - **HTML source:** Copy the face's verified font tag from its detail panel and use it in a quoted inline `style` attribute. API-name tags such as `{%font:poppins-bold}` remain portable across environments.
 - **Imported Word/HTML:** Portwood can match an approved face to the declared family, weight, and style. Check the generated PDF to confirm the match.
 
+#### Fonts from a Static Resource in the Designer preview
+
+An imported HTML template can load a font from your org's Static Resources with an `@font-face` rule. The Designer preview loads that font from the Lightning domain, so it shows correctly even when the rule uses the full `https://<your-domain>.my.salesforce.com/resource/...` address.
+
+- The saved template keeps the address exactly as you wrote it. Only the preview changes it.
+- The preview does not load font addresses that point at another org or an outside website. It shows a fallback font for those instead.
+- Embedded `data:` fonts and relative `/resource/...` addresses load as before.
+
+The preview only shows how the page looks. Check the generated PDF too, and use an approved face when the PDF must use the font.
+
 #### Replace or stop using a face
 
 Retire a face to remove it from new selections while preserving existing template revisions. Retired faces can be deleted when they are no longer needed. Do not delete one until you have checked the templates that depend on it.
@@ -1647,6 +1683,25 @@ For a packet that needs signatures, use the [template signing workflow](#sign-te
 
 Use [Merge PDFs in Flow](#merge-pdfs-flow) to create a Salesforce File from existing file versions and return its IDs to an automation.
 
+#### Automatically include PDFs from a template
+
+Open an existing template and select **PDF Attachments**. Find a Salesforce File
+by name, choose its exact PDF version, and add it before or after the generated
+document. Use the arrows to set the order on each side, then select **Save PDF
+Attachments**.
+
+Standard PDF generation in Runner and the **Generate Document** Flow action
+include every configured file. A later upload to the same Salesforce File does
+not change the pinned version. The generating user needs access to each file,
+and generation stops if a required file is unavailable or cannot be merged.
+The native merger's size limits apply to the complete packet. Giant Query PDF
+output does not support template attachments. For one-off Flow additions, use
+the **Portwood: Merge PDFs** action on the generated file.
+
+The configuration belongs to the template record and applies when switching
+between versions of that record. Configure the PDF files again when moving a
+template to another org.
+
 _Document users · 5 min read_
 
 **Next:** [Send a template for signature](#sign-template) · [Make documents for many records](#bulk-generation)
@@ -1667,6 +1722,8 @@ Give people a short action such as **Generate Quote**, **Preview Brief**, or **E
 1. Open **Portwood → Buttons → New Button**.
 2. Choose the object and template.
 3. Choose the label, active setting, optional record types, title, and save-to-record behavior.
+    - **Record Types** lists every active record type of the object, including ones not assigned to your profile, because button rules apply to everyone in the org. Move the record types the button should appear for into **Show button for**. Leave it empty to show the button on every record type. Inactive record types are not listed.
+
 4. Choose **Delivery mode**:
 
 | Mode                   | The user gets                       |
@@ -1775,7 +1832,7 @@ Make one document per record without opening every record yourself.
 
 1. Open **Portwood → Bulk Generation**.
 2. Select the template.
-3. Choose a saved filter or enter a **SOQL Condition**. For the fictional Accounts in this guide:
+3. Choose **SOQL filter** and enter a condition or load a saved filter. For the fictional Accounts in this guide:
 
     ```sql
     Name IN ('Northstar Bikes', 'Willow and Pine', 'Bluebird Studio')
@@ -1788,14 +1845,18 @@ Make one document per record without opening every record yourself.
 8. Click **Run Bulk Generation**.
 9. Review the job and its files when processing finishes.
 
-Enter the condition that follows the main query's `WHERE`. For an Account template, this example selects households with a Contact in California.
+To use a saved report, choose **Salesforce report**, search by name, and select a tabular report containing the template object's record ID column. Click **Preview Report Records** to see the number of distinct eligible records after the template filter. If Salesforce truncates the report, you can narrow its filters or confirm generation from the first 2,000 rows. Choose **Merge PDFs in Browser** to stream those records into one PDF.
+
+The condition is the filter only. Do not start it with `SELECT` or the word `WHERE`.
+
+To select records by their child records, use an `IN` or `NOT IN` subquery. For an Account template, this selects households that have a Contact in California:
 
 ```sql
 RecordType.DeveloperName = 'HH_Account'
 AND Id IN (SELECT AccountId FROM Contact WHERE MailingState = 'CA')
 ```
 
-Use your org's record type developer name. Salesforce supports up to two top-level `IN` or `NOT IN` subqueries joined by `AND`. The count also applies the selected template's saved Record Filter.
+Use your org's record type developer name. Join subqueries to the rest of the filter with `AND`, not `OR`, and keep them outside parentheses. A filter can use at most two subqueries. The count also applies the selected template's saved Record Filter.
 
 Filters can traverse supported standard lookups as well as custom relationships. For example, use `RecordType.DeveloperName = 'Partner_Account'`, `Owner.Email = 'owner@example.com'`, or a custom `Account__r.Region__c = 'West'` condition when those fields are available on the selected object. The same relationship rule applies to child-record filters. If the object has no Record Types, or a Record Type value is malformed, the validation message explains the issue. Keep the filter to conditions the builder allows; unknown fields and disallowed SOQL keywords remain rejected.
 
@@ -1827,9 +1888,9 @@ Choose **Sort By** and **Direction** before running. This controls processing an
 
 #### Print double-sided
 
-For Print-Ready Packet or Combined + Individual, turn on **Duplex Padding** when each document should start on the front of a sheet. Portwood adds a blank page after odd-length documents in the combined packet. Individual files are left unpadded.
+For Print-Ready Packet, Combined + Individual, or Merge PDFs in Browser, turn on **Duplex Padding** when each document should start on the front of a sheet. Portwood adds a blank page after odd-length documents in the combined packet. Individual files are left unpadded.
 
-Duplex packets have a size estimate based on the sample record. Large images or embedded fonts can reduce how many documents fit in one packet. Split large runs or choose Individual Files when the estimate or job asks for it.
+Server-side duplex packets have a size estimate based on the sample record. Large images or embedded fonts can reduce how many documents fit in one packet. Split large runs or choose Individual Files when the estimate or job asks for it.
 
 #### Save a filter for next time
 
@@ -2007,6 +2068,8 @@ If the agreement uses a shared clause, place the snippet tag in the template, th
 
 Use `Initials` for initials and `DatePick` for a date the signer chooses. Use `:inline` as a final suffix when you intentionally want a compact mark instead of the default signature card.
 
+In **Edit Template**, set a default signing order, signed document title, or link expiration for single-template requests. The sender can change any of these when preparing a request. Leave the title blank to use the template name, or leave expiration blank to use the organization setting.
+
 #### Send a request
 
 1. Open the Salesforce record and find **Portwood Signature Sender**.
@@ -2078,6 +2141,20 @@ On the signing page you can edit the typed name with ink still on the pad. The d
 **Date signed** fields fill automatically. A **Date picker** field needs a date you select.
 
 ![The signer can type or draw in the signature dialog before moving to the next field](docs/images/userguide/v3.60/signer-enter-signature.png)
+
+#### Zoom the document
+
+Zoom changes only the document. The **Decline** and signing buttons stay the same size and remain on screen, so you can act without zooming back out.
+
+| To                         | On a phone or tablet      | On a computer                                             |
+| -------------------------- | ------------------------- | --------------------------------------------------------- |
+| Zoom in or out             | Pinch inside the document | Choose **+** or **−**, or hold Ctrl/Command and wheel     |
+| Return to the page's width | Choose **Fit width**      | Choose **Fit width**, or click the document and press `0` |
+| Move around a zoomed page  | Drag with one finger      | Scroll inside the document                                |
+
+The zoom level appears beside the buttons. The document can zoom up to 500%. Zooming does not move your signature fields: each one still lands at the same spot on the signed document.
+
+If you need everything on the page larger, including the buttons, your browser's own zoom still works.
 
 #### After signing
 
@@ -2590,10 +2667,12 @@ Ask a signer for a PO number, selected date, acknowledgement, or other informati
 2. Click **Add Field**.
 3. Set the **Label** and **Type**: text, number, date, checkbox, or picklist. Supply choices for a picklist.
 4. Choose **Required** if the signer must answer.
-5. Copy the generated **Merge Tag**. Its stable key uses letters, numbers, and underscores.
+5. Set the **Merge Tag Key** or keep the generated key, then copy the tag. Keys must be unique and use letters, numbers, and underscores.
 6. Choose **On Certificate** if the answer should appear on the completion certificate.
 7. To update Salesforce after signing, select a suitable **Mapped Field** on the related record and enable **Write Back**.
 8. Save the intended version and test a practice signing request.
+
+The **Label** is what signers see. Changing it keeps the merge tag intact. If you change the **Merge Tag Key**, use **Save as New Version**. Portwood updates references in HTML and Canvas drafts. For a template uploaded in another format, update the tags in the source file and upload it before saving. Open signing requests keep their original field definitions.
 
 #### Place the answer
 
@@ -2683,6 +2762,26 @@ If your data comes from a JSON file or another Flow, [build the illustrated Gene
 
 **You are done when:** One qualifying change creates the intended file, and an unrelated later edit does not create another copy.
 
+#### Keep one file and add a new version each time
+
+By default, every run creates a new file. To keep one file and add a new version to it instead, fill in **Save as New Version Of** with the existing file's **Content Document ID**. It starts with `069`; a Content Version ID, starting with `068`, also works.
+
+1. Leave **Save as New Version Of** blank on the first run, so the action creates the file.
+2. Store the returned **Content Document ID** somewhere the next run can read it, such as a text field on the record.
+3. On later runs, set **Save as New Version Of** to that stored ID. It takes an ID, not `True`.
+4. Keep the Decision on **Success** from the recipe above. A wrong ID returns **Success = False** with an **Error Message**; it does not stop the Flow.
+
+| Error Message says                               | What to check                                                                   |
+| ------------------------------------------------ | ------------------------------------------------------------------------------- |
+| `is not a valid file ID`                         | The input holds something other than an ID, such as `True` or a file name       |
+| `is a … ID, not a file ID`                       | The input holds a record ID, such as the Account's, instead of the file's       |
+| `no file found with ID`                          | The file was deleted, or the running user cannot see it                         |
+| `you don't have permission to add a new version` | The running user can view the file but is not its owner or a Collaborator on it |
+
+The action returns the same **Content Document ID** and the **Content Version ID** of the version it just made. The record's Files list shows one entry with the newest version. Open the file and select **View File Details** to see earlier versions under **Version History**. With **Save to Record = True**, the action also attaches the file to the record if it is not attached yet. Each new version takes the generated **Document Title**.
+
+**You are done when:** Two runs leave one file on the record, and its Version History lists two versions.
+
 #### Email the generated file
 
 Use the returned **Content Version ID** with the supported attachment input of Salesforce's Send Email action. Verify the attachment ID type expected by that action. Preview and test with an inbox you control before enabling customer delivery.
@@ -2747,7 +2846,7 @@ When producing a combined PDF for double-sided printing, the action's **Duplex P
 
 #### Offer a browser download from Flow
 
-Set **Merge PDFs in Browser** to **True** and leave **Duplex Padding** off. Store **Job ID** and **Merged PDF Download URL** from the result. The URL opens the authenticated download page for the job. The job and private PDFs belong to the Flow running user. Start the job in the user context intended to receive the download. Give that user the link after the job is ready so they can open it in a browser, assemble the pages, and save the PDF. The other bulk output settings apply to the existing server-side modes.
+Set **Merge PDFs in Browser** to **True** and enable **Duplex Padding** if each document should start on the front of a sheet. Store **Job ID** and **Merged PDF Download URL** from the result. The URL opens the authenticated download page for the job. The job and private PDFs belong to the Flow running user. Start the job in the user context intended to receive the download. Give that user the link after the job is ready so they can open it in a browser, assemble the pages, and save the PDF. The other bulk output settings apply to the existing server-side modes.
 
 _Flow builders · 6 min read_
 
@@ -3282,7 +3381,63 @@ Merged record and field access still matters. If template definitions themselves
 
 _Template administrators · 5 min read_
 
-**Next:** [Give people the right access](#manage-access) · [Save changes and return to an earlier version](#template-versions)
+**Next:** [Give people the right access](#manage-access) · [Save changes and return to an earlier version](#template-versions) · [Edit a template from its record page](#template-record-page)
+
+---
+
+<a id="template-record-page"></a>
+
+### Edit a template from its record page
+
+Edit a template on its own record page, with the same editor the Command Hub uses.
+
+**Before you start:** You are a Salesforce administrator who can edit and activate Lightning record pages. Portwood ships the **Portwood Template Editor** component but no record page, so you add it once.
+
+#### Add the editor to the Portwood Template page
+
+1. Open any Portwood template record. From the **Portwood Templates** tab, click a template name.
+2. Open Salesforce's **Setup** gear and choose **Edit Page**.
+3. In Lightning App Builder's component list, search for **Portwood Template Editor**.
+4. Drag it into a **wide** region of the page. The editor needs about 640 pixels. A common layout is a **Template Editor** tab first, with **Details** and **Related** after it.
+5. Click **Save**, then **Activate**. Choose **Assign as Org Default** to give every user this page, or assign it to an app, profile or record type.
+6. Return to the template record and refresh it.
+
+**You are done when:** The template record shows the template's name and type at the top of the editor, with its settings tabs below.
+
+#### Edit and save
+
+The editor has the same tabs as **Edit** in the Command Hub: **Settings**, **Header / Footer**, **Watermark / Background**, **Query Configuration**, **Signer Inputs**, **Copy-Paste Tags**, **Fillable Fields** and **Document & History**. A tab appears only when it applies to the template's type. If the region is too narrow for every tab, the last ones move under **More**. To show them all, place the editor in a full-width region, for example with the **Header and One Region** page template.
+
+1. Change a setting. A bar appears at the bottom of the page: **You have unsaved changes**.
+2. Click **Save as new version**, or press **Ctrl+S**. Each save creates a new version, the same as in the Command Hub.
+3. The record's details and its **Template Versions** related list refresh on their own.
+
+Click **Discard** to return the template to its last saved version. If you leave the page with unsaved changes, Salesforce asks whether to save or discard them.
+
+#### Work with the document
+
+- **Upload a new version:** open **Document & History**, upload the file, then click **Save as new version**.
+- **Activate an older version:** open **Document & History**, preview the version, then choose **Activate This Version**.
+- **Open the designer:** for HTML and Canvas templates, click **Open designer** at the top. Click **Back to template settings** to return.
+- **Test it:** choose a **Sample Record**, then click **Generate test document**. When you have unsaved changes the button reads **Save and generate**, because the document is built from the saved template.
+- **Open in Command Hub:** opens this template's editor in the Command Hub.
+
+#### What other people see
+
+| Who                                              | What they see                                                                                                |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| Portwood Admin                                   | The full editor                                                                                              |
+| Portwood User only                               | A read-only summary: settings, the data it reads, versions and tags to copy, plus **Generate test document** |
+| Anyone on the Salesforce mobile app              | A read-only card. Editing templates needs a desktop browser.                                                 |
+| Anyone, when the component is in a narrow column | The read-only card with **Edit in Command Hub**. Move the component to a wider region to edit.               |
+
+#### If the editor does not appear
+
+Check the page's activation assignments and the user's Portwood permission set. Editing a page for one app does not change the page users see in another app. The component appears in Lightning App Builder only on Portwood Template record pages.
+
+_Salesforce administrators · 5 min read_
+
+**Next:** [Organize and limit template choices](#organize-templates) · [Save changes and return to an earlier version](#template-versions) · [Add Portwood to a record page](#add-to-record-page)
 
 ---
 
@@ -3724,7 +3879,7 @@ _Template builders · 7 min read_
 
 #### First, check which version you have
 
-Ask your Salesforce administrator to open **Setup → Installed Packages** and find **Portwood**. The current release is **3.65.0**. If yours is older, [upgrade in a sandbox](#upgrade-portwood) and try the same record again. If you already upgraded, tell support which version you installed and whether the problem started before or after the upgrade.
+Ask your Salesforce administrator to open **Setup → Installed Packages** and find **Portwood**. The current release is **3.66.0**. If yours is older, [upgrade in a sandbox](#upgrade-portwood) and try the same record again. If you already upgraded, tell support which version you installed and whether the problem started before or after the upgrade.
 
 #### Pick the symptom you see
 
@@ -3762,6 +3917,18 @@ Include:
 Do not post signing tokens, live invitation links, passwords, or sensitive customer documents in a public issue. Use a fictional or sanitized example when sharing publicly.
 
 Use [Portwood support](https://portwood.dev/support) for help with your org or [the community](https://portwood.dev/community) for general usage questions.
+
+#### Report it on GitHub
+
+To report a problem in public, open [a new GitHub issue](https://github.com/Portwood-Global-Solutions/Portwood/issues/new/choose) and pick a form:
+
+| Form             | Use it when                                             | It asks                                                        |
+| ---------------- | ------------------------------------------------------- | -------------------------------------------------------------- |
+| Report a problem | Something went wrong while you were using Portwood      | **What happened?** Optionally, **What did you expect?**        |
+| Suggest an idea  | You wish Portwood could do something new                | **What would you like to do?** Optionally, how you do it today |
+| Ask for help     | You are stuck on a task, a template, or getting started | **Where are you stuck?** Optionally, what you have tried       |
+
+Only the first question is required. Adding your Portwood version, the output format, and a small made-up example helps others reproduce the problem faster. Everything you post is public, so leave out names, customer documents, and Salesforce record links.
 
 _Everyone · 4 min read_
 
@@ -3854,6 +4021,10 @@ After correcting setup, test a fresh request. Moving to another site does not tr
 For Experience Cloud, check **Administration → Preferences → Let guest users view asset files, library files, and CMS content available to the site**. Then confirm guest permissions and test again outside a signed-in Salesforce session.
 
 Classic Salesforce Sites do not use that particular Experience Cloud preference.
+
+#### The signer sees that the document is too large to sign online
+
+A document sent for signature can be up to **8 MB**. Larger documents are refused when you send them, with a message that gives the document's size. A request sent before Portwood 3.66 with a larger document shows the signer that it is too large to sign online. Reduce the size or number of images in the template, for example by compressing full-page images, or split it into smaller documents, then send a new request. Uploaded PDFs have their own, lower limit of 2 MB.
 
 #### The link expired or was already used
 
@@ -4796,6 +4967,37 @@ Append `:format` to a field tag.
 
 Locale defaults: `en_US` → `MM/dd/yyyy`; `en_GB/AU/NZ/IE/IN` → `dd/MM/yyyy`; `de_*`, `ru_*`, `pl_*`, `cs_*`, `hu_*`, `tr_*` → `dd.MM.yyyy`; `fr_*`, `es_*`, `it_*`, `pt_*` → `dd/MM/yyyy`; `nl_*` → `dd-MM-yyyy`; `ja_*` → `yyyy/MM/dd`; `zh_*` and Nordic → `yyyy-MM-dd`; `ko_*` → `yyyy. MM. dd`.
 
+#### Time and time zone formatting
+
+Time fields use the same patterns as dates:
+
+```
+{Start_Time__c}                 2:30 PM (the user's locale clock; 14:30 in a 24-hour locale)
+{Start_Time__c:h:mm a}          2:30 PM
+{Start_Time__c:HH:mm}           14:30
+```
+
+A Time field is a wall-clock time with no time zone, so it always prints exactly as stored.
+
+A Date/Time field prints in the time zone of the person who generates the document. To fix the zone in the template, add `:tz=` at the end of the tag:
+
+```
+{Event_Start__c:MM/dd/yyyy h:mm a z:tz=America/New_York}      12/15/2026 9:30 AM EST
+{Event_Start__c:date:tz=Asia/Tokyo}                           Locale date, in Tokyo
+{Event_Start__c:h:mm a z:tz=@Time_Zone__c}                    Zone read from the record
+{Event_Start__c:h:mm a z:tz=@Account.Time_Zone__c}            Zone read from a related record
+{Event_Start__c:h:mm a z:tz=@Owner.TimeZoneSidKey}            The record owner's zone
+{Event_Start__c:h:mm a z:tz=@Time_Zone__c|America/New_York}   With a fallback zone
+```
+
+How it works and what to know:
+
+- **Use IANA time zone IDs**, such as `America/New_York`, `Europe/Berlin`, `Asia/Kolkata` or `UTC`. IDs are case-sensitive.
+- **`@Field` reads the zone from the record**, so one template prints each customer's local time, in bulk runs too. Inside a loop it reads the row's own field. Add the zone field to the template's query, like any other field. A picklist of valid IDs prevents typos.
+- **An unknown or blank zone never falls back silently.** It uses the `|fallback` zone when there is one, and otherwise fails with an error that names the problem.
+- **Include `z` in the pattern** to print the zone label (EST, IST), so readers always know which zone the time is in.
+- **`:tz=` does not work on Time or Date fields.** A time with no date, or a date with no time, cannot be converted between zones. To convert, store the value in a Date/Time field.
+
 #### Currency formatting
 
 ```
@@ -4811,6 +5013,10 @@ Supported currencies: USD, EUR, GBP, JPY, CNY, CHF, CAD, AUD, INR, KRW, BRL, MXN
 Zero-decimal currencies (JPY, KRW, CLP, VND, HUF, ISK, TWD) format without decimals automatically.
 
 ##### Auto-detecting the currency from the record
+
+Add the `:iso` modifier to show the currency code where the symbol usually appears. For example,
+`{Amount:currency:SEK:iso}` distinguishes SEK from DKK, and `{Amount:currency:auto:de_DE:iso}`
+uses the record's code with German number formatting. `:convert` and `:iso` can go in either order at the end, for example `{Amount:currency:EUR:convert:iso}`.
 
 Use `:currency:auto` when the symbol should follow the **record's own currency** rather than a fixed ISO code — ideal for multi-currency orgs.
 
@@ -5272,6 +5478,19 @@ Grand totals across a child relationship. Works in sync and giant-query paths.
 ```
 
 All five functions support any format suffix (`currency`, `number`, `percent`, custom patterns), including `currency:auto` (see [Auto-detecting the currency from the record](#auto-detecting-the-currency-from-the-record)).
+
+In standard and bulk generation, a footer can summarize the rows of a nested loop. For an Account template with Opportunities and Opportunity Line Items, put the service-date filter in the line-item query. Place the following tags after both closing loops to summarize all matching line items on that account.
+
+| Tag                                                            | Result                                                      |
+| -------------------------------------------------------------- | ----------------------------------------------------------- |
+| `{SUM:Opportunities.OpportunityLineItems.TotalPrice:currency}` | Total price of the matching lines                           |
+| `{AVG:Opportunities.OpportunityLineItems.TotalPrice:currency}` | Average price per matching line with a numeric price        |
+| `{MIN:Opportunities.OpportunityLineItems.TotalPrice}`          | Lowest numeric line price                                   |
+| `{MAX:Opportunities.OpportunityLineItems.TotalPrice}`          | Highest numeric line price                                  |
+| `{COUNT:Opportunities.OpportunityLineItems}`                   | Number of matching lines, including lines with blank prices |
+| `{COUNT:Opportunities.OpportunityLineItems.TotalPrice}`        | Number of matching lines with a numeric price               |
+
+The separate Giant Query batch calculates aggregates on direct fields of its streamed relationship.
 
 **Aggregate fields don't need to be rendered columns** — you can aggregate `UnitPrice` even if your loop table only shows `Product2.Name` and `Quantity`. The resolver validates field names against the child object's schema.
 
@@ -5900,7 +6119,9 @@ See [§10](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/UserG
 {@Signature_Buyer}                  v2 — typed full signature (default)
 {@Signature_Buyer:1:Full}           v3 — role=Buyer, order=1, type=Full signature
 {@Signature_Buyer:1:Initials}       v3 — initials
-{@Signature_Buyer:1:Date}           v3 — auto-filled signed date
+{@Signature_Buyer:1:Date}           v3 — auto-filled signed date ("November 13, 2026")
+{@Signature_Buyer:1:Date:local}     v3 — signed date in each signer's own format ("13 November 2026" in the UK)
+{@Signature_Buyer:1:Date:en-GB}     v3 — signed date in one fixed format for every signer
 {@Signature_Buyer:1:DatePick}       v3 — user-chosen date
 {@Signature_Loan_Officer:2:Full}    Role names with underscores for multi-word
 {@Signature_Buyer:1:Full:inline}    v3 — compact in-place mark, no stamp card (tight layouts)
@@ -5910,6 +6131,21 @@ See [§10](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/UserG
 - **Order**: sequence number per-role (optional, defaults to 1). Used for sequential signing and multi-placement per signer.
 - **Type**: `Full` | `Initials` | `Date` | `DatePick` (optional, defaults to `Full`).
 - **Style** (optional): add `:inline` as a final suffix (e.g. `{@Signature_Buyer:1:Full:inline}`, `{@Signature_Buyer:1:Date:inline}`) to render a **compact in-place mark** instead of the stamp card. See [§10.7.2](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/UserGuide.md#1072-stamp-card-vs-inline--how-a-signature-renders).
+- **Date format** (optional, `Date` only): the signed date is always the signer's own calendar day, in their time zone. A suffix chooses how it is written:
+
+    | Tag                               | Signer's browser | Prints            |
+    | --------------------------------- | ---------------- | ----------------- |
+    | `{@Signature_Buyer:1:Date}`       | any              | November 13, 2026 |
+    | `{@Signature_Buyer:1:Date:local}` | English (US)     | November 13, 2026 |
+    | `{@Signature_Buyer:1:Date:local}` | English (UK)     | 13 November 2026  |
+    | `{@Signature_Buyer:1:Date:local}` | German           | 13. November 2026 |
+    | `{@Signature_Buyer:1:Date:en-GB}` | any              | 13 November 2026  |
+    - `:local` follows the signer's **browser language setting**, not the country they are in. A UK signer whose browser is set to US English gets the US format.
+    - Dates are always written in **long form** with the month spelled out, so readers in other countries can't misread 03/04 as 3 April or March 4.
+    - Supported languages: English, French, German, Spanish, Italian, Portuguese and Dutch. Month names are built in, so they don't depend on the signing site's language. Other browser languages fall back to US English.
+    - **Several signers on one document:** with `:local`, each signer's date uses their own format, so one document can show two styles. To keep one style, use a fixed locale such as `:en-GB` or `:en-US` on every Date tag.
+    - Combine with `:inline` in any order, e.g. `{@Signature_Buyer:1:Date:local:inline}`.
+    - Date fields that a sender places on an uploaded PDF use the default format.
 
 Pre-signing, tags are preserved in the output (not replaced). Post-signing, each tag position carries the signer's mark as a **stamp card** — drawn ink or typed name in a signature font, with a "Signed by X · date" caption (see §10.10). Date tags stamp the signed date as text.
 
@@ -6413,17 +6649,6 @@ global Boolean success
 global static List<Response> generateBulkDocuments(List<Request> requests)
 ```
 
-#### DocGenBulkPdfDownloadController
-
-Core · [Source](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/force-app/main/default/classes/DocGenBulkPdfDownloadController.cls)
-
-```apex
-global with sharing class DocGenBulkPdfDownloadController
-global static Object describe(String jobId)
-global static Object getManifestPage(String jobId, String revisionKey, Integer afterOrdinal)
-global static List<String> getSources(String jobId, String revisionKey, List<Integer> ordinals)
-```
-
 #### DocGenChartCvReaper
 
 Core · [Source](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/force-app/main/default/classes/DocGenChartCvReaper.cls)
@@ -6515,6 +6740,7 @@ global Boolean saveToRecord
 global String documentTitle
 global String outputFormatOverride
 global String jsonData
+global String saveAsNewVersionOf
 global class Response
 global Id contentDocumentId
 global Id contentVersionId
@@ -6874,7 +7100,42 @@ Each V3 child node supports:
 - `orderBy`: optional `ORDER BY` (sanitized)
 - `limit`: optional `LIMIT`
 
-Applies to both sync and giant-query paths.
+- `parentKeyField`: optional lookup on the parent record to use as the join key
+- `single`: optional. Set to `true` to merge the first matching record as one object
+
+Giant Query can select ordinary child collections for background processing. It skips lookup joins and single-record nodes when choosing the large collection.
+
+#### Joining through a parent's lookup (`parentKeyField`, `single`)
+
+A child node normally fetches the records whose `lookupField` points at its parent record. Sometimes the records you need point at something the parent _looks up to_ instead. A document on a custom `Project__c` with an `Opportunity__c` lookup may need that Opportunity's contact roles: they point at the Opportunity, not the project, and no subquery can reach them.
+
+`parentKeyField` names a lookup field on the parent node's object. The node then matches its `lookupField` against that lookup's value instead of the parent's Id:
+
+```json
+{
+    "id": "n1",
+    "object": "OpportunityContactRole",
+    "parentNode": "n0",
+    "relationshipName": "OpportunityContactRoles",
+    "alias": "Architect",
+    "lookupField": "OpportunityId",
+    "parentKeyField": "Opportunity__c",
+    "single": true,
+    "fields": ["Role"],
+    "parentFields": ["Contact.Name", "Contact.Email"],
+    "where": "Role = 'Architect'",
+    "orderBy": "CreatedDate",
+    "limit": "1"
+}
+```
+
+- `parentKeyField` must be a lookup (reference) field on the parent node's object. Anything else stops generation with a clear error. You don't need to add it to the parent's `fields`; Portwood selects it.
+- When the parent's lookup is blank, the node merges empty: tags render blank and loops render no rows.
+- `single: true` merges the first matching record as one object, so its fields read like a lookup, with no loop: `{Architect.Contact.Name}`. With no match the tags render blank. Use `where` to narrow the matches, and `orderBy` to choose which record comes first. Portwood uses the record ID as a tiebreaker and as the default sort.
+- `single` matters most in Excel, where a loop that is its row's only tag repeats the row per record and removes it when there are none. Single tags never add or remove rows.
+- In bulk generation, records that share one lookup value (two projects on one Opportunity) each get the same related records, from one query.
+- `parentKeyField` and `single` nodes are skipped when choosing a Giant Query collection.
+- The visual builder can't edit these nodes, because the parent's schema doesn't list the relationship. It keeps them exactly as configured, names them in a note above the tree, and writes them back unchanged when you save. Edit them in **Manual Query** mode.
 
 #### Apex Data Provider (V4 — class-backed templates)
 

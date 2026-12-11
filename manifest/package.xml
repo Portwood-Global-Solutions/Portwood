@@ -31,6 +31,7 @@
         <members>DocGenBrowserPdfPlannerTest</members>
         <members>DocGenBrowserPdfTest</members>
         <members>DocGenBulkCondition</members>
+        <members>DocGenBulkConditionTest</members>
         <members>DocGenBulkController</members>
         <members>DocGenBulkControllerTest</members>
         <members>DocGenBulkFlowAction</members>
@@ -78,6 +79,7 @@
         <members>DocGenFieldWritebackService</members>
         <members>DocGenFieldWritebackServiceTest</members>
         <members>DocGenFlowAction</members>
+        <members>DocGenFlowActionVersionTest</members>
         <members>DocGenFlowSigningController</members>
         <members>DocGenFlowSigningControllerTest</members>
         <members>DocGenFlsGuard</members>
@@ -105,11 +107,16 @@
         <members>DocGenHtmlTemplateTest</members>
         <members>DocGenImageTagTests</members>
         <members>DocGenInlineImageTest</members>
+        <members>DocGenLargeSigningPdfTest</members>
         <members>DocGenMergeJob</members>
         <members>DocGenMigrationRest</members>
         <members>DocGenMigrationRestTest</members>
         <members>DocGenMiscTests</members>
+        <members>DocGenNestedAggregateTest</members>
         <members>DocGenPageSetupTest</members>
+        <members>DocGenParentKeyJoinTest</members>
+        <members>DocGenPdfAttachments</members>
+        <members>DocGenPdfAttachmentsTest</members>
         <members>DocGenPdfDocument</members>
         <members>DocGenPdfDocumentTest</members>
         <members>DocGenPdfMergeFixtures</members>
@@ -127,6 +134,8 @@
         <members>DocGenSetupControllerTest</members>
         <members>DocGenSharingTests</members>
         <members>DocGenSignatureController</members>
+        <members>DocGenSignatureDateFormatter</members>
+        <members>DocGenSignatureDateFormatterTest</members>
         <members>DocGenSignatureEmailService</members>
         <members>DocGenSignatureExpiry</members>
         <members>DocGenSignatureFinalizer</members>
@@ -154,7 +163,10 @@
         <members>DocGenTemplateLinter</members>
         <members>DocGenTemplateLinterTest</members>
         <members>DocGenTemplateManager</members>
+        <members>DocGenTemplateRecordController</members>
+        <members>DocGenTemplateRecordControllerTest</members>
         <members>DocGenTests</members>
+        <members>DocGenTimeFormatTest</members>
         <members>DocGenUploadedPdfFeatureTest</members>
         <members>DocGenVerificationTest</members>
         <members>DocGenZeroCoverageTest</members>
@@ -189,11 +201,13 @@
         <members>DocGenSignatureContentVersionTrigger</members>
         <members>DocGenSignaturePdfTrigger</members>
         <members>DocGenSignatureRequestTrigger</members>
+        <members>DocGenTemplateSignerFieldsTrigger</members>
         <name>ApexTrigger</name>
     </types>
     <types>
         <members>DocGenSignOut</members>
         <members>DocGenVerifyApp</members>
+        <members>docGenTemplateRecordEditor</members>
         <name>AuraDefinitionBundle</name>
     </types>
     <types>
@@ -332,6 +346,7 @@
         <members>DocGen_Signature_Audit__c.Verification_Method__c</members>
         <members>DocGen_Signature_PDF__e.Request_Id__c</members>
         <members>DocGen_Signature_PDF__e.Signer_Id__c</members>
+        <members>DocGen_Signature_Placement__c.Date_Format__c</members>
         <members>DocGen_Signature_Placement__c.Document_Index__c</members>
         <members>DocGen_Signature_Placement__c.PDF_Height__c</members>
         <members>DocGen_Signature_Placement__c.PDF_Page__c</members>
@@ -353,6 +368,7 @@
         <members>DocGen_Signature_Request__c.Document_Title_Format__c</members>
         <members>DocGen_Signature_Request__c.Email_Status__c</members>
         <members>DocGen_Signature_Request__c.Expires_At__c</members>
+        <members>DocGen_Signature_Request__c.Form_Fields_Snapshot__c</members>
         <members>DocGen_Signature_Request__c.Frozen_Document_CV_Id__c</members>
         <members>DocGen_Signature_Request__c.Frozen_Document__c</members>
         <members>DocGen_Signature_Request__c.Original_Content_Document_Id__c</members>
@@ -418,6 +434,9 @@
         <members>DocGen_Template__c.Category__c</members>
         <members>DocGen_Template__c.Custom_Margins__c</members>
         <members>DocGen_Template__c.Default_Email_Message__c</members>
+        <members>DocGen_Template__c.Default_Signature_Expiry_Days__c</members>
+        <members>DocGen_Template__c.Default_Signed_Title__c</members>
+        <members>DocGen_Template__c.Default_Signing_Order__c</members>
         <members>DocGen_Template__c.Description__c</members>
         <members>DocGen_Template__c.Document_Title_Format__c</members>
         <members>DocGen_Template__c.Draft_Body__c</members>
@@ -433,6 +452,7 @@
         <members>DocGen_Template__c.Page_Margins__c</members>
         <members>DocGen_Template__c.Page_Orientation__c</members>
         <members>DocGen_Template__c.Page_Size__c</members>
+        <members>DocGen_Template__c.Pdf_Attachments__c</members>
         <members>DocGen_Template__c.Prefill_Signer_Email__c</members>
         <members>DocGen_Template__c.Query_Config__c</members>
         <members>DocGen_Template__c.Record_Filter__c</members>

@@ -46,6 +46,7 @@ const context = {
     JOB_STATUS_FIELD: statusField,
     JOB_SUCCESS_FIELD: successField,
     JOB_ERROR_FIELD: errorField,
+    JOB_ERROR_LOG_FIELD: field('Error_Log__c'),
     JOB_TOTAL_FIELD: totalField,
     JOB_LABEL_FIELD: labelField,
     console,
@@ -56,6 +57,10 @@ const context = {
     submitJob: async (input) => {
         args.push({ action: 'submit', ...input });
         return 'legacy-job';
+    },
+    submitBrowserReportJob: async (input) => {
+        args.push({ action: 'browser-report-submit', ...input });
+        return 'browser-report-job';
     },
     submitBrowserMergeJob: async (input) => {
         args.push({ action: 'browser-submit', ...input });
@@ -77,6 +82,7 @@ component.showToast = (...toast) => toasts.push(toast);
 component.startPolling = () => args.push({ action: 'poll' });
 component.jobLabel = 'Private receipt job';
 component.batchSize = 10;
+component.recordSource = 'soql';
 component.condition = 'Id != null';
 component.sortField = 'Name';
 component.sortDirection = 'DESC';
@@ -111,10 +117,12 @@ for (const [type, format, expectBrowserMerge] of [
 component._templateDataMap.template[configuredType.fieldApiName] = 'HTML';
 component.duplexPadding = true;
 component.handleOutputModeChange({ detail: { value: 'browserMerge' } });
-assert.equal(component.duplexPadding, false);
-assert.equal(component.showDuplexPadding, false);
+assert.equal(component.duplexPadding, true);
+assert.equal(component.showDuplexPadding, true);
 assert.equal(args.at(-1).mergePdf, false);
-assert.equal(args.at(-1).duplexPadding, false);
+assert.equal(args.at(-1).duplexPadding, false); // The server packet-size analysis applies only to server merges.
+await new Promise((resolve) => setImmediate(resolve));
+assert.equal(component.isAnalyzing, false);
 await component.handleRun();
 assert.equal(component.jobId, 'browser-job');
 assert.equal(component.jobStatus, 'Queued');
@@ -124,8 +132,34 @@ assert.deepEqual(toPlain(args.at(-2)), {
     condition: 'Id != null',
     jobLabel: 'Private receipt job',
     batchSize: 10,
-    sortOrder: 'Name DESC'
+    sortOrder: 'Name DESC',
+    duplexPadding: true
 });
+
+component.isProcessing = false;
+component.recordSource = 'report';
+component.reportId = 'saved-report';
+component.recordCount = 2000;
+component.reportTruncated = true;
+const beforeAcknowledgement = args.length;
+await component.handleRun();
+assert.equal(args.length, beforeAcknowledgement);
+component.allowTruncatedReport = true;
+await component.handleRun();
+assert.equal(component.jobId, 'browser-report-job');
+assert.deepEqual(toPlain(args.at(-2)), {
+    action: 'browser-report-submit',
+    templateId: 'template',
+    reportId: 'saved-report',
+    expectedCount: 2000,
+    allowTruncatedReport: true,
+    jobLabel: 'Private receipt job',
+    batchSize: 10,
+    sortOrder: 'Name DESC',
+    duplexPadding: true
+});
+component.recordSource = 'soql';
+component.reportTruncated = false;
 for (const [mode, mergePdf, mergeOnly] of [
     ['combined', true, true],
     ['both', true, false],

@@ -373,6 +373,29 @@ export function captionSafe(text) {
     return out;
 }
 
+/**
+ * The signer's date context, "<IANA time zone>|<browser locale>" (e.g. 'Europe/London|en-GB'),
+ * sent as the value of an auto Date placement. The zone picks the signer's calendar day instead
+ * of the site guest user's GMT day (#549); the locale picks the format when the tag asks for it
+ * ({@Signature_X:1:Date:local}). Either part is blank when the browser can't say; the server
+ * validates both.
+ */
+export function signerDateContext() {
+    let zone = '';
+    let locale = '';
+    try {
+        zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    } catch (e) {
+        /* zone is best-effort */
+    }
+    try {
+        locale = (navigator.languages && navigator.languages[0]) || navigator.language || '';
+    } catch (e) {
+        /* locale is best-effort */
+    }
+    return zone + '|' + locale;
+}
+
 /** Timestamp in the server audit format ('MMMM d, yyyy h:mm a z'). */
 export function nowStamp(d = new Date()) {
     try {

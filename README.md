@@ -4,12 +4,12 @@ Generate PDF, Word, Excel, and PowerPoint documents from any Salesforce record. 
 
 [Join the Community Channel](https://portwood.dev/community) | [Website](https://portwood.dev) | [Roadmap](https://portwood.dev/roadmap)
 
-[![Version](https://img.shields.io/badge/version-3.65.0-blue.svg)](#install)
+[![Version](https://img.shields.io/badge/version-3.66.0-blue.svg)](#install)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Salesforce-00A1E0.svg)](https://www.salesforce.com)
 [![Namespace](https://img.shields.io/badge/namespace-portwoodglobal-purple.svg)](#install)
-[![Apex Tests](https://img.shields.io/badge/Apex_Tests-2309_passing-brightgreen)](#security)
-[![Coverage](https://img.shields.io/badge/Coverage-79%25-brightgreen)](#security)
+[![Apex Tests](https://img.shields.io/badge/Apex_Tests-2461_passing-brightgreen)](#security)
+[![Coverage](https://img.shields.io/badge/Coverage-80%25-brightgreen)](#security)
 [![Security](https://img.shields.io/badge/Code_Analyzer-0%2F0%2F0-brightgreen)](#security)
 [![Website](https://img.shields.io/badge/website-portwood.dev-blue)](https://portwood.dev)
 
@@ -17,7 +17,7 @@ Generate PDF, Word, Excel, and PowerPoint documents from any Salesforce record. 
 
 ## Install
 
-[Get the managed package on Salesforce AppExchange](https://appexchange.salesforce.com/appxListingDetail?listingId=5a580bd8-2745-41e5-b62c-c495957857d3). Choose your production org or sandbox during installation. [3.65 hotfix release notes and install links](https://github.com/Portwood-Global-Solutions/Portwood/releases/tag/v3.65.0).
+[Get the managed package on Salesforce AppExchange](https://appexchange.salesforce.com/appxListingDetail?listingId=5a580bd8-2745-41e5-b62c-c495957857d3). Choose your production org or sandbox during installation. [3.66 release notes and install links](https://github.com/Portwood-Global-Solutions/Portwood/releases/tag/v3.66.0).
 
 **Then:** Assign **Portwood Admin** permission set | Enable **Blob.toPdf() Release Update** | Open the **Portwood** app
 
@@ -477,12 +477,13 @@ Decompress → Merge XML tags → Recompress
 
 ## Releases
 
-Portwood ships **every two weeks, on a Friday**. Next release: **2026-12-04**, then 12-18, 2027-01-01.
+Portwood ships **every two weeks, on a Friday**. Next release: **2026-12-18**, then 2027-01-01, 01-15.
 
 Milestones on the issue board are release dates rather than version numbers, so you can see when a fix or a merged PR would actually ship. Bug reports are welcome at any time and don't wait for a release — they're triaged as they arrive.
 
 | Version     | Headline                                                                                                                                            |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **v3.66.0** | Large-document signing, browser-merged bulk PDFs, PDF attachments on templates, and Excel formulas that follow loop rows                            |
 | **v3.65.0** | iPhone Screen Flow signing and a declarative font loader for Korean signatures                                                                      |
 | **v3.64.0** | Sign inside a Screen Flow, flatten fillable PDFs on generation, configuration migration between orgs, and signing in Korean and other languages     |
 | **v3.63.0** | Hotfix: upgrading to 3.62.0 from an earlier version failed with "The post install script failed"                                                    |
@@ -508,6 +509,8 @@ Milestones on the issue board are release dates rather than version numbers, so 
 
 <details>
 <summary>Longer narrative of recent releases</summary>
+
+**v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows**: large documents now open and sign on the signing page, and every send path refuses a document over 8 MB with a clear reason. Bulk Generation can merge a large run into one PDF in the browser and can run from a saved Salesforce report, and its filters accept child-record subqueries and record type conditions. A template can attach standard PDFs before or after the generated document, set defaults for signature requests, and be edited from its own record page. The **Generate Document** Flow action can save its output as a new version of an existing file. Time fields take formats and a `:tz=` time-zone suffix, currency fields can print their ISO code, totals over nested loops add up correctly, and Excel formulas, merges and print areas follow the rows a loop adds. Word templates keep a rich-text field's template styling and every floating text box, V3 queries can join children through a parent lookup, repeating table rows survive editing in the HTML Designer, and Button Builder lists every active record type. Things you may notice after upgrading: a bare Time tag such as `{Start_Time__c}` now prints a readable time in the user's locale instead of `14:30:00.000Z`; the automatic signed date is the signer's local day rather than the GMT day; an unknown `:tz=` zone stops generation with an error instead of printing GMT; and documents over 8 MB can no longer be sent for signature.
 
 **v3.65.0** fixes a PDF that could stall on “Preparing the document” when signing in a Screen Flow on iPhone. The Visualforce signing page also loads its bundled Korean font library declaratively.
 
@@ -628,7 +631,8 @@ The optional **Portwood Agentforce Extension** versions independently: **v1.1.0*
 
 | Version | Channel                                 | Package ID           |
 | ------- | --------------------------------------- | -------------------- |
-| v3.65.0 | **Latest (Released)**                   | `04tVx000001FJD3IAO` |
+| v3.66.0 | **Latest (Released)**                   | `04tVx000001GPRhIAO` |
+| v3.65.0 | Released                                | `04tVx000001FJD3IAO` |
 | v3.64.0 | Released                                | `04tVx000001FBU1IAO` |
 | v3.63.0 | Released                                | `04tVx000001CfejIAC` |
 | v3.62.0 | Released — upgrade fails, use 3.63.0    | `04tVx000001CeFdIAK` |

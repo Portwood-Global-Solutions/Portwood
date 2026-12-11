@@ -95,6 +95,7 @@ const requestServer = createServer(async (request, response) => {
                 maxSourceBytes,
                 maxBatchBytes,
                 totalSources: fixture.length,
+                duplexPadding: stage === 4,
                 filename: 'fixture.pdf'
             };
         if (name === 'getManifestPage') {
@@ -183,9 +184,23 @@ try {
     await page.waitForFunction(() => document.getElementById('downloadPage').dataset.stage === 'error');
     assert.match(await page.locator('#status').textContent(), /Source 1.*exceeds the per-PDF limit/);
     assert.ok(!access.batches.some(([phase]) => phase === 3));
+    await page.close();
+    stage = 4;
+    page = await start();
+    await page.locator('#download').waitFor({ timeout: 10000 });
+    const paddedDownload = page.waitForEvent('download');
+    await page.locator('#download').click();
+    const padded = join(temp, 'duplex.pdf');
+    await (await paddedDownload).saveAs(padded);
+    const paddedPages = execFileSync('pdftotext', [padded, '-'], { encoding: 'utf8' })
+        .split('\f').slice(0, -1).map((content) => content.trim());
+    assert.deepEqual(paddedPages, fixture.flatMap(({ ordinal }) => [
+        `Source ${ordinal} page 1`,
+        ordinal === 19 ? 'Source 19 page 2' : ''
+    ]));
     assert.deepEqual(access.native, []);
     console.log(
-        'Chrome passed the 5.5 MiB boundary, oversize and checksum rejection, batch limits, and 23 ordered pages after resume.'
+        'Chrome passed the 5.5 MiB boundary, oversize and checksum rejection, batch limits, and page order after resume with duplex off (23 pages) and on (44 pages).'
     );
 } finally {
     await browser.close();

@@ -37,17 +37,6 @@
         ]
     },
     {
-        "name": "DocGenBulkPdfDownloadController",
-        "package": "Core",
-        "file": "force-app/main/default/classes/DocGenBulkPdfDownloadController.cls",
-        "declarations": [
-            "global with sharing class DocGenBulkPdfDownloadController",
-            "global static Object describe(String jobId)",
-            "global static Object getManifestPage(String jobId, String revisionKey, Integer afterOrdinal)",
-            "global static List<String> getSources(String jobId, String revisionKey, List<Integer> ordinals)"
-        ]
-    },
-    {
         "name": "DocGenChartCvReaper",
         "package": "Core",
         "file": "force-app/main/default/classes/DocGenChartCvReaper.cls",
@@ -136,6 +125,7 @@
             "global String documentTitle",
             "global String outputFormatOverride",
             "global String jsonData",
+            "global String saveAsNewVersionOf",
             "global class Response",
             "global Id contentDocumentId",
             "global Id contentVersionId",

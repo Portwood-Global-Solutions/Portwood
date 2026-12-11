@@ -130,11 +130,30 @@ public with sharing class DocGenCurrency {
      * or `currency:EUR:de_DE:convert`. Case-insensitive.
      */
     public static Boolean wantsConversion(String fmt) {
+        return convertSegmentIndex(fmt) != -1;
+    }
+
+    /**
+     * Index of the `convert` modifier, or -1. It is the last segment, or the one just
+     * before a trailing `iso` (#548): `:convert:iso` and `:iso:convert` both convert.
+     */
+    private static Integer convertSegmentIndex(String fmt) {
         if (String.isBlank(fmt)) {
-            return false;
+            return -1;
         }
         List<String> segs = fmt.trim().split(':');
-        return segs.size() >= 3 && segs[segs.size() - 1].trim().equalsIgnoreCase(CONVERT_SEGMENT);
+        Integer last = segs.size() - 1;
+        if (segs.size() >= 3 && segs[last].trim().equalsIgnoreCase(CONVERT_SEGMENT)) {
+            return last;
+        }
+        if (
+            segs.size() >= 4 &&
+            segs[last].trim().equalsIgnoreCase('iso') &&
+            segs[last - 1].trim().equalsIgnoreCase(CONVERT_SEGMENT)
+        ) {
+            return last - 1;
+        }
+        return -1;
     }
 
     /**
@@ -142,11 +161,12 @@ public with sharing class DocGenCurrency {
      * the existing formatter unchanged. Returns `fmt` untouched when absent.
      */
     public static String stripConvertSegment(String fmt) {
-        if (!wantsConversion(fmt)) {
+        Integer idx = convertSegmentIndex(fmt);
+        if (idx == -1) {
             return fmt;
         }
         List<String> segs = fmt.trim().split(':');
-        segs.remove(segs.size() - 1);
+        segs.remove(idx);
         return String.join(segs, ':');
     }
 

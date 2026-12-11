@@ -376,7 +376,7 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
             String openTag = '{#' + giantRelationshipName + '}';
             if (html.contains(openTag)) {
                 Integer openIdx = html.indexOf(openTag);
-                Integer loopTrStart = html.lastIndexOf('<tr', openIdx);
+                Integer loopTrStart = giantLoopRowStart(html, openIdx);
                 Integer tableEnd = html.indexOf('</table>', openIdx);
                 if (loopTrStart != -1 && tableEnd != -1) {
                     html = replaceGiantLoopTableTail(html, openIdx, loopTrStart, tableEnd);
@@ -471,6 +471,35 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
      * In that shape, close the header block before injecting rows; otherwise the
      * assembler drops </thead> and Flying Saucer cannot repeat the real headers.
      */
+    /**
+     * Start of the giant loop row: where the {ROWS} placeholder begins.
+     * Normally the <tr> that contains the loop tag. When the tag sits between
+     * rows (the Designer writes <!--{#Rel}--> before the repeated <tr>), the
+     * nearest <tr before it is a different row (often the header), so start at
+     * the tag, or at the comment that wraps it, instead.
+     */
+    @TestVisible
+    private static Integer giantLoopRowStart(String html, Integer openIdx) {
+        Integer prevTr = html.lastIndexOf('<tr', openIdx);
+        Integer prevTrClose = html.lastIndexOf('</tr>', openIdx);
+        if (prevTr != -1 && prevTrClose < prevTr) {
+            return prevTr;
+        }
+        Integer nextTr = html.indexOf('<tr', openIdx);
+        Integer tableEnd = html.indexOf('</table>', openIdx);
+        if (nextTr == -1 || tableEnd == -1 || nextTr > tableEnd) {
+            return prevTr;
+        }
+        Integer commentStart = html.lastIndexOf('<!--', openIdx);
+        if (commentStart != -1 && commentStart > prevTrClose && commentStart > prevTr) {
+            Integer commentEnd = html.indexOf('-->', commentStart);
+            if (commentEnd > openIdx) {
+                return commentStart;
+            }
+        }
+        return openIdx;
+    }
+
     @TestVisible
     private static String replaceGiantLoopTableTail(
         String html,
@@ -550,7 +579,7 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
         String openTag = '{#' + giantRelationshipName + '}';
         if (bodyContent.contains(openTag)) {
             Integer openIdx = bodyContent.indexOf(openTag);
-            Integer trStart = bodyContent.lastIndexOf('<tr', openIdx);
+            Integer trStart = giantLoopRowStart(bodyContent, openIdx);
             Integer tableEnd = bodyContent.indexOf('</table>', openIdx);
             Integer liStart = bodyContent.lastIndexOf('<li', openIdx);
             Integer listEnd = -1;
@@ -761,6 +790,12 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
                 if (String.isNotBlank(m.group(2)) && DocGenCurrency.wantsConversion(m.group(2))) {
                     fieldPaths.add('CurrencyIsoCode');
                 }
+                // #530 — {Field:…:tz=@ZoneField} reads the zone from the record, so the
+                // zone field must be queried and seeded into the miniMap like currency:auto.
+                String tzf = DocGenService.timezoneSourceField(m.group(2));
+                if (tzf != null) {
+                    fieldPaths.add(tzf);
+                }
             }
 
             // Validate field paths against schema
@@ -863,7 +898,9 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
                     replacement = '';
                 } else if (!String.isBlank(fmt) && fmt.toLowerCase().trim() == 'label') {
                     replacement = resolvePicklistLabel(rec, path, val);
-                } else if (String.isBlank(fmt)) {
+                } else if (String.isBlank(fmt) && !(val instanceof Time)) {
+                    // #530 — a bare Time tag still routes through the formatter below so it
+                    // renders as a locale time instead of the raw "14:30:00.000Z".
                     replacement = String.valueOf(val);
                 } else {
                     // Build a nested 1-field data map shaped like the path
@@ -894,8 +931,27 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
                     ) {
                         miniMap.put('CurrencyIsoCode', rec.get('CurrencyIsoCode'));
                     }
+                    // #530 — seed the ":tz=@ZoneField" source, nested for a dotted path.
+                    String tzf = DocGenService.timezoneSourceField(fmt);
+                    if (tzf != null && validFieldSet.contains(tzf)) {
+                        List<String> tzParts = tzf.split('\\.');
+                        SObject tzRec = rec;
+                        Map<String, Object> tzCur = miniMap;
+                        for (Integer j = 0; j < tzParts.size() - 1 && tzRec != null; j++) {
+                            tzRec = tzRec.getSObject(tzParts[j]);
+                            Map<String, Object> next = tzCur.get(tzParts[j]) instanceof Map<String, Object>
+                                ? (Map<String, Object>) tzCur.get(tzParts[j])
+                                : new Map<String, Object>();
+                            tzCur.put(tzParts[j], next);
+                            tzCur = next;
+                        }
+                        if (tzRec != null) {
+                            tzCur.put(tzParts[tzParts.size() - 1], tzRec.get(tzParts[tzParts.size() - 1]));
+                        }
+                    }
+                    String tagExpr = String.isBlank(fmt) ? '{' + path + '}' : '{' + path + ':' + fmt + '}';
                     try {
-                        replacement = DocGenService.processXmlForTest('{' + path + ':' + fmt + '}', miniMap);
+                        replacement = DocGenService.processXmlForTest(tagExpr, miniMap);
                     } catch (Exception procErr) {
                         replacement = String.valueOf(val);
                     }
@@ -1117,7 +1173,7 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
         }
 
         Pattern p = Pattern.compile(
-            '\\{(SUM|COUNT|AVG|MIN|MAX):([A-Za-z0-9_]+)(?:\\.([A-Za-z0-9_]+))?(?::([^}]+))?\\}'
+            '\\{(SUM|COUNT|AVG|MIN|MAX):([A-Za-z0-9_]+)(?:\\.([A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*))?(?::([^}]+))?\\}'
         );
         Matcher m = p.matcher(html);
 
@@ -1219,6 +1275,26 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
         // Regex already restricts field names to [A-Za-z0-9_]+ so SOQL injection is
         // blocked; Schema existence check is the second line of defense.
         Map<String, Schema.SObjectField> childFieldMap = childType.getDescribe().fields.getMap();
+        // Streamed rows contain direct fields. A list-only COUNT has one fewer dot
+        // than a numeric aggregate, so distinguish it from COUNT:Rel.Field by schema.
+        for (Integer i = 0; i < fields.size(); i++) {
+            String field = fields[i];
+            if (
+                field.contains('.') ||
+                (fns[i] == 'COUNT' &&
+                String.isNotBlank(field) &&
+                !childFieldMap.containsKey(field.toLowerCase()))
+            ) {
+                throw new DocGenException(
+                    'Giant Query can aggregate direct fields on ' +
+                        giantRelationshipName +
+                        '. ' +
+                        'Check the field in ' +
+                        fullMatches[i] +
+                        ' or use standard generation for nested rows.'
+                );
+            }
+        }
         // Allowlist-validate lookupFld against the child schema. The batch sanitizes
         // its own incoming clauses, but lookupFld is only escapeSingleQuotes'd — that
         // doesn't protect against identifier-level injection (no quotes needed). Reject

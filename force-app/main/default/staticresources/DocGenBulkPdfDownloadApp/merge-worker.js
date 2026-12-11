@@ -207,7 +207,9 @@ async function merge({ revision, libraryUrl, owner, jobId }) {
         require(new URL(libraryUrl).origin === self.location.origin, 'The PDF library URL is unavailable.');
         importScripts(libraryUrl, 'merge-core.js', 'md5.js');
         const root = await navigator.storage.getDirectory();
-        const identity = await sha256(encoder.encode(JSON.stringify([owner, jobId, revision.revisionKey, count])));
+        const identityParts = [owner, jobId, revision.revisionKey, count];
+        if (revision.duplexPadding === true) identityParts.push('duplex');
+        const identity = await sha256(encoder.encode(JSON.stringify(identityParts)));
         const directoryName = `portwood-merge-v${schemaVersion}-${identity}`;
         const directory = await root.getDirectoryHandle(directoryName, { create: true });
         const outputFile = await directory.getFileHandle(outputName, { create: true });
@@ -231,7 +233,7 @@ async function merge({ revision, libraryUrl, owner, jobId }) {
             const integrityBuffer = new Uint8Array(bufferBytes);
             const blocks = saved?.blocks ?? [];
             const sink = bufferedSink(handle, statistics.outputBytes);
-            const merger = self.createPortwoodIncrementalPdfMerger({ pdfLib: self.PDFLib, sink, checkpoint: saved?.merge });
+            const merger = self.createPortwoodIncrementalPdfMerger({ pdfLib: self.PDFLib, sink, padOddDocuments: revision.duplexPadding === true, checkpoint: saved?.merge });
 
             async function commit(mergeState, offset, complete) {
                 require(sink.durableOffset() === offset, 'The browser disk offset differs from the PDF checkpoint.');
