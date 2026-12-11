@@ -465,6 +465,135 @@ private class DocGenAcroFormServiceTest {
         System.assert(blobContains(filled, '/AS /Yes'), 'Button state is still written');
     }
 
+    @IsTest
+    static void snapshotMappedNullClearsPrefilledFieldsAndKeepsUnmapped() {
+        DocGen_Template__c editableTpl = new DocGen_Template__c(
+            Name = 'Issue 649 Editable',
+            Type__c = 'PDF',
+            Base_Object_API__c = 'Account',
+            Output_Format__c = 'PDF',
+            Query_Config__c = 'Name, Phone, Description',
+            Flatten_PDF__c = false
+        );
+        DocGen_Template__c flatTpl = new DocGen_Template__c(
+            Name = 'Issue 649 Flattened',
+            Type__c = 'PDF',
+            Base_Object_API__c = 'Account',
+            Output_Format__c = 'PDF',
+            Query_Config__c = 'Name, Phone, Description',
+            Flatten_PDF__c = true
+        );
+        insert new List<DocGen_Template__c>{ editableTpl, flatTpl };
+
+        DocGen_Template_Version__c editableVer = new DocGen_Template_Version__c(
+            Template__c = editableTpl.Id,
+            Type__c = 'PDF',
+            Output_Format__c = 'PDF',
+            Is_Active__c = true
+        );
+        DocGen_Template_Version__c flatVer = new DocGen_Template_Version__c(
+            Template__c = flatTpl.Id,
+            Type__c = 'PDF',
+            Output_Format__c = 'PDF',
+            Is_Active__c = true
+        );
+        insert new List<DocGen_Template_Version__c>{ editableVer, flatVer };
+
+        String snapshotJson = prefilledDispatchSnapshotJson();
+        insert new List<ContentVersion>{
+            new ContentVersion(
+                Title = 'docgen_tmpl_pdf_' + String.valueOf(editableVer.Id) + '_acroform',
+                PathOnClient = 'snapshot_edit.json',
+                VersionData = Blob.valueOf(snapshotJson),
+                IsMajorVersion = true
+            ),
+            new ContentVersion(
+                Title = 'docgen_tmpl_pdf_' + String.valueOf(flatVer.Id) + '_acroform',
+                PathOnClient = 'snapshot_flat.json',
+                VersionData = Blob.valueOf(snapshotJson),
+                IsMajorVersion = true
+            )
+        };
+
+        Blob pdf = Blob.valueOf(prefilledDispatchPdf());
+        // Phone and Description are omitted/null (matching SObject.getPopulatedFieldsAsMap behavior).
+        Map<String, Object> data = new Map<String, Object>{ 'Name' => 'Acme Null Customer' };
+
+        Blob editableOut = DocGenAcroFormService.fillPdfTemplate(pdf, data, editableTpl.Id);
+        Blob flatOut = DocGenAcroFormService.fillPdfTemplate(pdf, data, flatTpl.Id);
+
+        String editableTail = editableOut.toString().substring(pdf.size());
+        System.assert(blobContains(editableOut, '/V (Acme Null Customer)'), 'Mapped populated field should render');
+        System.assert(
+            editableTail.contains('6 0 obj') && editableTail.contains('7 0 obj'),
+            'Null mapped fields must be updated'
+        );
+        System.assert(!editableTail.contains('555-0199'), 'Prefilled Phone sample must not remain on updated object');
+        System.assert(!editableTail.contains('Template directions'), 'Prefilled Instructions sample must not remain');
+        System.assert(!editableTail.contains('8 0 obj'), 'Intentionally unmapped Office copy must stay untouched');
+
+        String flatTail = flatOut.toString().substring(pdf.size());
+        System.assert(flatTail.contains('(Acme Null Customer) Tj'), 'Flattened PDF should draw populated Name');
+        System.assert(flatTail.contains('(Retain office copy) Tj'), 'Flattened PDF should keep unmapped Office copy');
+        System.assert(!flatTail.contains('555-0199'), 'Flattened PDF must not print prefilled sample Phone');
+        System.assert(
+            !flatTail.contains('Template directions'),
+            'Flattened PDF must not print prefilled sample Instructions'
+        );
+    }
+
+    @IsTest
+    static void snapshotMappedNullCheckboxClearsCheckedState() {
+        DocGen_Template__c tpl = new DocGen_Template__c(
+            Name = 'Checkbox Clear Test',
+            Type__c = 'PDF',
+            Base_Object_API__c = 'Account',
+            Output_Format__c = 'PDF',
+            Query_Config__c = 'Name, Approved__c'
+        );
+        insert tpl;
+        DocGen_Template_Version__c ver = new DocGen_Template_Version__c(
+            Template__c = tpl.Id,
+            Type__c = 'PDF',
+            Output_Format__c = 'PDF',
+            Is_Active__c = true
+        );
+        insert ver;
+
+        String snapJson = widgetSnapshotJson().replace('/V /Off /AS /Off', '/V /Yes /AS /Yes');
+        insert new ContentVersion(
+            Title = 'docgen_tmpl_pdf_' + String.valueOf(ver.Id) + '_acroform',
+            PathOnClient = 'snapshot.json',
+            VersionData = Blob.valueOf(snapJson),
+            IsMajorVersion = true
+        );
+
+        Blob pdf = Blob.valueOf(widgetSnapshotPdf().replace('/V /Off /AS /Off', '/V /Yes /AS /Yes'));
+        Blob out = DocGenAcroFormService.fillPdfTemplate(
+            pdf,
+            new Map<String, Object>{ 'Name' => 'Ada', 'Approved__c' => null },
+            tpl.Id
+        );
+
+        String tail = out.toString().substring(pdf.size());
+        System.assert(tail.contains('/V /Off'), 'Null checkbox source should clear /V to /Off: ' + tail);
+        System.assert(tail.contains('/AS /Off'), 'Null checkbox source should clear /AS to /Off: ' + tail);
+    }
+
+    @IsTest
+    static void nonSnapshotExplicitNullKeyClearsFieldWhileAbsentKeyStaysUntouched() {
+        Blob pdf = Blob.valueOf(simpleAcroFormPdf());
+
+        Blob cleared = DocGenAcroFormService.fillPdfTemplate(
+            pdf,
+            new Map<String, Object>{ 'Name' => 'Ada', 'Owner' => new Map<String, Object>{ 'Email' => null } }
+        );
+        String tail = cleared.toString().substring(pdf.size());
+        System.assert(tail.contains('/V (Ada)'), 'Populated Name should fill');
+        System.assert(tail.contains('/V ()'), 'Explicitly null nested key should clear prior value (old): ' + tail);
+        System.assert(!tail.contains('(old)'), 'Prior prefilled sample should not remain in update: ' + tail);
+    }
+
     private static String flattenablePdf() {
         return '%PDF-1.4\n' +
             '1 0 obj\n<< /Type /Catalog /Pages 2 0 R /AcroForm 3 0 R >>\nendobj\n' +
@@ -669,6 +798,68 @@ private class DocGenAcroFormServiceTest {
                                 'exportValue' => 'Yes'
                             }
                         }
+                    }
+                }
+            }
+        );
+    }
+
+    private static String prefilledDispatchPdf() {
+        return '%PDF-1.4\n' +
+            '1 0 obj\n<< /Type /Catalog /Pages 2 0 R /AcroForm 3 0 R >>\nendobj\n' +
+            '2 0 obj\n<< /Type /Pages /Kids [4 0 R] /Count 1 >>\nendobj\n' +
+            '3 0 obj\n<< /Fields [5 0 R 6 0 R 7 0 R 8 0 R] /DA (/Helv 10 Tf 0 g) >>\nendobj\n' +
+            '4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [5 0 R 6 0 R 7 0 R 8 0 R] >>\nendobj\n' +
+            '5 0 obj\n<< /FT /Tx /T (Client) /Subtype /Widget /Rect [10 700 200 720] /V () >>\nendobj\n' +
+            '6 0 obj\n<< /FT /Tx /T (Telephone) /Subtype /Widget /Rect [10 660 200 680] /V (555-0199) >>\nendobj\n' +
+            '7 0 obj\n<< /FT /Tx /T (Instructions) /Subtype /Widget /Rect [10 620 200 640] /V (Template directions) >>\nendobj\n' +
+            '8 0 obj\n<< /FT /Tx /T (Office copy) /Subtype /Widget /Rect [10 580 200 600] /V (Retain office copy) >>\nendobj\n' +
+            'trailer\n<< /Size 9 /Root 1 0 R >>\n' +
+            'startxref\n0\n' +
+            '%%EOF\n';
+    }
+
+    private static String prefilledDispatchSnapshotJson() {
+        return JSON.serialize(
+            new Map<String, Object>{
+                'version' => 1,
+                'rootObjectNumber' => 1,
+                'rootBody' => '<< /Type /Catalog /Pages 2 0 R /AcroForm 3 0 R >>',
+                'acroFormObjectNumber' => 3,
+                'acroFormBody' => '<< /Fields [5 0 R 6 0 R 7 0 R 8 0 R] /DA (/Helv 10 Tf 0 g) >>',
+                'size' => 9,
+                'fields' => new List<Object>{
+                    new Map<String, Object>{
+                        'objectNumber' => 5,
+                        'body' => '<< /FT /Tx /T (Client) /Subtype /Widget /Rect [10 700 200 720] /V () >>',
+                        'name' => 'Client',
+                        'partialName' => 'Client',
+                        'fieldType' => 'Tx',
+                        'mappedPath' => 'Name'
+                    },
+                    new Map<String, Object>{
+                        'objectNumber' => 6,
+                        'body' => '<< /FT /Tx /T (Telephone) /Subtype /Widget /Rect [10 660 200 680] /V (555-0199) >>',
+                        'name' => 'Telephone',
+                        'partialName' => 'Telephone',
+                        'fieldType' => 'Tx',
+                        'mappedPath' => 'Phone'
+                    },
+                    new Map<String, Object>{
+                        'objectNumber' => 7,
+                        'body' => '<< /FT /Tx /T (Instructions) /Subtype /Widget /Rect [10 620 200 640] /V (Template directions) >>',
+                        'name' => 'Instructions',
+                        'partialName' => 'Instructions',
+                        'fieldType' => 'Tx',
+                        'mappedPath' => 'Description'
+                    },
+                    new Map<String, Object>{
+                        'objectNumber' => 8,
+                        'body' => '<< /FT /Tx /T (Office copy) /Subtype /Widget /Rect [10 580 200 600] /V (Retain office copy) >>',
+                        'name' => 'Office copy',
+                        'partialName' => 'Office copy',
+                        'fieldType' => 'Tx',
+                        'mappedPath' => ''
                     }
                 }
             }

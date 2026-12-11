@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Mapped PDF form fields clear template sample text when Salesforce values are null (#649).**
+  When a fillable PDF template already held sample text or checked boxes, generating a document
+  for a record whose mapped field was `null` previously skipped updating that field — leaving
+  the prefilled sample text visible in both editable PDFs and flattened PDFs. Explicitly mapped
+  fields now clear to empty (or `/Off` for checkboxes/radios) whenever their Salesforce value is
+  `null`, in both server (`DocGenAcroFormService`) and browser (`fillPdfAcroFormBase64`) PDF
+  fillers, while intentionally unmapped fields retain their original PDF text and appearance.
+  [Issue #649](https://github.com/Portwood-Global-Solutions/Portwood/issues/649)
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage
