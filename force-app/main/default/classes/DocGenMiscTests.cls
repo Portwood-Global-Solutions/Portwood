@@ -11446,6 +11446,81 @@ private class DocGenMiscTests {
     }
 
     @IsTest
+    static void testExcelRenumberRewritesHeadAndTailTogether() {
+        // #728: the dimension, sheet views and trailing ranges are rewritten in the
+        // sheet's pieces before the join. All three must still land in one sheet.
+        String xml =
+            '<worksheet><dimension ref="A1:B5"/><sheetViews><sheetView workbookViewId="0">' +
+            '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>' +
+            '<selection pane="bottomLeft" activeCell="A5" sqref="A5"/></sheetView></sheetViews>' +
+            '<sheetData>' +
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>Hdr</t></is></c></row>' +
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>{#Items}{Qty}</t></is></c>' +
+            '<c r="B2" t="inlineStr"><is><t>{Product}{/Items}</t></is></c></row>' +
+            '<row r="5"><c r="A5" t="inlineStr"><is><t>End</t></is></c></row>' +
+            '</sheetData>' +
+            '<mergeCells count="1"><mergeCell ref="A5:B5"/></mergeCells>' +
+            '</worksheet>';
+
+        String result = DocGenService.renumberExcelRows(
+            DocGenService.processXmlForTest(xml, excelItemsData(), 'Excel')
+        );
+
+        System.assertEquals(null, parseXmlError(result), 'Well-formed: ' + result);
+        System.assert(result.contains('<dimension ref="A1:B7"/>'), 'Dimension extended: ' + result);
+        System.assert(result.contains('activeCell="A7" sqref="A7"'), 'Selection follows its cell: ' + result);
+        System.assert(result.contains('<mergeCell ref="A7:B7"/>'), 'Merge below the loop moves: ' + result);
+        System.assert(
+            result.contains('<row r="7"><c r="A7" t="inlineStr"><is><t>End</t></is></c></row>'),
+            'Row below the loop moves: ' + result
+        );
+        System.assertEquals(1, result.countMatches('<sheetData>'), 'Head kept once: ' + result);
+        System.assertEquals(1, result.countMatches('</sheetData>'), 'Tail kept once: ' + result);
+    }
+
+    @IsTest
+    static void testAsyncExcelRenumberFailsWithBudgetMessageBeforeCopy() {
+        // #728: renumbering copies the sheet twice. A sheet whose copies would cross
+        // the async budget must fail with the actionable message before the copy,
+        // not with an uncatchable heap LimitException during it.
+        String sheet = 'x'.repeat(Limits.getLimitHeapSize() / 2);
+        try {
+            DocGenService.checkAsyncExcelRenumberMemory(sheet);
+            System.assert(false, 'Expected the async Excel memory budget error');
+        } catch (DocGenException e) {
+            System.assert(
+                e.getMessage().contains('exceeds the asynchronous Excel memory budget'),
+                'Actionable budget message: ' + e.getMessage()
+            );
+        }
+    }
+
+    @IsTest
+    static void testAsyncExcelRenumberAllowsSmallSheet() {
+        // A small sheet stays inside the budget, so the pre-copy check lets it through.
+        DocGenService.checkAsyncExcelRenumberMemory('<worksheet><sheetData/></worksheet>');
+        System.assert(true, 'Small sheet passes the renumber budget check');
+    }
+
+    @IsTest
+    static void testAsyncExcelRenumberAllowsPeakAboveBudgetUnderLimit() {
+        // #728: the renumber copies are freed when it returns, so they only have to fit
+        // under the heap limit. A sheet whose copies peak at ~88% of the limit (past the
+        // 80% budget) must pass: in a scratch org, a 20-column, 6,000-row workbook at
+        // 8.1 MB heap with a 6.5 MB sheet was refused when the peak was held to the budget.
+        Integer heapLimit = Limits.getLimitHeapSize();
+        Integer sheetLength = ((Integer) (heapLimit * 0.88) - Limits.getHeapSize()) / 3;
+        String sheet = 'x'.repeat(sheetLength);
+        Decimal peak = Limits.getHeapSize() + 2 * sheet.length();
+        System.assert(
+            peak > heapLimit * 0.8 && peak < heapLimit,
+            'Test sheet must peak between the budget and the limit: ' + peak + ' of ' + heapLimit
+        );
+        DocGenService.checkAsyncExcelRenumberMemory(sheet);
+        System.assert(true, 'A peak under the heap limit passes');
+    }
+
+    @IsTest
     static void testExcelGenerationMovesPrintAreaAndTables() {
         // The print area (a defined name in workbook.xml) and a table part must
         // follow a loop-expanded sheet, or rows below the loop stop printing and
