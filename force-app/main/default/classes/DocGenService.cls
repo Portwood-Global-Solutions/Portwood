@@ -6294,19 +6294,46 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         // Extend the <dimension> end row to the last assigned row so readers
         // that trust the hint see the expanded extent.
         if (lastAssigned > 0) {
-            Pattern dimPattern = Pattern.compile('(<dimension ref="[A-Z]+\\d+:[A-Z]+)(\\d+)(")');
-            Matcher dimMatcher = dimPattern.matcher(result);
-            if (dimMatcher.find() && Integer.valueOf(dimMatcher.group(2)) < lastAssigned) {
-                result =
-                    result.substring(0, dimMatcher.start()) +
-                    dimMatcher.group(1) +
-                    lastAssigned +
-                    dimMatcher.group(3) +
-                    result.substring(dimMatcher.end());
-            }
+            result = extendExcelDimension(result, lastAssigned);
         }
 
         return result;
+    }
+
+    /**
+     * Raises the end row of a worksheet's <dimension ref="A1:D2"/> to lastRow.
+     *
+     * #729: <dimension> is optional and, when present, sits in the sheet head
+     * before <sheetData>. The tag is located with indexOf in the head only and the
+     * regex runs on that one tag, never the whole sheet: a regex find() over a
+     * sheet with no <dimension> scans every character, and past about a million
+     * characters Apex throws an uncatchable "Regex too complicated".
+     */
+    private static String extendExcelDimension(String xml, Integer lastRow) {
+        Integer headEnd = xml.indexOf('<sheetData');
+        if (headEnd == -1) {
+            return xml;
+        }
+        Integer tagStart = xml.substring(0, headEnd).indexOf('<dimension');
+        if (tagStart == -1) {
+            return xml;
+        }
+        Integer tagEnd = xml.indexOf('>', tagStart);
+        if (tagEnd == -1 || tagEnd > headEnd) {
+            return xml;
+        }
+        String tag = xml.substring(tagStart, tagEnd + 1);
+        Matcher dimMatcher = XL_DIMENSION_REF.matcher(tag);
+        if (!dimMatcher.find() || Integer.valueOf(dimMatcher.group(2)) >= lastRow) {
+            return xml;
+        }
+        return xml.substring(0, tagStart) +
+            tag.substring(0, dimMatcher.start()) +
+            dimMatcher.group(1) +
+            lastRow +
+            dimMatcher.group(3) +
+            tag.substring(dimMatcher.end()) +
+            xml.substring(tagEnd + 1);
     }
 
     /**
@@ -6982,6 +7009,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         return m.matches() ? Integer.valueOf(m.group(4)) : null;
     }
 
+    private static final Pattern XL_DIMENSION_REF = Pattern.compile('(<dimension ref="[A-Z]+\\d+:[A-Z]+)(\\d+)(")');
     private static final Pattern XL_MERGE_CELL = Pattern.compile('<mergeCell\\s+ref="([^"]+)"\\s*/>');
     private static final Pattern XL_RULE_BLOCK = Pattern.compile(
         '(?s)<((?:x14:)?(?:conditionalFormatting|dataValidation))\\b[^>]*?(?:/>|>.*?</\\1>)'
