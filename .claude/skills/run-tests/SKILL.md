@@ -34,7 +34,7 @@ configured org can still run.
 
 ### Suites
 
-`apex-e2e`, `apex-unit`, `flow-actions`, `merge-tags`, `metadata-audit`,
+`apex-e2e`, `apex-unit`, `async-save`, `flow-actions`, `merge-tags`, `metadata-audit`,
 `output-formats`, `pdf-content`, `record-pages`, `template-integrity`, `ui-admin`,
 `ui-designer`, `ui-runner`.
 
