@@ -252,8 +252,8 @@ public with sharing class DocGenMergeJob implements Queueable {
      * same @page rule (no per-record values in the margin boxes), the output is
      * exactly what it was before.
      */
-    @TestVisible
-    private static String assembleHtmlSnippets(List<String> raws) {
+    // public (not global) so the e2e-05 script can assert on it; invisible to subscribers.
+    public static String assembleHtmlSnippets(List<String> raws) {
         List<String> pageRules = new List<String>();
         List<String> bodies = new List<String>();
         String otherStyles = '';
