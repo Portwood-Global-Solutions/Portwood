@@ -43,6 +43,8 @@ export const E2E_SEQUENCE = [
     ['e2e-07-syntax6.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
     ['e2e-09-images.apex', 'Images', SEVERITY.MAJOR],
     ['e2e-10-custom-fonts.apex', 'Custom fonts', SEVERITY.BLOCKER],
+    // 12 is standalone and rolls back its own data (#730).
+    ['e2e-12-nested-list-scout.apex', 'Nested list size check', SEVERITY.MAJOR],
     ['e2e-08-cleanup.apex', 'Cleanup', SEVERITY.MINOR]
 ];
 

@@ -887,11 +887,14 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             const counts = scoutResult.counts || {};
             const childNodes = scoutResult.childNodes || {};
             const useGiantPath = scoutResult.useGiantPath || {};
+            const nestedLists = scoutResult.nestedLists || {};
 
             // Heap-aware routing (v1.54.0+): server estimates peak sync-path heap per
             // relationship and flags useGiantPath[rel]=true if the estimate exceeds
             // the safe ratio of the 6MB sync heap limit. No hardcoded record threshold.
-            const giantRel = Object.entries(counts).find(([rel]) => useGiantPath[rel]);
+            // Only a list directly on the record can take the giant path (#730): the
+            // batch harvests "lookup = record Id", which finds none of a nested list's rows.
+            const giantRel = Object.entries(counts).find(([rel]) => useGiantPath[rel] && !nestedLists[rel]);
             if (giantRel) {
                 this.isGiantQueryMode = true;
                 this.outputMode = 'download';
@@ -911,9 +914,19 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
                     'too large for sync PowerPoint/Excel output. Please generate as DOCX (Word) or PDF.';
                 return;
             }
+            // A nested list over the estimate (#730). PowerPoint and Excel have no
+            // background path for any list, so say so before the merge starts. Word and
+            // PDF still try the normal path: the per-row estimate is deliberately cautious
+            // (PDF passes it near 260 rows) and a nested list has no giant path to fall
+            // back to, so refusing here would block documents that build fine.
+            const nestedRel = Object.entries(counts).find(([rel]) => useGiantPath[rel] && nestedLists[rel]);
+            if (nestedRel && (isPPT || isExcel)) {
+                this.error = this._nestedListTooLargeMessage(nestedRel[0], nestedLists[nestedRel[0]], nestedRel[1]);
+                return;
+            }
             // Stash scout data so the sync fallback branch can auto-retry if processXml
             // detects heap pressure mid-flight and returns the heapPressure signal.
-            this._scoutCache = { counts, childNodes };
+            this._scoutCache = { counts, childNodes, nestedLists };
         } catch (e) {
             // Scout failed — fall through to normal generation
             console.error('Portwood: SCOUT FAILED:', e.body ? e.body.message : e.message, e);
@@ -1059,7 +1072,7 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             this.error = 'Dataset exceeds sync heap limit — open the Command Hub and generate via the bulk pipeline.';
             return true;
         }
-        const { counts, childNodes } = this._scoutCache;
+        const { counts, childNodes, nestedLists = {} } = this._scoutCache;
         // If the server couldn't identify the giant relationship (e.g. Blob.toPdf
         // heap OOM — thrown from deep in the PDF engine, not our typed exception),
         // pick the relationship with the most records. It's almost always the one
@@ -1074,6 +1087,13 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
                 }
             }
         }
+        // A nested list (#730) has no giant path: the batch harvests "lookup = record
+        // Id", so it either finds no rows ("No data to render") or, retried on the
+        // outer list, renders every nested row as empty. Stop with a clear message.
+        if (rel && nestedLists[rel]) {
+            this.error = this._nestedListTooLargeMessage(rel, nestedLists[rel], counts ? counts[rel] : 0);
+            return true;
+        }
         if (!rel || !childNodes[rel]) {
             this.error = 'Dataset exceeds sync heap limit — open the Command Hub and generate via the bulk pipeline.';
             return true;
@@ -1083,6 +1103,20 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
         this.outputMode = 'download';
         await this._assembleGiantQueryPdf(rel, counts, childNodes[rel]);
         return true;
+    }
+
+    /**
+     * #730: the error for a list inside another list that is too large to build. The
+     * giant-query path cannot take a nested list, so the only remedies are fewer rows.
+     */
+    _nestedListTooLargeMessage(rel, parentRel, count) {
+        const howMany = count > 0 ? `${Number(count).toLocaleString()} ` : '';
+        const inside = parentRel ? ` inside its ${parentRel} list` : '';
+        return (
+            `This record has ${howMany}${rel} records${inside}, too many to build into one document. ` +
+            "A list inside another list can't switch to large-dataset mode. Add a filter or a row limit " +
+            `to the ${rel} list in the template's query, or generate from a record with fewer rows.`
+        );
     }
 
     /**

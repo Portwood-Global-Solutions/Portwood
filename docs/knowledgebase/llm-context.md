@@ -3556,6 +3556,8 @@ Nested loops are supported:
 {/Opportunities}
 ```
 
+**Large nested lists.** A list inside another list, such as the line items above, is built together with the rest of the document. Only a list directly on the record can switch to the large-dataset (giant-query) path. When a record has too many nested rows to build at once, generation stops with a message that names the list. Excel and PowerPoint templates show it before generation starts. To fix it, add a filter or a row limit to that list in the Query Config, or generate from a record with fewer rows.
+
 Empty loops (null or empty child list) render nothing — no error.
 
 **Numbering the rows — `{RowNumber}`.** Inside any loop, `{RowNumber}` is the row's position, starting at **1**:

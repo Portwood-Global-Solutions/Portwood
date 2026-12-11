@@ -581,6 +581,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         DocGenService.beginChartContext(chartCvMap, chartBucketMap);
         try {
             return DocGenService.generateDocumentParts(templateId, recordId);
+        } catch (HeapPressureException hp) {
+            // #730: no switch to the giant-query path happens on this route, so the raw
+            // "switching to giant-query path" text, wrapped as a template problem, misled.
+            throw DocGenService.ahe(hp.userMessage());
         } catch (Exception e) {
             throw DocGenService.ahe(e, 'Error generating document parts. Please check the template configuration.');
         } finally {
@@ -1233,8 +1237,12 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
 
             Integer configVersion = DocGenDataRetriever.getConfigVersion(queryConfig);
 
+            // #730: the scout now counts nested lists, but the giant batch harvests
+            // "lookup = recordId" and so finds none of a nested list's rows. Nested lists
+            // stay on normal generation, exactly as they did when the scout counted them 0.
+            Map<String, String> nestedLists = DocGenDataRetriever.nestedListParents(queryConfig);
             for (String relName : counts.keySet()) {
-                if (counts.get(relName) > threshold) {
+                if (!nestedLists.containsKey(relName) && counts.get(relName) > threshold) {
                     giantRelationship = relName;
                     break;
                 }
@@ -1256,7 +1264,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                                 : (String) n.get('relationshipName');
                             if (
                                 giantRelationship.equals(effectiveKey) &&
-                                DocGenDataRetriever.supportsGiantQueryCollection(n)
+                                DocGenDataRetriever.isGiantQueryCandidate(n, nodesJson)
                             ) {
                                 giantNodeConfig = n;
                                 break;
@@ -1788,6 +1796,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         result.put('childNodes', new Map<String, Map<String, Object>>());
         result.put('heapEstimates', new Map<String, Integer>());
         result.put('useGiantPath', new Map<String, Boolean>());
+        // #730: nested list key -> key of the list it sits inside. The runner never hands
+        // these to the Giant Query path, which can only harvest lists directly on the record.
+        result.put('nestedLists', new Map<String, String>());
         result.put('heapLimitBytes', DocGenGiantQueryRouter.SYNC_HEAP_LIMIT);
 
         if (recordId == null || templateId == null) {
@@ -1823,13 +1834,14 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             Map<String, Object> config = (Map<String, Object>) JSON.deserializeUntyped(trimmed);
             List<Object> nodes = (List<Object>) config.get('nodes');
             if (nodes != null) {
+                result.put('nestedLists', DocGenDataRetriever.nestedListParents(trimmed));
                 for (Object nodeObj : nodes) {
                     Map<String, Object> n = (Map<String, Object>) nodeObj;
                     String relName = (String) n.get('relationshipName');
                     if (
                         String.isNotBlank(relName) &&
                         n.get('parentNode') != null &&
-                        DocGenDataRetriever.supportsGiantQueryCollection(n)
+                        DocGenDataRetriever.isGiantQueryCandidate(n, nodes)
                     ) {
                         String alias = (String) n.get('alias');
                         childNodes.put(
