@@ -1837,7 +1837,7 @@ This does not require a template. It is useful for collecting a finished proposa
 
 #### Add an attachment after a generated document
 
-For a PDF template, use **Combine with existing PDFs on this record** if offered. Choose the PDFs to append, then generate.
+For a PDF template, use **Combine with existing PDFs on this record** if offered. Choose the PDFs to append, then generate. Turning **Combine with existing PDFs on this record** off or switching to a different template clears the checked attachment list so the checkboxes, Create button file count, and generated PDF pages always match.
 
 Packets and PDF combines are download workflows. If the result also belongs on the record, upload the finished packet to Files.
 

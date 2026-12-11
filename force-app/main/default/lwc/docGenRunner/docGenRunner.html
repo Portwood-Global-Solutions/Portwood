@@ -145,10 +145,11 @@
                                 <template lwc:if={hasRecordPdfs}>
                                     <p class="slds-text-body_small slds-var-m-bottom_x-small">Select PDFs to append:</p>
                                     <div class="checkbox-list">
-                                        <template for:each={recordPdfOptions} for:item="pdf">
+                                        <template for:each={recordPdfOptionsWithState} for:item="pdf">
                                             <div key={pdf.value} class="checkbox-item">
                                                 <input
                                                     type="checkbox"
+                                                    checked={pdf.checked}
                                                     value={pdf.value}
                                                     onchange={handlePdfSelectionInternal}
                                                 />
