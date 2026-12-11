@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Large Excel workbooks without a size hint no longer fail (#729).** An Excel worksheet
+  normally records its used range in a `<dimension>` element, but the element is optional
+  and some tools that create spreadsheets leave it out. When a template's worksheet had no
+  `<dimension>` and a loop expanded it past about a million characters (around 700 rows of
+  30 columns), generation stopped with "Regex too complicated" and produced no file. These
+  workbooks now generate normally. Worksheets that have a `<dimension>` are unchanged: its
+  range is still extended to cover the rows the loop adds.
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage

@@ -11261,6 +11261,40 @@ private class DocGenMiscTests {
     }
 
     @IsTest
+    static void testExcelLargeSheetWithoutDimensionRenumbers() {
+        // #729: <dimension> is optional and some third-party writers omit it. The
+        // dimension update ran one regex find() over the whole sheet, which with no
+        // match scanned every character and threw an uncatchable "Regex too
+        // complicated" past about a million characters.
+        List<String> letters = new List<String>{ '', 'A', 'B', 'C' };
+        String filler = 'x'.repeat(60);
+        List<String> cells = new List<String>();
+        for (Integer i = 0; i < 30; i++) {
+            String col = letters[i / 26] + String.fromCharArray(new List<Integer>{ 65 + Math.mod(i, 26) });
+            cells.add('<c r="' + col + '2" t="inlineStr"><is><t>' + filler + '</t></is></c>');
+        }
+        // A loop row expanded 400 times: every clone still declares r="2".
+        String clone = '<row r="2">' + String.join(cells, '') + '</row>';
+        List<String> parts = new List<String>{
+            '<worksheet><sheetFormatPr defaultRowHeight="15"/><sheetData>',
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>Header</t></is></c></row>'
+        };
+        for (Integer i = 0; i < 400; i++) {
+            parts.add(clone);
+        }
+        parts.add('</sheetData></worksheet>');
+        String xml = String.join(parts, '');
+        System.assert(xml.length() > 1200000, 'Sheet must exceed the ~1M regex ceiling: ' + xml.length());
+
+        String result = DocGenService.renumberExcelRows(xml);
+
+        System.assert(!result.contains('<dimension'), 'No dimension is invented');
+        System.assert(result.contains('<row r="401"><c r="A401" t="inlineStr">'), 'Last clone renumbered');
+        System.assert(result.contains('<c r="AD401" t="inlineStr">'), 'Last cell ref renumbered');
+        System.assert(result.endsWith('</row></sheetData></worksheet>'), 'Tail preserved');
+    }
+
+    @IsTest
     static void testEnsureExcelFullCalcOnLoad() {
         System.assertEquals(
             '<workbook><calcPr fullCalcOnLoad="1" calcId="191029"/></workbook>',
