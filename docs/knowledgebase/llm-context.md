@@ -2504,13 +2504,14 @@ If your data comes from a JSON file or another Flow, [build the illustrated Gene
 
 5. For a record-triggered summary, set these inputs.
 
-| Input                      | Example                                                     |
-| -------------------------- | ----------------------------------------------------------- |
-| **Template API Name**      | `Opportunity_Summary` — use your template's actual API Name |
-| **Record ID**              | `{!$Record.Id}`                                             |
-| **Save to Record**         | `True`                                                      |
-| **Document Title**         | An optional title you build from the record                 |
-| **Output Format Override** | Leave blank for the template's default                      |
+| Input                            | Example                                                     |
+| -------------------------------- | ----------------------------------------------------------- |
+| **Template API Name**            | `Opportunity_Summary` — use your template's actual API Name |
+| **Record ID**                    | `{!$Record.Id}`                                             |
+| **Save to Record**               | `True`                                                      |
+| **Document Title**               | An optional title you build from the record                 |
+| **Output Format Override**       | Leave blank for the template's default                      |
+| **Additional Merge Data (JSON)** | Optional flat JSON such as `{"DocHeading":"Summary"}`       |
 
 6. Store **Success**, **Error Message**, **Content Document ID**, and **Content Version ID** outputs.
 7. Add a Decision: continue only when **Success = True**.
@@ -2518,6 +2519,10 @@ If your data comes from a JSON file or another Flow, [build the illustrated Gene
 9. Debug with a test Opportunity, then activate after checking the saved document.
 
 **You are done when:** One qualifying change creates the intended file, and an unrelated later edit does not create another copy.
+
+#### Pass extra Flow values without replacing record data
+
+Fill in **Additional Merge Data (JSON)** when a Flow needs to supply runtime values — such as a custom heading, approver note, or run flag — while still letting the template query Salesforce fields and child loops from **Record ID** (or combine them with **JSON Data**). Pass a flat JSON object whose values are strings, numbers, booleans, or `null` (for example `{"DocHeading":"Executive Brief","Rush":true}`). Reference those keys in your template or **Document Title** format as `{Input.DocHeading}` and `{Input.Rush}`. Inside a child loop, wrap the tag with a root anchor (`{~Root}{Input.DocHeading}{/Root}`) to read `{Input.*}` from the parent context. Nested objects/arrays or records that already have an `Input` field or relationship return a clear **Error Message**.
 
 #### Keep one file and add a new version each time
 
@@ -3186,6 +3191,7 @@ There is no single fixed list of every Salesforce field tag. Your org supplies s
 | Format money, numbers, dates, percent, checkbox, or picklist labels        | `{Amount:currency}`, `{CloseDate:MMMM d, yyyy}`, `{StageName:label}` | [Fields and formatting](#tag-fields)                       |
 | Print a Salesforce Custom Label in the running user's language             | `{!$Label.Payment_Terms}`                                            | This article's Custom Labels section                       |
 | Print today's date, the current time, or the person preparing the document | `{Today}`, `{Now}`, `{RunningUser.Name}`                             | [Built-in and user tags](#tag-fields)                      |
+| Print extra Flow-supplied JSON values alongside record queries             | `{Input.DocHeading}`, `{~Root}{Input.DocLabel}{/Root}`               | [Generate from Flow](#flow-generate)                       |
 | Repeat one row per related record                                          | `{#Contacts}…{/Contacts}`                                            | [Loops](#tag-loops)                                        |
 | Number rows, group by a field, or use root data from inside a loop         | `{RowNumber}`, `{#GroupBy … by …}`, `{~Root}…{/Root}`                | [Grouping and scope](#tag-loops)                           |
 | Show optional content or one of two messages                               | `{#IF Amount > 10000}…{:else}…{/IF}`                                 | [Conditions](#tag-conditions)                              |
@@ -5079,6 +5085,7 @@ global String documentTitle
 global String outputFormatOverride
 global String jsonData
 global String saveAsNewVersionOf
+global String additionalDataJson
 global class Response
 global Id contentDocumentId
 global Id contentVersionId
