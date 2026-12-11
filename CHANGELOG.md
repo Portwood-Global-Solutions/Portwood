@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Record runner PDF attachment checkboxes stay in sync with selected files (#666).** Turning
+  **Combine with existing PDFs on this record** off and back on previously left attachments
+  visibly unchecked while keeping their IDs in state, so re-checking a file added duplicates and
+  unchecked boxes could still be appended to generated packets; switching templates also cleared
+  selected IDs while leaving checkboxes checked. `docGenRunner` now binds `checked` state on
+  each attachment checkbox, clears `selectedPdfCvIds` whenever Combine is toggled off or the
+  selected template changes (including via category filters), deduplicates checkbox selection,
+  and re-validates attached PDF IDs on toggle.
+  [Issue #666](https://github.com/Portwood-Global-Solutions/Portwood/issues/666)
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage

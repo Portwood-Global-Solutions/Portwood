@@ -577,6 +577,12 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     get hasRecordPdfs() {
         return this.recordPdfOptions.length > 0;
     }
+    get recordPdfOptionsWithState() {
+        return this.recordPdfOptions.map((pdf) => ({
+            ...pdf,
+            checked: this.selectedPdfCvIds.includes(pdf.value)
+        }));
+    }
 
     get isGenerateDisabled() {
         return !this.selectedTemplateId || this.isLoading || this.modernOutputOptions.length === 0;
@@ -649,6 +655,7 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
                 ? data.filter((t) => (t[CATEGORY_FIELD.fieldApiName] || '__UNCATEGORIZED__') === this.selectedCategory)
                 : data;
         const defaultTemplate = filtered.find((t) => t[IS_DEFAULT_FIELD.fieldApiName]);
+        const previousTemplateId = this.selectedTemplateId;
         const stillSelected = filtered.some((t) => t.Id === this.selectedTemplateId);
         const selectedTemplateId = stillSelected
             ? this.selectedTemplateId
@@ -658,6 +665,9 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
                 ? filtered[0].Id
                 : '';
         this.selectedTemplateId = selectedTemplateId;
+        if (selectedTemplateId !== previousTemplateId) {
+            this.selectedPdfCvIds = [];
+        }
         this.templateOptions = filtered.map((t) => {
             const isDefault = !!t[IS_DEFAULT_FIELD.fieldApiName];
             const catVal = t[CATEGORY_FIELD.fieldApiName];
@@ -744,7 +754,10 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
 
     async loadRecordPdfs() {
         try {
-            this.recordPdfOptions = await getRecordPdfs({ recordId: this.recordId });
+            const options = await getRecordPdfs({ recordId: this.recordId });
+            this.recordPdfOptions = options;
+            const validIds = new Set(options.map((opt) => opt.value));
+            this.selectedPdfCvIds = this.selectedPdfCvIds.filter((id) => validIds.has(id));
         } catch {
             this.showToast('Error', 'Failed to load record PDFs', 'error');
         }
@@ -774,18 +787,15 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
 
     handleMergeToggle(event) {
         this.mergeEnabled = event.target.checked;
-        if (this.mergeEnabled && this.recordPdfOptions.length === 0) {
-            this.loadRecordPdfs();
+        if (!this.mergeEnabled) {
+            this.selectedPdfCvIds = [];
+            return;
         }
+        this.loadRecordPdfs();
     }
 
     handlePdfSelectionInternal(event) {
-        const val = event.target.value;
-        if (event.target.checked) {
-            this.selectedPdfCvIds = [...this.selectedPdfCvIds, val];
-        } else {
-            this.selectedPdfCvIds = this.selectedPdfCvIds.filter((id) => id !== val);
-        }
+        this.selectedPdfCvIds = this._toggleSelection(this.selectedPdfCvIds, event.target.value, event.target.checked);
     }
 
     handlePacketTemplateSelection(event) {
@@ -851,12 +861,21 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     }
 
     handleChildPdfCheckbox(event) {
-        const cvId = event.target.dataset.cvid;
-        if (event.target.checked) {
-            this.selectedChildPdfCvIds = [...this.selectedChildPdfCvIds, cvId];
-        } else {
-            this.selectedChildPdfCvIds = this.selectedChildPdfCvIds.filter((id) => id !== cvId);
+        this.selectedChildPdfCvIds = this._toggleSelection(
+            this.selectedChildPdfCvIds,
+            event.target.dataset.cvid,
+            event.target.checked
+        );
+    }
+
+    _toggleSelection(selectedIds, id, isChecked) {
+        if (!id) {
+            return selectedIds;
         }
+        if (isChecked) {
+            return selectedIds.includes(id) ? selectedIds : [...selectedIds, id];
+        }
+        return selectedIds.filter((existing) => existing !== id);
     }
 
     // --- Core Logic ---
@@ -1440,6 +1459,7 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     resetState() {
         // Keep selectedTemplateId so it persists when switching back to generate mode
         this.selectedPdfCvIds = [];
+        this.mergeEnabled = false;
         this.packetTemplateIds = [];
         this.mergeOnlyCvIds = [];
         this.selectedChildPdfCvIds = [];
