@@ -43,6 +43,9 @@ export const E2E_SEQUENCE = [
     ['e2e-07-syntax6.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
     ['e2e-09-images.apex', 'Images', SEVERITY.MAJOR],
     ['e2e-10-custom-fonts.apex', 'Custom fonts', SEVERITY.BLOCKER],
+    // 11 is standalone and rolls back its own data. On a regression (#729) it
+    // prints no summary line at all, which parseE2E reports as a failure.
+    ['e2e-11-excel-large-sheet.apex', 'Excel large sheet', SEVERITY.MAJOR],
     ['e2e-08-cleanup.apex', 'Cleanup', SEVERITY.MINOR]
 ];
 
