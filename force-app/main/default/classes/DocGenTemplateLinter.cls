@@ -600,6 +600,7 @@ public with sharing class DocGenTemplateLinter {
                 (chartBucketDepth > 0 && CHART_BUCKET_TAGS.contains(upper)) ||
                 (chartColumnDepth > 0 && CHART_COLUMN_TAGS.contains(upper)) ||
                 upper.startsWith('RUNNINGUSER.') ||
+                upper.startsWith('INPUT.') ||
                 upper == 'CHART'
             ) {
                 continue;

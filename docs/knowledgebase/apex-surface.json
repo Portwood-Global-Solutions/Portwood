@@ -126,6 +126,7 @@
             "global String outputFormatOverride",
             "global String jsonData",
             "global String saveAsNewVersionOf",
+            "global String additionalDataJson",
             "global class Response",
             "global Id contentDocumentId",
             "global Id contentVersionId",

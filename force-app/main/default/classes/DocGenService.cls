@@ -42,6 +42,13 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     @TestVisible
     public static Map<String, Object> reservedMergeData;
 
+    // #707 — per-request supplemental merge values (from Flow's Additional Merge Data
+    // (JSON) input), nested under 'Input' ({Input.X} / {~Tag}{Input.X}{/Tag}) during
+    // a single mergeTemplate() call so Flow inputs supplement queried fields without
+    // replacing them. Cleared after consumption and in DocGenFlowAction.finally.
+    @TestVisible
+    public static Map<String, Object> supplementalDataOverride;
+
     // Root-anchor {~Label}...{/Label} tags (#439): a loop body has no reach to a
     // sibling relationship on the parent record, since rowContext() swaps the data
     // context to the current row's own map. {~Label} defers its body instead of
@@ -800,6 +807,15 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 recordDataMap.put(reservedKey, reservedMergeData.get(reservedKey));
             }
             reservedMergeData = null;
+        }
+
+        // #707 — inject supplemental Flow inputs under the reserved 'Input' key so
+        // {Input.X} supplements queried fields and child loops without overwriting them.
+        // Clear the static BEFORE validation so a conflict never leaks to the next call.
+        if (supplementalDataOverride != null) {
+            Map<String, Object> inputValues = supplementalDataOverride;
+            supplementalDataOverride = null;
+            injectSupplementalInput(recordDataMap, inputValues);
         }
 
         MergeResult mr = new MergeResult();
@@ -3273,6 +3289,55 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         // renderPdf() never dereferences recordId. The PDF blob is returned to the caller, who
         // decides what to do with it (attach to an arbitrary parent, return via Flow, etc.).
         return generatePdfBlob(templateId, null);
+    }
+
+    /**
+     * Parses and validates Additional Merge Data (JSON) for Flow callers (#707).
+     * Accepts a flat JSON object whose values are strings, numbers, booleans, or null.
+     * Returns null when jsonText is blank; throws DocGenException on invalid JSON,
+     * non-object roots, or nested arrays/objects.
+     */
+    public static Map<String, Object> parseAdditionalDataJson(String jsonText) {
+        if (String.isBlank(jsonText)) {
+            return null;
+        }
+        Object parsed;
+        try {
+            parsed = JSON.deserializeUntyped(jsonText);
+        } catch (JSONException e) {
+            throw new DocGenException('Additional Merge Data (JSON) is invalid JSON: ' + e.getMessage());
+        }
+        if (!(parsed instanceof Map<String, Object>)) {
+            throw new DocGenException(
+                'Additional Merge Data (JSON) must be a JSON object (e.g. {"DocHeading":"Quote"}), not an array or scalar.'
+            );
+        }
+        Map<String, Object> parsedMap = (Map<String, Object>) parsed;
+        for (String key : parsedMap.keySet()) {
+            Object val = parsedMap.get(key);
+            if (val instanceof List<Object> || val instanceof Map<String, Object>) {
+                throw new DocGenException(
+                    'Additional Merge Data (JSON) values must be strings, numbers, or booleans; nested arrays or objects (key "' +
+                        key +
+                        '") are not supported.'
+                );
+            }
+        }
+        return parsedMap;
+    }
+
+    private static void injectSupplementalInput(Map<String, Object> recordDataMap, Map<String, Object> inputValues) {
+        if (recordDataMap == null || inputValues == null) {
+            return;
+        }
+        for (String existingKey : recordDataMap.keySet()) {
+            if (existingKey != null && existingKey.equalsIgnoreCase('Input')) {
+                throw new DocGenException(
+                    'Additional Merge Data uses the reserved {Input.*} namespace, which conflicts with an existing "Input" field or relationship on this record.'
+                );
+            }
+        }
+        recordDataMap.put('Input', inputValues);
     }
 
     /**

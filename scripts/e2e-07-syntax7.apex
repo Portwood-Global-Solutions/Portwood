@@ -93,6 +93,61 @@ try {
     fail++;
     System.debug('TIME/TZ (#530) FAIL: ' + e.getMessage() + ' ' + e.getStackTraceString());
 }
+
+// #707 — Flow Additional Merge Data ({Input.X} parent + {~Tag}{Input.X}{/Tag} loop + giant parent)
+try {
+    Account acc707 = new Account(Name = 'E2E 707 Corp', Industry = 'Energy');
+    insert acc707;
+    insert new Contact(FirstName = 'Liam', LastName = 'Patel', AccountId = acc707.Id);
+
+    DocGen_Template__c tpl707 = new DocGen_Template__c(
+        Name = 'E2E 707 Template',
+        Type__c = 'HTML',
+        Output_Format__c = 'PDF',
+        Base_Object_API__c = 'Account',
+        Query_Config__c = 'Name, Industry, (SELECT LastName FROM Contacts)',
+        Document_Title_Format__c = '{Name}-{Input.DocLabel}'
+    );
+    insert tpl707;
+    DocGenController.saveHtmlTemplateBody(
+        tpl707.Id,
+        'e2e707.html',
+        '<html><body><h1>{Input.DocHeading}</h1><p>{Name}|{Industry}</p>' +
+        '<ul>{#Contacts}<li>{LastName}:{~Root}{Input.DocLabel}{/Root}</li>{/Contacts}</ul></body></html>'
+    );
+
+    String extra707 = '{"DocHeading":"Board Brief","DocLabel":"Q4"}';
+    DocGenFlowAction.Request req707 = new DocGenFlowAction.Request();
+    req707.templateId = tpl707.Id;
+    req707.recordId = acc707.Id;
+    req707.saveToRecord = false;
+    req707.additionalDataJson = extra707;
+    List<DocGenFlowAction.Response> res707 = DocGenFlowAction.generateDocument(
+        new List<DocGenFlowAction.Request>{ req707 }
+    );
+    System.assertEquals(true, res707[0].success, 'Flow #707 failed: ' + res707[0].errorMessage);
+    ContentVersion cv707 = [SELECT Title FROM ContentVersion WHERE Id = :res707[0].contentVersionId LIMIT 1];
+    System.assertEquals('E2E 707 Corp-Q4', cv707.Title);
+    pass++;
+
+    DocGenService.supplementalDataOverride = DocGenService.parseAdditionalDataJson(extra707);
+    String html707 = DocGenService.generateHtmlForRecord(tpl707.Id, acc707.Id, null);
+    System.assert(html707.contains('<h1>Board Brief</h1>'));
+    System.assert(html707.contains('E2E 707 Corp|Energy'));
+    System.assert(html707.contains('<li>Patel:Q4</li>'));
+    pass++;
+
+    DocGenService.supplementalDataOverride = DocGenService.parseAdditionalDataJson(extra707);
+    String giant707 = new DocGenGiantQueryAssembler(null, tpl707.Id, acc707.Id, 'Contacts')
+        .resolveParentMergeTags('<p>{Name} - {Input.DocHeading}</p>');
+    DocGenService.supplementalDataOverride = null;
+    System.assertEquals('<p>E2E 707 Corp - Board Brief</p>', giant707);
+    pass++;
+} catch (Exception e) {
+    DocGenService.supplementalDataOverride = null;
+    fail++;
+    System.debug('FLOW ADDITIONAL DATA (#707) FAIL: ' + e.getMessage() + ' ' + e.getStackTraceString());
+}
 Database.rollback(sp);
 System.debug(
     'E2E-07-SYNTAX7 — PASS: ' + pass + '  FAIL: ' + fail + (fail == 0 ? '  ALL TESTS PASSED' : '  FAILURES DETECTED')

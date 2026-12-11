@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Flow Additional Merge Data without replacing record queries (#707).** The **Generate Document** Flow action now accepts **Additional Merge Data (JSON)** alongside **Record ID** (or **JSON Data**). Pass a flat JSON object such as `{"DocHeading":"Quarterly Summary","IncludeDisclaimer":true}` and reference those values in templates and document titles as `{Input.DocHeading}` and `{Input.IncludeDisclaimer}` (or `{~Tag}{Input.DocHeading}{/Tag}` inside loops) while queried fields and child loops stay intact. Invalid JSON, nested objects/arrays, or conflicts with an existing `Input` field or relationship fail with a clear error message.
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage

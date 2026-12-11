@@ -57,6 +57,13 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
             description='Optional. The ID of an existing file (ContentDocument ID, starts with 069; a ContentVersion ID starting with 068 also works). When filled in, the generated document is saved as a new version of that file instead of a new file, and Content Version ID returns the new version. Leave blank to create a new file (default). The running user needs edit access to the file (owner or Collaborator).'
         )
         global String saveAsNewVersionOf;
+
+        @InvocableVariable(
+            label='Additional Merge Data (JSON)'
+            required=false
+            description='Optional. Flat JSON object of extra merge values (strings, numbers, or booleans) added alongside Record ID query results under {Input.<key>} (or {~Tag}{Input.<key>}{/Tag} inside loops) without replacing queried fields or child loops.'
+        )
+        global String additionalDataJson;
     }
 
     global class Response {
@@ -99,6 +106,12 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
                 }
                 // #593 — validate before rendering so a bad ID fails fast and clearly.
                 Id versionOfDocId = resolveVersionTarget(req.saveAsNewVersionOf);
+                // #707 — validate supplemental Flow JSON before rendering and attach
+                // under {Input.*} without replacing Record ID query results.
+                Map<String, Object> supplementalData = DocGenService.parseAdditionalDataJson(req.additionalDataJson);
+                if (supplementalData != null) {
+                    DocGenService.supplementalDataOverride = supplementalData;
+                }
 
                 Id docId;
                 if (useDataMap) {
@@ -190,6 +203,7 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
                 // One-shot settings: never let one request's state reach the next.
                 DocGenService.saveAsNewVersionOf = null;
                 DocGenService.lastSavedContentVersionId = null;
+                DocGenService.supplementalDataOverride = null;
             }
             responses.add(res);
         }
