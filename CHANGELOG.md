@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Combined PDF letters now keep their own name in a numbered footer (#620).** In a combined
+  PDF from an HTML template, a header or footer that contains `{PageNumber}` or `{TotalPages}`
+  showed the last record's values on every letter. A three-account mailing completed with no
+  errors, but two letters named another customer in the footer while the header and body were
+  correct. Now each letter's header and footer show that letter's own record, and page numbers
+  still run through the whole packet. Combined PDFs whose header and footer are the same for
+  every record are unchanged. Individual files, duplex-padded packets and browser-merged PDFs
+  were not affected.
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage
