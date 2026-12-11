@@ -183,6 +183,14 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
                 res.contentDocumentId = docId;
                 res.success = true;
                 docIdsByIndex.put(i, docId);
+            } catch (HeapPressureException hp) {
+                // #730: the raw text says Portwood is switching to the giant-query path,
+                // which this action never does.
+                res.errorMessage =
+                    hp.userMessage() +
+                    ' For a large list directly on the record, the "Generate Document (Auto Giant Query)" ' +
+                    'action can build the document in the background.';
+                res.success = false;
             } catch (Exception e) {
                 res.errorMessage = e.getMessage();
                 res.success = false;

@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Large nested lists are measured and reported clearly (#730).** A list inside another list,
+  such as each Contact's Cases on an Account, was always counted as empty by the size check
+  that runs before a document is built. A record with thousands of nested rows was treated as
+  small:
+    - **Excel, PowerPoint and Word** ran out of memory partway through and showed "Error
+      generating document parts. Please check the template configuration." The template was
+      fine.
+    - **PDF** switched to large-dataset mode on a list it cannot read. The job failed with
+      "No data to render", or, when it retried on the outer list, saved a PDF with every
+      nested row missing.
+
+    Nested lists are now counted through the list they sit in. Excel and PowerPoint say up
+    front when a nested list is too large to build. Word and PDF still try to build the
+    document. If it does not fit, every format and both **Generate Document** Flow actions
+    explain that the record has too much related data, name the list, and suggest a filter or
+    row limit. A nested list never switches to large-dataset mode, which only works for lists
+    directly on the record.
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage
