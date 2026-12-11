@@ -4,7 +4,6 @@ const outputName = 'merged.pdf';
 const checkpointName = 'checkpoint.json';
 const schemaVersion = 1;
 const bufferBytes = 1024 * 1024;
-const maxBatchBytes = 1024 * 1024;
 const maxBatchSources = 16;
 const maxCheckpointBytes = 128 * 1024 * 1024;
 const shaPattern = /^[a-f0-9]{64}$/;
@@ -149,7 +148,7 @@ function orderedSources(total) {
     };
 }
 
-function sourceBatches(next) {
+function sourceBatches(next, { maxSourceBytes, maxBatchBytes }) {
     let pending;
     return async function nextBatch() {
         const entries = [];
@@ -158,14 +157,15 @@ function sourceBatches(next) {
             const entry = pending ?? await next();
             pending = undefined;
             if (!entry) break;
-            require(Number.isSafeInteger(entry.bytes) && entry.bytes > 0 && entry.bytes <= maxBatchBytes,
-                `Source ${entry.ordinal} exceeds the 1 MiB file limit.`);
-            if (total + entry.bytes > maxBatchBytes) {
+            require(Number.isSafeInteger(entry.bytes) && entry.bytes > 0 && entry.bytes <= maxSourceBytes,
+                `Source ${entry.ordinal} has an invalid size or exceeds the per-PDF limit.`);
+            if (entries.length > 0 && total + entry.bytes > maxBatchBytes) {
                 pending = entry;
                 break;
             }
             entries.push(entry);
             total += entry.bytes;
+            if (total >= maxBatchBytes) break;
         }
         return entries;
     };
@@ -246,17 +246,22 @@ async function merge({ revision, libraryUrl, owner, jobId }) {
             }
 
             const pending = [];
-            const nextBatch = sourceBatches(next);
-            async function queueNext() {
-                if (pauseRequested) return;
-                const entries = await nextBatch();
-                if (entries.length === 0 || pauseRequested) return;
-                pending.push(fetchSources(entries, statistics).then(batch => ({ batch }), cause => ({ cause })));
+            const nextBatch = sourceBatches(next, revision);
+            async function fillQueue() {
+                // Keep at most one large response in memory alongside the small batches.
+                while (!pauseRequested && pending.length < concurrency && !pending.at(-1)?.large) {
+                    const entries = await nextBatch();
+                    if (entries.length === 0 || pauseRequested) return;
+                    pending.push({
+                        large: entries[0].bytes > revision.maxBatchBytes,
+                        result: fetchSources(entries, statistics).then(batch => ({ batch }), cause => ({ cause })),
+                    });
+                }
             }
 
-            for (let slot = 0; slot < concurrency; slot += 1) await queueNext();
+            await fillQueue();
             while (pending.length > 0 && !pauseRequested) {
-                const { batch, cause } = await pending.shift();
+                const { batch, cause } = await pending.shift().result;
                 if (pauseRequested) break;
                 if (cause) throw cause;
                 for (const bytes of batch) {
@@ -270,7 +275,7 @@ async function merge({ revision, libraryUrl, owner, jobId }) {
                         send('running', statistics);
                     }
                 }
-                await queueNext();
+                await fillQueue();
             }
 
             if (statistics.sourcesAppended < count) {

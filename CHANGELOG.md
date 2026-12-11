@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Merge PDFs in Browser accepts PDFs up to 5.5 MiB each (#541, PR #542).** Each PDF that a
+  **Merge PDFs in Browser** job generates can now be up to 5.5 MiB (5,767,168 bytes), up from
+  1 MiB. Templates with logos, photos or scanned images no longer fail every record with
+  "PDF exceeds the 1 MiB per-source limit for browser downloads." PDFs up to 1 MiB are still
+  downloaded together, up to 16 files and 1 MiB at a time. A larger PDF is downloaded on its
+  own, and the browser holds at most one large PDF in memory at a time. A PDF over 5.5 MiB
+  still fails with a message that names its source number; reduce the template's image sizes
+  or choose another output mode. The Bulk Generation screen and the User Guide show the new
+  limit.
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage
