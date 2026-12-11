@@ -223,6 +223,54 @@ private class DocGenNestedListScoutTest {
     }
 
     @IsTest
+    static void autoGiantQueryFlowActionHeapPressureOnANestedListSaysTooMuchData() {
+        // The #730 shape on the Auto Giant Query action: the router keeps a nested list
+        // synchronous (the batch cannot harvest it), so if the merge then runs out of heap
+        // the action must say so plainly, not report a switch that never happens.
+        Account acc = seedCases(2);
+        DocGen_Template__c tpl = new DocGen_Template__c(
+            Name = 'Nested HTML ' + Datetime.now().getTime(),
+            Type__c = 'HTML',
+            Output_Format__c = 'PDF',
+            Base_Object_API__c = 'Account',
+            Query_Config__c = nestedConfig(null)
+        );
+        insert tpl;
+        ContentVersion cv = new ContentVersion(
+            Title = tpl.Name,
+            PathOnClient = 'body.html',
+            VersionData = Blob.valueOf(
+                '<html><body><h1>{Name}</h1>{#Contacts}<h2>{LastName}</h2>' +
+                '{#Cases}<p>{Subject}</p>{/Cases}{/Contacts}</body></html>'
+            ),
+            FirstPublishLocationId = tpl.Id
+        );
+        insert cv;
+        insert new DocGen_Template_Version__c(Template__c = tpl.Id, Content_Version_Id__c = cv.Id, Is_Active__c = true);
+        DocGenService.forceHeapPressureForTest = true;
+        DocGenService.HEAP_CHECK_EVERY_N_ITERS = 1;
+
+        DocGenGiantQueryFlowAction.Request req = new DocGenGiantQueryFlowAction.Request();
+        req.templateId = tpl.Id;
+        req.recordId = acc.Id;
+        req.saveToRecord = false;
+
+        Test.startTest();
+        List<DocGenGiantQueryFlowAction.Response> res = DocGenGiantQueryFlowAction.generateDocument(
+            new List<DocGenGiantQueryFlowAction.Request>{ req }
+        );
+        Test.stopTest();
+
+        DocGenGiantQueryFlowAction.Response r = res[0];
+        System.assertEquals(false, r.success, 'Heap pressure must fail the request');
+        System.assertNotEquals(true, r.isGiantQuery, 'A nested list is never sent to the background batch');
+        System.assertEquals(0, [SELECT COUNT() FROM DocGen_Job__c], 'No background job is started');
+        System.assert(r.errorMessage.contains('too much related data'), r.errorMessage);
+        System.assert(r.errorMessage.contains('"Cases" list'), 'Names the nested list: ' + r.errorMessage);
+        System.assert(!r.errorMessage.contains('switching to giant-query path'), r.errorMessage);
+    }
+
+    @IsTest
     static void userMessageWithoutARelationshipStillReads() {
         HeapPressureException hp = new HeapPressureException('heap');
         System.assert(hp.userMessage().contains('A related list is too large'), hp.userMessage());
