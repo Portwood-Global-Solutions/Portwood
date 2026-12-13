@@ -92,6 +92,11 @@ function isPrivateBrowserPdfField(object, field) {
     );
 }
 
+/** Links a bulk job to its Batch Apex job; only the batch and its error-event handler use it (#728). */
+function isPrivateBulkBatchField(object, field) {
+    return object === 'DocGen_Job__c' && field === 'Batch_Apex_Job_Id__c';
+}
+
 function xmlValues(xml, tag) {
     const out = [];
     const re = new RegExp(`<${tag}>([^<]*)</${tag}>`, 'g');
@@ -174,6 +179,18 @@ export async function run() {
                         `${key} stays private to the browser PDF service`,
                         !onLayout.has(field) && !adminFields.has(key) && !browserPdfUserFields.has(key),
                         'internal manifest fields must stay off layouts and permission sets',
+                        SEVERITY.BLOCKER
+                    )
+                );
+                continue;
+            }
+
+            if (isPrivateBulkBatchField(obj, field)) {
+                checks.push(
+                    check(
+                        `${key} stays private to the bulk batch`,
+                        !onLayout.has(field) && !adminFields.has(key),
+                        'the batch error link is read and written in system mode: keep it off layouts and permission sets',
                         SEVERITY.BLOCKER
                     )
                 );
