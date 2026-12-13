@@ -67,7 +67,8 @@ const LAYOUT_FORBIDDEN = new Set([
     'DocGen_Signer__c.PIN_Hash__c',
     'DocGen_Signer__c.Field_Data_Json__c',
     'DocGen_Job__c.Data_Cache_CV__c',
-    'DocGen_Job__c.Giant_Query_Config__c'
+    'DocGen_Job__c.Giant_Query_Config__c',
+    'DocGen_Job__c.Batch_Apex_Job_Id__c'
 ]);
 
 /** Objects whose records are only ever managed through a purpose-built UI. */
@@ -90,11 +91,6 @@ function isPrivateBrowserPdfField(object, field) {
         object === 'DocGen_Browser_Pdf_Block__c' ||
         (object === 'DocGen_Job__c' && ['Browser_Batch_Id__c', 'Browser_Revision__c'].includes(field))
     );
-}
-
-/** Links a bulk job to its Batch Apex job; only the batch and its error-event handler use it (#728). */
-function isPrivateBulkBatchField(object, field) {
-    return object === 'DocGen_Job__c' && field === 'Batch_Apex_Job_Id__c';
 }
 
 function xmlValues(xml, tag) {
@@ -179,18 +175,6 @@ export async function run() {
                         `${key} stays private to the browser PDF service`,
                         !onLayout.has(field) && !adminFields.has(key) && !browserPdfUserFields.has(key),
                         'internal manifest fields must stay off layouts and permission sets',
-                        SEVERITY.BLOCKER
-                    )
-                );
-                continue;
-            }
-
-            if (isPrivateBulkBatchField(obj, field)) {
-                checks.push(
-                    check(
-                        `${key} stays private to the bulk batch`,
-                        !onLayout.has(field) && !adminFields.has(key),
-                        'the batch error link is read and written in system mode: keep it off layouts and permission sets',
                         SEVERITY.BLOCKER
                     )
                 );

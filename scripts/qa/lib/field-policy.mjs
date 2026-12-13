@@ -39,14 +39,16 @@ export const UI_ELSEWHERE = {
 export const ENGINE_WRITTEN = {
     'DocGen_Signature_Request__c.Frozen_Document__c': 'snapshot blob written by the signing engine',
     'DocGen_Signature_Request__c.Render_Data_Snapshot__c': 'snapshot blob written by the signing engine',
-    'DocGen_Signature_Request__c.Form_Fields_Snapshot__c': 'signer input configuration captured by the signing engine at send time',
+    'DocGen_Signature_Request__c.Form_Fields_Snapshot__c':
+        'signer input configuration captured by the signing engine at send time',
     'DocGen_Signature_Request__c.Signature_Data__c': 'written by the signing engine',
     'DocGen_Signature_Request__c.Snapshot_Taken_At__c': 'stamped by the signing engine',
     'DocGen_Signer__c.Field_Data_Json__c': 'written by the signing engine',
     'DocGen_Signer__c.Signature_Data__c': 'written by the signing engine',
     'DocGen_Template_Version__c.Watermark_Image_CV_Id__c': 'set when a watermark is uploaded',
     'DocGen_Job__c.Data_Cache_CV__c': 'internal cache pointer written by the batch',
-    'DocGen_Job__c.Giant_Query_Config__c': 'internal config written by the giant-query path'
+    'DocGen_Job__c.Giant_Query_Config__c': 'internal config written by the giant-query path',
+    'DocGen_Job__c.Batch_Apex_Job_Id__c': 'Apex job link written by the bulk batch for its error events'
 };
 
 /**

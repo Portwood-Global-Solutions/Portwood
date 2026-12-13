@@ -43,6 +43,9 @@ export const E2E_SEQUENCE = [
     ['e2e-07-syntax6.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
     ['e2e-09-images.apex', 'Images', SEVERITY.MAJOR],
     ['e2e-10-custom-fonts.apex', 'Custom fonts', SEVERITY.BLOCKER],
+    // #728: Excel renumbering through a real generation, and naming a record in a
+    // bulk chunk Salesforce stopped. Standalone; rolls back.
+    ['e2e-11-excel-bulk-limits.apex', 'Excel bulk limits', SEVERITY.MAJOR],
     ['e2e-08-cleanup.apex', 'Cleanup', SEVERITY.MINOR]
 ];
 
