@@ -15,6 +15,12 @@
   generated before still generate. In a scratch org, a 6,000-row workbook with 30 columns
   now gets the clear message, and the same rows with 10 or 20 columns still generate.
   [Issue #728](https://github.com/Portwood-Global-Solutions/Portwood/issues/728)
+- **Bulk Generation names a record that Salesforce stopped (#728).** When Salesforce stops a
+  bulk job's record with a limit error Portwood cannot catch, such as
+  `Apex heap size too large`, the job's error log now lists that record's Id with the error.
+  Before, the log said only that a batch chunk failed. The workbook above with 40 columns
+  still runs out of memory, but its job now names the record.
+  [Issue #728](https://github.com/Portwood-Global-Solutions/Portwood/issues/728)
 
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
