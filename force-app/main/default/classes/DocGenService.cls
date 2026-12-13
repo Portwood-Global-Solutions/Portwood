@@ -4725,6 +4725,9 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                         if (!isTruthy && elseBranch != null) {
                             sectionResult = processXml(elseBranch, data);
                         }
+                        if (compactingExcelSheets && currentTemplateType == 'Excel') {
+                            checkAsyncExcelAppendMemory(output.length(), sectionResult.length());
+                        }
                         output += sectionResult;
                     }
                 } else if (tagContent.startsWith('^')) {
@@ -8166,6 +8169,19 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     @TestVisible
     private static void checkAsyncExcelRenumberMemory(String sheetXml) {
         checkAsyncExcelMemory(ASYNC_EXCEL_RENUMBER_COPIES * sheetXml.length(), 1);
+    }
+
+    /**
+     * #728: appending a finished loop to the merged output builds a new string the
+     * size of both, while the loop's own copy is still held. The loop's checks run
+     * every HEAP_CHECK_EVERY_N_ITERS rows and never count that copy, so a sheet that
+     * ends the loop under the budget could still cross the heap limit here. Measured
+     * on a 6,000-row, 40-column sheet: 14.5 MB before the append, 27.4 MB after it.
+     * Like the renumber copy, it only has to fit under the heap limit itself.
+     */
+    @TestVisible
+    private static void checkAsyncExcelAppendMemory(Integer outputLength, Integer sectionLength) {
+        checkAsyncExcelMemory((Long) outputLength + sectionLength, 1);
     }
 
     // pendingBytes: heap the next step allocates before the budget can be checked again.

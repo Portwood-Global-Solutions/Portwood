@@ -11521,6 +11521,35 @@ private class DocGenMiscTests {
     }
 
     @IsTest
+    static void testAsyncExcelLoopAppendFailsWithBudgetMessageBeforeCopy() {
+        // #728: appending a finished loop copies it into the output. In a scratch org a
+        // 6,000-row, 40-column sheet went from 14.5 MB to 27.4 MB on that one append and
+        // died with an uncatchable heap error. The copy is checked before it is made.
+        Integer heapLimit = Limits.getLimitHeapSize();
+        try {
+            DocGenService.checkAsyncExcelAppendMemory(1000, heapLimit);
+            System.assert(false, 'Expected the async Excel memory budget error');
+        } catch (DocGenException e) {
+            System.assert(
+                e.getMessage().contains('exceeds the asynchronous Excel memory budget'),
+                'Actionable budget message: ' + e.getMessage()
+            );
+        }
+    }
+
+    @IsTest
+    static void testAsyncExcelLoopAppendAllowsCopyAboveBudgetUnderLimit() {
+        // The appended copy only has to fit under the heap limit: the 80% budget is
+        // checked again before the workbook is saved. A copy landing between the two
+        // must pass, or workbooks that generate today would be refused.
+        Integer heapLimit = Limits.getLimitHeapSize();
+        Integer sectionLength = (Integer) (heapLimit * 0.9) - Limits.getHeapSize();
+        System.assert(Limits.getHeapSize() + sectionLength > heapLimit * 0.8, 'Test copy must land past the budget');
+        DocGenService.checkAsyncExcelAppendMemory(0, sectionLength);
+        System.assert(true, 'A copy under the heap limit passes');
+    }
+
+    @IsTest
     static void testExcelGenerationMovesPrintAreaAndTables() {
         // The print area (a defined name in workbook.xml) and a table part must
         // follow a loop-expanded sheet, or rows below the loop stop printing and
