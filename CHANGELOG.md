@@ -6,20 +6,20 @@
 
 - **Large Excel workbooks in Bulk Generation fail with a clear message (#728).** A
   workbook in a middle size range passed the background memory check while its rows were
-  filled in, then ran out of memory while Portwood renumbered them. The job showed only
-  Salesforce's `Apex heap size too large` error and did not say which record failed, while
-  a larger workbook got the clear message. Portwood now checks the memory renumbering needs
-  before it starts, so these workbooks fail with _"This workbook exceeds the asynchronous
-  Excel memory budget. Reduce the rows or columns in the workbook and retry."_ and the job's
-  error log names the record. Renumbering also uses less memory, and workbooks that
-  generated before still generate. In a scratch org, a 6,000-row workbook with 30 columns
-  now gets the clear message, and the same rows with 10 or 20 columns still generate.
+  filled in, then ran out of memory in one of two later steps: adding the finished rows to
+  the sheet, or renumbering them. The job showed only Salesforce's `Apex heap size too large`
+  error and did not say which record failed, while a larger workbook got the clear message.
+  Portwood now checks the memory each step needs before it starts, so these workbooks fail
+  with _"This workbook exceeds the asynchronous Excel memory budget. Reduce the rows or
+  columns in the workbook and retry."_ and the job's error log names the record.
+  Renumbering also uses less memory, and workbooks that generated before still generate. In
+  a scratch org, 6,000-row workbooks with 30, 40, 60 and 80 columns now get the clear
+  message, and the same rows with 10 or 20 columns still generate.
   [Issue #728](https://github.com/Portwood-Global-Solutions/Portwood/issues/728)
 - **Bulk Generation names a record that Salesforce stopped (#728).** When Salesforce stops a
   bulk job's record with a limit error Portwood cannot catch, such as
   `Apex heap size too large`, the job's error log now lists that record's Id with the error.
-  Before, the log said only that a batch chunk failed. The workbook above with 40 columns
-  still runs out of memory, but its job now names the record.
+  Before, the log said only that a batch chunk failed.
   [Issue #728](https://github.com/Portwood-Global-Solutions/Portwood/issues/728)
 
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
