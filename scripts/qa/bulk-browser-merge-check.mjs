@@ -98,10 +98,13 @@ for (const [type, format, expectBrowserMerge] of [
     ['HTML', 'PDF', true],
     ['Word', 'PDF', true],
     ['Canvas', 'PDF', true],
-    ['Word', 'Native', false],
+    ['Word', 'Native', true],
+    ['HTML', 'Native', false],
     ['PDF', 'PDF', false],
     ['Excel', 'PDF', false],
-    ['PowerPoint', 'PDF', false]
+    ['Excel', 'Native', false],
+    ['PowerPoint', 'PDF', false],
+    ['PowerPoint', 'Native', false]
 ]) {
     component._templateDataMap.template = {
         [configuredFormat.fieldApiName]: format,
@@ -115,6 +118,7 @@ for (const [type, format, expectBrowserMerge] of [
 }
 
 component._templateDataMap.template[configuredType.fieldApiName] = 'HTML';
+component._templateDataMap.template[configuredFormat.fieldApiName] = 'PDF';
 component.duplexPadding = true;
 component.handleOutputModeChange({ detail: { value: 'browserMerge' } });
 assert.equal(component.duplexPadding, true);
@@ -227,6 +231,48 @@ context.getBrowserMergeDownloadUrl = async () => {
 await component.handleOpenBrowserDownload(click('other'));
 assert.equal(pages.length, 1);
 assert.deepEqual(toasts.at(-1), ['Download Error', 'The private revision is unavailable.', 'error']);
+
+// #736 — Unified "Merge in Browser" label, duplex hidden on Word output, and dynamic download labels.
+component.selectedTemplateId = 'template';
+component._templateDataMap.template = {
+    [configuredType.fieldApiName]: 'Word',
+    [configuredFormat.fieldApiName]: 'Native'
+};
+assert.equal(component.supportsBrowserMerge, true);
+assert.equal(component.isWordOutputSelected, true);
+const browserOption = component.outputModeOptions.find((o) => o.value === 'browserMerge');
+assert.equal(browserOption?.label, 'Merge in Browser');
+assert.equal(
+    component.outputModeOptions.some((o) => o.label.includes('Merge PDFs in Browser')),
+    false
+);
+component.outputMode = 'browserMerge';
+assert.equal(component.showDuplexPadding, false);
+
+const wordActions = component.browserMergeActions({
+    ...job('word-ready', 'Completed'),
+    Template__r: {
+        [configuredType.fieldApiName]: 'Word',
+        [configuredFormat.fieldApiName]: 'Native'
+    }
+});
+assert.equal(wordActions.downloadLabel, 'Download merged Word');
+
+const pdfActions = component.browserMergeActions({
+    ...job('pdf-ready', 'Completed'),
+    Template__r: {
+        [configuredType.fieldApiName]: 'Word',
+        [configuredFormat.fieldApiName]: 'PDF'
+    }
+});
+assert.equal(pdfActions.downloadLabel, 'Download merged PDF');
+
+component.duplexPadding = true;
+component.jobId = undefined;
+component.isProcessing = false;
+await component.handleRun();
+assert.equal(args.at(-2).action, 'browser-submit');
+assert.equal(args.at(-2).duplexPadding, false);
 assert.equal(component.isOpeningBrowserDownload, false);
 assert.equal(events.length, 2, 'the history row click should not navigate to its job record');
 

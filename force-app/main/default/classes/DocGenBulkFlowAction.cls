@@ -53,8 +53,8 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
         global Boolean keepIndividualFiles;
 
         @InvocableVariable(
-            label='Merge PDFs in Browser'
-            description='Save private PDFs for an authenticated download from the completed job. When enabled, this selects the browser output mode.'
+            label='Merge in Browser'
+            description='Save private documents (PDF or Word .docx) for an authenticated combined download from the completed job. When enabled, this selects the browser output mode.'
         )
         global Boolean browserMerge;
 

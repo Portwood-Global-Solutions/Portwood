@@ -3248,6 +3248,29 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     }
 
     /**
+     * Renders a native Word (.docx) blob (no save) from pre-cached record data, keeping
+     * the real recordId so image tags and chart context resolve normally. Used by
+     * DocGenBrowserPdfBatch for Word browser-merge jobs (#736).
+     * @return Map with keys: blob (DOCX Blob), title (String)
+     */
+    public static Map<String, Object> generateDocxBlobFromData(
+        Id templateId,
+        Id recordId,
+        Map<String, Object> preloadedRecordData
+    ) {
+        preloadedRecordDataOverride = preloadedRecordData;
+        try {
+            MergeResult mr = mergeTemplate(templateId, recordId, null, null, false);
+            if (mr.templateType != 'Word' || (mr.outputFormat != 'Native' && mr.outputFormat != 'Word')) {
+                throw new DocGenException('Browser Word Download requires a Word template with Native (.docx) output.');
+            }
+            return new Map<String, Object>{ 'blob' => assembleZip(mr), 'title' => mr.docTitle };
+        } finally {
+            preloadedRecordDataOverride = null;
+        }
+    }
+
+    /**
      * Renders a PDF directly from a caller-supplied data map — no SOQL, no recordId required.
      * Lets Flows/Apex assemble custom data wrappers (external API responses, computed totals,
      * cross-object aggregations) and render them straight into a template without persisting

@@ -878,7 +878,7 @@ Basic fields, parent lookups, formats, and supported loops can be used. Complex 
 
 #### Choose the right output
 
-Excel templates produce Excel files; PowerPoint templates produce PowerPoint files. These templates cannot produce a combined PDF in bulk generation. Choose **Individual Files** for bulk Office output.
+Word templates can output either PDF or editable Word (`.docx`) files, and both output formats support **Merge in Browser** in bulk generation. Excel templates produce Excel files; PowerPoint templates produce PowerPoint files. Excel and PowerPoint templates cannot produce a combined PDF or Word file in bulk generation — choose **Individual Files** for bulk Excel or PowerPoint output.
 
 _Template builders · 6 min read_
 
@@ -1845,7 +1845,7 @@ Make one document per record without opening every record yourself.
 8. Click **Run Bulk Generation**.
 9. Review the job and its files when processing finishes.
 
-To use a saved report, choose **Salesforce report**, search by name, and select a tabular report containing the template object's record ID column. Click **Preview Report Records** to see the number of distinct eligible records after the template filter. If Salesforce truncates the report, you can narrow its filters or confirm generation from the first 2,000 rows. Choose **Merge PDFs in Browser** to stream those records into one PDF.
+To use a saved report, choose **Salesforce report**, search by name, and select a tabular report containing the template object's record ID column. Click **Preview Report Records** to see the number of distinct eligible records after the template filter. If Salesforce truncates the report, you can narrow its filters or confirm generation from the first 2,000 rows. Choose **Merge in Browser** to stream those records into one PDF or Word (`.docx`) download.
 
 The condition is the filter only. Do not start it with `SELECT` or the word `WHERE`.
 
@@ -1864,18 +1864,18 @@ Filters can traverse supported standard lookups as well as custom relationships.
 
 #### Choose the right output
 
-| Mode                      | Use it when…                                           |
-| ------------------------- | ------------------------------------------------------ |
-| **Individual Files**      | Each record needs its own file                         |
-| **Print-Ready Packet**    | You want one PDF covering the selected records         |
-| **Combined + Individual** | You need the individual files and a combined PDF       |
-| **Merge PDFs in Browser** | You want one download from a large set of private PDFs |
+| Mode                      | Use it when…                                                                   |
+| ------------------------- | ------------------------------------------------------------------------------ |
+| **Individual Files**      | Each record needs its own file                                                 |
+| **Print-Ready Packet**    | You want one PDF covering the selected records                                 |
+| **Combined + Individual** | You need the individual files and a combined PDF                               |
+| **Merge in Browser**      | You want one download from a large set of private PDFs or Word (`.docx`) files |
 
-Word, HTML, and supported Canvas PDF workflows can be used for PDF documents. Native Excel and PowerPoint output and fillable PDF forms require **Individual Files**. Follow any compatibility message shown for the selected template.
+Word (with PDF or Word output), HTML, and supported Canvas workflows can be used with **Merge in Browser**. Server-side **Print-Ready Packet** and **Combined + Individual** produce PDF packets; native Excel and PowerPoint output and fillable PDF forms require **Individual Files**. Follow any compatibility message shown for the selected template.
 
-#### Download a large merged PDF
+#### Download a large merged PDF or Word file
 
-1. Select a PDF template and choose **Merge PDFs in Browser**.
+1. Select a supported PDF or native Word template and choose **Merge in Browser**.
 2. Start the run. Portwood makes a private PDF for each selected record in the background.
 3. Open the completed job from its notification or Recent Jobs, then choose **Download merged PDF**.
 4. Keep the browser open while it assembles and saves the PDF. If the connection drops or the page closes, reopen the same job in the same browser profile to resume.
@@ -1888,7 +1888,7 @@ Choose **Sort By** and **Direction** before running. This controls processing an
 
 #### Print double-sided
 
-For Print-Ready Packet, Combined + Individual, or Merge PDFs in Browser, turn on **Duplex Padding** when each document should start on the front of a sheet. Portwood adds a blank page after odd-length documents in the combined packet. Individual files are left unpadded.
+For Print-Ready Packet, Combined + Individual, or PDF **Merge in Browser**, turn on **Duplex Padding** when each document should start on the front of a sheet. Portwood adds a blank page after odd-length documents in the combined PDF packet. Duplex Padding is not used for Word (`.docx`) browser merges, and individual files are left unpadded.
 
 Server-side duplex packets have a size estimate based on the sample record. Large images or embedded fonts can reduce how many documents fit in one packet. Split large runs or choose Individual Files when the estimate or job asks for it.
 
@@ -2846,7 +2846,7 @@ When producing a combined PDF for double-sided printing, the action's **Duplex P
 
 #### Offer a browser download from Flow
 
-Set **Merge PDFs in Browser** to **True** and enable **Duplex Padding** if each document should start on the front of a sheet. Store **Job ID** and **Merged PDF Download URL** from the result. The URL opens the authenticated download page for the job. The job and private PDFs belong to the Flow running user. Start the job in the user context intended to receive the download. Give that user the link after the job is ready so they can open it in a browser, assemble the pages, and save the PDF. The other bulk output settings apply to the existing server-side modes.
+Set **Merge in Browser** to **True** (and enable **Duplex Padding** for PDF templates when each document should start on the front of a sheet; ignored for Word `.docx` output). Store **Job ID** and **Merged PDF Download URL** from the result. The URL opens the authenticated download page for the job, where the browser assembles either the combined PDF or combined Word (`.docx`) document from private per-record files owned by the Flow running user. Start the job in the user context intended to receive the download, and give that user the link after the job is ready. The other bulk output settings apply to the existing server-side modes.
 
 _Flow builders · 6 min read_
 

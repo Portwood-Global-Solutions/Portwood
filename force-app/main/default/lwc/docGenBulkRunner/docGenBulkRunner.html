@@ -178,7 +178,7 @@
                             <template if:true={isJobFinished}>
                                 <template lwc:if={jobBrowserActions.downloadReady}>
                                     <lightning-button
-                                        label="Download merged PDF"
+                                        label={jobBrowserActions.downloadLabel}
                                         icon-name="utility:download"
                                         variant="brand"
                                         data-jobid={jobId}
@@ -189,7 +189,7 @@
                                 </template>
                                 <template lwc:elseif={jobBrowserActions.retryReady}>
                                     <lightning-button
-                                        label="Retry missing PDFs"
+                                        label={jobBrowserActions.retryLabel}
                                         variant="inverse"
                                         data-jobid={jobId}
                                         onclick={handleRetryBrowserMerge}
@@ -641,7 +641,7 @@
                                 <span class="slds-text-color_weak slds-var-m-left_medium">{rj.date}</span>
                                 <template lwc:if={rj.downloadReady}>
                                     <lightning-button
-                                        label="Download merged PDF"
+                                        label={rj.downloadLabel}
                                         icon-name="utility:download"
                                         variant="base"
                                         data-jobid={rj.id}
@@ -652,7 +652,7 @@
                                 </template>
                                 <template lwc:elseif={rj.retryReady}>
                                     <lightning-button
-                                        label="Retry missing PDFs"
+                                        label={rj.retryLabel}
                                         variant="base"
                                         data-jobid={rj.id}
                                         onclick={handleRetryBrowserMerge}
