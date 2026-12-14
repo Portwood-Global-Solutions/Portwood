@@ -54,7 +54,7 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
 
         @InvocableVariable(
             label='Merge PDFs in Browser'
-            description='Save private PDFs for an authenticated download from the completed job. When enabled, this selects the browser output mode.'
+            description='Save private PDFs for an authenticated download from the completed job. Overrides Combined PDF Only and cannot be used with Also Keep Individual Files.'
         )
         global Boolean browserMerge;
 
@@ -97,6 +97,14 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
 
         for (Request req : requests) {
             Response res = new Response();
+            // The browser job produces private source PDFs, not record attachments.
+            // Reject incompatible inputs without resolving a template or launching a job.
+            if (req != null && req.browserMerge == true && req.keepIndividualFiles == true) {
+                res.success = false;
+                res.errorMessage = 'Also Keep Individual Files cannot be used with Merge PDFs in Browser. To keep files on records, set Merge PDFs in Browser to False.';
+                responses.add(res);
+                continue;
+            }
             String effectiveCondition;
             try {
                 // Allow addressing the template by its stable API Name, matching
