@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Excel dates and checkboxes are now real values, not text (#731).** A Date, Datetime or
+  Checkbox field merged into a worksheet cell was written as text, such as `12/10/2026` or
+  `true`. The cell looked right, but formulas that read it depended on the reader's region to
+  re-parse the text: a reader with a day-first region got 12 October instead of 10 December,
+  and lookups and totals built on it went silently wrong. Now a date or datetime that fills a
+  date-formatted cell is written as a real Excel date, so the cell's own date format applies
+  and every reader sees the same date. A checkbox that fills a cell is written as a real
+  TRUE or FALSE. Cells left as General, values with an explicit format such as
+  `{CloseDate:dd/MM/yyyy}`, and values that share a cell with other text keep today's text.
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage
