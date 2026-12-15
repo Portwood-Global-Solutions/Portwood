@@ -1171,6 +1171,65 @@ public with sharing class DocGenBulkController {
         }
     }
 
+    /**
+     * Catchable report entry point for Flow. Resolves a saved report into the same
+     * `Id IN (...)` condition the Bulk Generation screen uses. A Flow has no preview
+     * step, so it runs against the report's current results instead of a confirmed
+     * count, and a report over 2,000 rows needs an explicit opt-in. Throws
+     * DocGenException, never AuraHandledException, so the Flow action can report it.
+     */
+    public static String reportConditionInternal(Id templateId, Id reportId, Boolean allowTruncatedReport) {
+        // Running a report after uncommitted DML makes Flow fault the whole interview
+        // ("Invocable action released connection with pendingDML"), which bypasses the
+        // action's Error Message output. Refuse first, while the error is still catchable.
+        if (Limits.getDmlStatements() > 0) {
+            throw new DocGenException(
+                'A report cannot run after this Flow transaction has created, updated or deleted records. ' +
+                    'Run Generate Bulk Documents before those elements, or in a separate transaction such ' +
+                    'as a scheduled path.'
+            );
+        }
+        ReportSelection selection = resolveReportSelection(templateId, reportId);
+        if (selection.truncated && allowTruncatedReport != true) {
+            throw new DocGenException(
+                'The report returned more than 2,000 rows. Narrow its filters, or set Allow Truncated Report ' +
+                'to True to generate from the first 2,000 rows.'
+            );
+        }
+        if (String.isBlank(selection.condition) || selection.eligibleCount == 0) {
+            throw new DocGenException('The report has no records this template can generate.');
+        }
+        return selection.condition;
+    }
+
+    /**
+     * Catchable server-side submit for a report-sourced Flow job. Marks the job as
+     * report-based so a Print-Ready Packet retries with a smaller batch when it hits
+     * the SOQL query limit, as it does from the Bulk Generation screen.
+     */
+    public static Id submitReportJobInternal(
+        Id templateId,
+        String reportCondition,
+        String jobLabel,
+        Boolean mergePdf,
+        Integer batchSize,
+        Boolean mergeOnly,
+        String sortOrder,
+        Boolean duplexPadding
+    ) {
+        return submitJobInternal(
+            templateId,
+            reportCondition,
+            jobLabel,
+            mergePdf,
+            batchSize,
+            mergeOnly,
+            sortOrder,
+            duplexPadding,
+            true
+        );
+    }
+
     public class ReportSelection {
         private String condition;
         @AuraEnabled

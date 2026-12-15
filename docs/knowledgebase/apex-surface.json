@@ -21,6 +21,8 @@
             "global String templateApiName",
             "global String queryCondition",
             "global List<String> recordIds",
+            "global String reportId",
+            "global Boolean allowTruncatedReport",
             "global String sortOrder",
             "global String jobLabel",
             "global Boolean combinedPdfOnly",
