@@ -120,7 +120,7 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
                     errors.add(
                         'Source ' +
                             (firstOrdinal + index) +
-                            ': PDF exceeds the 1 MiB per-source limit for browser downloads.'
+                            ': PDF exceeds the 5.5 MiB per-source limit for browser downloads.'
                     );
                     continue;
                 }
