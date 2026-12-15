@@ -270,6 +270,25 @@ bulk toggle is hidden for those modes.
 
 - **Flow Additional Merge Data without replacing record queries (#707).** The **Generate Document** Flow action now accepts **Additional Merge Data (JSON)** alongside **Record ID** (or **JSON Data**). Pass a flat JSON object such as `{"DocHeading":"Quarterly Summary","IncludeDisclaimer":true}` and reference those values in templates and document titles as `{Input.DocHeading}` and `{Input.IncludeDisclaimer}` (or `{~Tag}{Input.DocHeading}{/Tag}` inside loops) while queried fields and child loops stay intact. Invalid JSON, nested objects/arrays, or conflicts with an existing `Input` field or relationship fail with a clear error message.
 
+## Unreleased
+
+### Fixed
+
+- **Signing shows admin validation errors and keeps error logs (#708).** When a
+  Record-Triggered Flow Custom Error or a validation rule blocked signing, signers saw
+  only `"Script-thrown exception"`, and the exception rolled back the diagnostic
+  `DocGen_Error_Log__c` row along with the save. Finalization (`saveSignature`,
+  `savePdfSignature`, `saveCompositedSignedPdf`, `savePreparedSignedPdf`,
+  `saveStagedSignedPdf`) now wraps its DML updates in a `Savepoint`: any DML failure
+  rolls back partial Signer, Audit, ContentVersion, and Request changes, writes the full
+  diagnostic entry to `DocGen_Error_Log__c` after the rollback, and returns a structured
+  failure message. Messages written by admins (`FIELD_CUSTOM_VALIDATION_EXCEPTION`) are
+  shown as `Your signature could not be saved: <message>`, while technical DML failures
+  keep the safe generic message so internal details are never exposed to external signers.
+  `signPlacement` (`requireDmlSuccess`) also sets the message on its `AuraHandledException`
+  so Visualforce Remoting never collapses it to `"Script-thrown exception"`.
+  [Issue #708](https://github.com/Portwood-Global-Solutions/Portwood/issues/708)
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage
