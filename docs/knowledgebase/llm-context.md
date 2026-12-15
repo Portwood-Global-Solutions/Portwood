@@ -2595,7 +2595,7 @@ When producing a combined PDF for double-sided printing, the action's **Duplex P
 
 #### Offer a browser download from Flow
 
-Set **Merge PDFs in Browser** to **True** and enable **Duplex Padding** if each document should start on the front of a sheet. Store **Job ID** and **Merged PDF Download URL** from the result. The URL opens the authenticated download page for the job. The job and private PDFs belong to the Flow running user. Start the job in the user context intended to receive the download. Give that user the link after the job is ready so they can open it in a browser, assemble the pages, and save the PDF. The other bulk output settings apply to the existing server-side modes.
+Set **Merge PDFs in Browser** to **True** and enable **Duplex Padding** if each document should start on the front of a sheet. Store **Job ID** and **Merged PDF Download URL** from the result. The URL opens the authenticated download page for the job. The job and private PDFs belong to the Flow running user. Start the job in the user context intended to receive the download. Give that user the link after the job is ready so they can open it in a browser, assemble the pages, and save the PDF. The other bulk output settings apply to the existing server-side modes. Leave **Also Keep Individual Files** set to **False**: a browser job saves no files on records, so setting both to **True** returns an unsuccessful response and starts no job. To keep files on records, set **Merge PDFs in Browser** to **False** instead.
 
 <a id="flow-signatures"></a>
 
