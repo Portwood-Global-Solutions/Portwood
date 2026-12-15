@@ -113,6 +113,7 @@
         <members>DocGenMigrationRestTest</members>
         <members>DocGenMiscTests</members>
         <members>DocGenNestedAggregateTest</members>
+        <members>DocGenNestedListScoutTest</members>
         <members>DocGenPageSetupTest</members>
         <members>DocGenParentKeyJoinTest</members>
         <members>DocGenPdfAttachments</members>
