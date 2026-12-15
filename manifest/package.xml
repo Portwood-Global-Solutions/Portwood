@@ -155,6 +155,7 @@
         <members>DocGenSignatureService</members>
         <members>DocGenSignatureServiceCoverageTest</members>
         <members>DocGenSignatureSnapshotTest</members>
+        <members>DocGenSignatureSnippetTest</members>
         <members>DocGenSignatureSubmitter</members>
         <members>DocGenSignatureTests</members>
         <members>DocGenSignatureTypeOnlyTest</members>
