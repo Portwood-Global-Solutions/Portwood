@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Consent_Text__c</fullName>
+    <description
+    >The exact consent sentence the signer agreed to (#719), resolved on the server when they signed: the template's Signer Consent Text, else the org default, else Portwood's built-in sentence. It cannot be changed once filled.</description>
+    <externalId>false</externalId>
+    <label>Consent Text</label>
+    <length>5000</length>
+    <type>LongTextArea</type>
+    <visibleLines>4</visibleLines>
+</CustomField>

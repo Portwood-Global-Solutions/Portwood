@@ -183,14 +183,25 @@ public without sharing class DocGenSignatureService {
                     'Signature_Request__c'
                 }
             );
+            // #719 — advisory: a field added in an upgrade must not drop the audit block.
+            DocGenFlsGuard.advisoryAssertAccessible(
+                DocGen_Signature_Audit__c.sObjectType,
+                new Set<String>{ 'Consent_Text__c' }
+            );
             /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
             List<DocGen_Signature_Audit__c> audits = [
-                SELECT Signer__c, IP_Address__c, User_Agent__c, Signed_Date__c, Consent_Captured__c
+                SELECT Signer__c, IP_Address__c, User_Agent__c, Signed_Date__c, Consent_Captured__c, Consent_Text__c
                 FROM DocGen_Signature_Audit__c
                 WHERE Signature_Request__c = :requestId AND Signer__c != NULL
                 WITH SYSTEM_MODE
             ]; // NOPMD
             for (DocGen_Signature_Audit__c a : audits) {
+                // A signer can have more than one audit row (an in-person PIN bypass
+                // writes its own). Keep the signing row that recorded the consent text.
+                DocGen_Signature_Audit__c kept = signerAuditMap.get(a.Signer__c);
+                if (kept != null && String.isNotBlank(kept.Consent_Text__c) && String.isBlank(a.Consent_Text__c)) {
+                    continue;
+                }
                 signerAuditMap.put(a.Signer__c, a);
             }
         } catch (Exception e) {
@@ -292,6 +303,13 @@ public without sharing class DocGenSignatureService {
                 }
                 if (audit.Consent_Captured__c) {
                     html += '<span style="color:#2e844a;">&#10003; Consent captured</span><br/>';
+                    // #719 — the exact sentence the signer agreed to, as plain text.
+                    if (String.isNotBlank(audit.Consent_Text__c)) {
+                        html +=
+                            '<span style="color:#555;font-style:italic;">Agreed to: &quot;' +
+                            audit.Consent_Text__c.escapeHtml4() +
+                            '&quot;</span><br/>';
+                    }
                 }
             }
             if (s.PIN_Verified_At__c != null) {

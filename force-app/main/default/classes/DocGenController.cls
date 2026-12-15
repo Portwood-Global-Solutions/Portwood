@@ -2805,7 +2805,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 'Default_Signing_Order__c',
                 'Post_Generation_Updates__c',
                 'Default_Signed_Title__c',
-                'Default_Signature_Expiry_Days__c'
+                'Default_Signature_Expiry_Days__c',
+                'Signer_Consent_Text__c'
             }
         );
         /* code-analyzer-suppress ApexFlsViolation */
@@ -2846,6 +2847,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 Post_Generation_Updates__c,
                 Default_Signed_Title__c,
                 Default_Signature_Expiry_Days__c,
+                Signer_Consent_Text__c,
                 CreatedDate,
                 LastModifiedDate,
                 (SELECT ContentDocumentId FROM ContentDocumentLinks ORDER BY ContentDocument.CreatedDate DESC LIMIT 1)
@@ -2878,6 +2880,11 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
     private static Boolean canWriteTemplateField(Schema.SObjectField field, Boolean forCreate) {
         Schema.DescribeFieldResult d = field.getDescribe();
         return (forCreate ? d.isCreateable() : d.isUpdateable()) || Test.isRunningTest();
+    }
+
+    // #719 — blank means "use the org default"; otherwise trimmed and capped.
+    private static String normalizeConsentText(Object value) {
+        return DocGenSignerConsent.normalize(value == null ? null : String.valueOf(value));
     }
 
     private static Boolean canWriteFlattenPdf(Boolean forCreate) {
@@ -2930,7 +2937,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 'Default_Signing_Order__c',
                 'Post_Generation_Updates__c',
                 'Default_Signed_Title__c',
-                'Default_Signature_Expiry_Days__c'
+                'Default_Signature_Expiry_Days__c',
+                'Signer_Consent_Text__c'
             }
         );
         /* code-analyzer-suppress ApexFlsViolation */
@@ -2971,6 +2979,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 Post_Generation_Updates__c,
                 Default_Signed_Title__c,
                 Default_Signature_Expiry_Days__c,
+                Signer_Consent_Text__c,
                 Brand__c,
                 CreatedDate,
                 LastModifiedDate,
@@ -3240,6 +3249,14 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 canWriteTemplateField(DocGen_Template__c.Default_Signed_Title__c, false)
             ) {
                 template.Default_Signed_Title__c = (String) fields.get('Default_Signed_Title__c');
+            }
+            // #719 — per-template consent text (blank = the org default). Written only
+            // when the user can edit it, like the other fields added in an upgrade.
+            if (
+                fields.containsKey('Signer_Consent_Text__c') &&
+                canWriteTemplateField(DocGen_Template__c.Signer_Consent_Text__c, false)
+            ) {
+                template.Signer_Consent_Text__c = normalizeConsentText(fields.get('Signer_Consent_Text__c'));
             }
             if (
                 fields.containsKey('Default_Signature_Expiry_Days__c') &&
@@ -8498,7 +8515,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     'Default_Signing_Order__c',
                     'Post_Generation_Updates__c',
                     'Default_Signed_Title__c',
-                    'Default_Signature_Expiry_Days__c'
+                    'Default_Signature_Expiry_Days__c',
+                    'Signer_Consent_Text__c'
                 }
             );
             /* code-analyzer-suppress ApexFlsViolation */
@@ -8537,6 +8555,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     Post_Generation_Updates__c,
                     Default_Signed_Title__c,
                     Default_Signature_Expiry_Days__c,
+                    Signer_Consent_Text__c,
                     Form_Fields_Config__c,
                     (
                         SELECT
@@ -8607,6 +8626,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             tmplData.put('Default_Signed_Title__c', tmpl.Default_Signed_Title__c);
             tmplData.put('Post_Generation_Updates__c', tmpl.Post_Generation_Updates__c);
             tmplData.put('Default_Signature_Expiry_Days__c', tmpl.Default_Signature_Expiry_Days__c);
+            tmplData.put('Signer_Consent_Text__c', tmpl.Signer_Consent_Text__c);
             tmplData.put('Form_Fields_Config__c', tmpl.Form_Fields_Config__c);
             bundle.put('template', tmplData);
 
@@ -8887,6 +8907,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 tmpl.Default_Signature_Expiry_Days__c = parseDefaultSignatureExpiry(
                     tmplData.get('Default_Signature_Expiry_Days__c')
                 );
+            }
+            // #719 — older bundles have no key and import with the org default.
+            if (canWriteTemplateField(DocGen_Template__c.Signer_Consent_Text__c, true)) {
+                tmpl.Signer_Consent_Text__c = normalizeConsentText(tmplData.get('Signer_Consent_Text__c'));
             }
             tmpl.Form_Fields_Config__c = (String) tmplData.get('Form_Fields_Config__c');
             // #705 — copied as-is on import/clone. The field list is re-checked against the

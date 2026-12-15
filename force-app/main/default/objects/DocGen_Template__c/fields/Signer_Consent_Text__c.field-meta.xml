@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Signer_Consent_Text__c</fullName>
+    <description
+    >Per-template e-signature consent text (#719): the sentence signers agree to next to the consent checkbox on this template's signing pages. Plain text only. Blank uses the org default (Portwood Signature Consent custom metadata, record Org_Default), then Portwood's built-in sentence. For a multi-template request, the request's own template decides. The text a signer agreed to is stored on their signature audit record.</description>
+    <externalId>false</externalId>
+    <inlineHelpText
+    >Shown next to the consent checkbox when signing documents from this template. Plain text only. Leave blank to use the organization default.</inlineHelpText>
+    <label>Signer Consent Text</label>
+    <length>5000</length>
+    <type>LongTextArea</type>
+    <visibleLines>5</visibleLines>
+</CustomField>
