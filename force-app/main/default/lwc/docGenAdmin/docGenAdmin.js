@@ -15,7 +15,7 @@ import { ShowToastEvent } from 'lightning/platformShowToastEvent';
 import { NavigationMixin } from 'lightning/navigation';
 import { refreshApex } from '@salesforce/apex';
 import getFontFaces from '@salesforce/apex/DocGenFontController.getFontFaces';
-import { loadFontFace } from 'c/docGenFontLoader';
+import { loadFontFace, CUSTOM_FONTS_ENABLED } from 'c/docGenFontLoader';
 import {
     downloadBase64 as downloadBase64Util,
     downloadBlob,
@@ -8802,8 +8802,12 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 title: 'Arial Unicode MS — widest character coverage (international text)'
             }
         ];
+        // #747 — custom fonts are retired: list a face only while it is the current
+        // selection, so existing text still shows its font name.
+        const current = this.fmtState.fontValue || 'Helvetica, Arial, sans-serif';
         const custom = (this.designerFontFaces || [])
             .filter((face) => face.selectable)
+            .filter((face) => CUSTOM_FONTS_ENABLED || current === 'face:' + face.key)
             .map((face) => ({
                 key: 'f_' + face.key,
                 label: face.label,
@@ -12896,6 +12900,14 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
 
     _enterVisualMode(html) {
         this._loadDesignerFonts();
+        // #747 — custom fonts are retired. Remember the faces this document was
+        // opened with, so their bindings survive edits and re-saves while no new
+        // face can be bound (see _normalizeCustomDesignerBindings).
+        this._designerFontKeysInUse = new Set(
+            [...String(html || '').matchAll(/pw-font-face\s*[:=]\s*["']?([a-f0-9]{64})/gi)].map((m) =>
+                m[1].toLowerCase()
+            )
+        );
         // Regions: the source the author edits is ONE document, header and footer
         // included. The canvas only ever renders the body, and the bands render the
         // chrome, so peel them apart on the way in. A legacy template carries no
@@ -13948,8 +13960,16 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
      * custom-family occurrence before the editor tree is serialized.
      */
     _normalizeCustomDesignerBindings(root) {
+        // #747 — custom fonts are retired: only re-bind faces the document already
+        // used when it was opened, so pasted text in a registered family no
+        // longer binds a new custom font.
+        const inUse = this._designerFontKeysInUse || new Set();
         const faces = (this.designerFontFaces || []).filter(
-            (face) => face && /^[a-f0-9]{64}$/i.test(face.key || '') && face.family
+            (face) =>
+                face &&
+                /^[a-f0-9]{64}$/i.test(face.key || '') &&
+                face.family &&
+                (CUSTOM_FONTS_ENABLED || inUse.has(face.key.toLowerCase()))
         );
         if (!faces.length) {
             return;

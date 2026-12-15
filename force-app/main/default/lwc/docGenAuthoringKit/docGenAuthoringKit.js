@@ -505,9 +505,7 @@ export function buildAiPrompt(shape, options) {
     lines.push(
         '- NEVER use: flexbox, grid, gap, calc(), CSS variables, linear-gradient or any gradient, position:sticky, transforms. They are silently ignored and the layout collapses.'
     );
-    lines.push(
-        '- Use solid hex fills. For print, use Helvetica, Times or Courier, or a copied approved Portwood font tag in an inline style. Remote web fonts do not load.'
-    );
+    lines.push('- Use solid hex fills. For print, use Helvetica, Times or Courier. Remote web fonts do not load.');
     lines.push(
         "- No <svg> and no JavaScript — they are dropped. Images must be <img> with regular src URLs; don't invent image URLs."
     );
@@ -597,7 +595,7 @@ export function buildAiPrompt(shape, options) {
         '- Reusable wording: {!$Label.Payment_Terms} resolves a Salesforce Custom Label in the running user’s language, including in document titles. Use {!$Label.namespace.Name} for a namespaced label. Missing labels render empty. In a giant-query parent shell the literal label tag can remain.'
     );
     lines.push(
-        '- Shared content: insert {%snippet:approved-key} as a body fragment. Ask for the real, active key from Assets and include all fields the fragment reads. A field such as {Name} inside the snippet resolves on the current record, or on the current child when inserted inside its loop. An inactive or missing snippet stops generation. For approved fonts, use the copied tag as a whole declaration, e.g. <p style="{%font:approved-face};font-size:12pt">. Existing revision-pinned tags also work.'
+        '- Shared content: insert {%snippet:approved-key} as a body fragment. Ask for the real, active key from Assets and include all fields the fragment reads. A field such as {Name} inside the snippet resolves on the current record, or on the current child when inserted inside its loop. An inactive or missing snippet stops generation.'
     );
     lines.push(
         '- Numeric precision: {Amount:#,##0.##} prints 100, 100.1 or 100.25; {Amount:#,##0.00} always prints two decimal places. In a mixed-currency sum request a supported :convert target and confirm rates, or group by currency.'

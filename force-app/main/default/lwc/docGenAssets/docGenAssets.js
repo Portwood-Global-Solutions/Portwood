@@ -10,6 +10,7 @@ import checkAssetKey from '@salesforce/apex/DocGenController.checkAssetKey';
 import addAssetVersion from '@salesforce/apex/DocGenController.addAssetVersion';
 import deleteAsset from '@salesforce/apex/DocGenController.deleteAsset';
 import LightningConfirm from 'lightning/confirm';
+import { CUSTOM_FONTS_ENABLED } from 'c/docGenFontLoader';
 import renameAsset from '@salesforce/apex/DocGenController.renameAsset';
 import setAssetCategory from '@salesforce/apex/DocGenController.setAssetCategory';
 import deactivateAsset from '@salesforce/apex/DocGenController.deactivateAsset';
@@ -117,8 +118,13 @@ export default class DocGenAssets extends LightningElement {
         return this.activeSection === 'images';
     }
 
+    /** #747 — custom fonts are retired; the tab is hidden (see docGenFontLoader). */
+    get customFontsEnabled() {
+        return CUSTOM_FONTS_ENABLED;
+    }
+
     get isFontsSection() {
-        return this.activeSection === 'fonts';
+        return CUSTOM_FONTS_ENABLED && this.activeSection === 'fonts';
     }
 
     get imagesSectionClass() {

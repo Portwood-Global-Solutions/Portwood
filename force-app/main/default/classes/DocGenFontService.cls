@@ -42,7 +42,7 @@ public with sharing class DocGenFontService {
             ];
             if (rows.size() != 1)
                 throw new DocGenException(
-                    'Font tag does not identify one available revision. Copy its tag from Assets > Fonts.'
+                    'Font tag does not identify one available revision. Remove the font tag to use a built-in font.'
                 );
             DocGen_Font_Face__c resolved = DocGenFontController.load(rows[0].Revision_Key__c);
             if (resolved.Status__c != 'Verified' && resolved.Status__c != 'Retired')
@@ -111,7 +111,7 @@ public with sharing class DocGenFontService {
                 Matcher font = Pattern.compile('(?i)\\{%font:([a-z0-9-]{1,40})(?::([a-f0-9]{16,64}))?\\}')
                     .matcher(style);
                 if (!font.find())
-                    throw new DocGenException('Invalid font tag. Copy a verified face’s tag from Assets > Fonts.');
+                    throw new DocGenException('Invalid font tag. Remove it to use a built-in font.');
                 String before = style.substring(0, font.start());
                 if (String.isNotBlank(before) && !before.trim().endsWith(';'))
                     throw new DocGenException(
@@ -120,7 +120,7 @@ public with sharing class DocGenFontService {
                 String outsideTag = before + style.substring(font.end());
                 if (Pattern.compile('(?i)(?:^|;)\\s*font(?:-family|-weight|-style)?\\s*:').matcher(outsideTag).find())
                     throw new DocGenException(
-                        'The font tag sets family, weight and style. Remove font overrides and choose the face you want from Assets > Fonts.'
+                        'The font tag sets family, weight and style. Remove the font overrides from this element, or remove the font tag to use a built-in font.'
                     );
                 String expanded =
                     before +
@@ -435,7 +435,7 @@ public with sharing class DocGenFontService {
             return html;
         if (Pattern.compile('(?i)@font-face').matcher(html).find())
             throw new DocGenException(
-                'Font-bound templates use registry font faces. Remove authored @font-face rules and choose fonts from Assets > Fonts.'
+                'Font-bound templates use registry font faces. Remove authored @font-face rules.'
             );
         Matcher refs = Pattern.compile(MARKER + '\\s*:\\s*([a-f0-9]{64})').matcher(html);
         Map<String, Map<String, Object>> metas = new Map<String, Map<String, Object>>();
@@ -481,7 +481,7 @@ public with sharing class DocGenFontService {
                 )
                     if (families.contains(family.trim()))
                         throw new DocGenException(
-                            'Custom font stylesheets need inline font bindings. Use an Assets font tag in each container’s style attribute.'
+                            'Custom font stylesheets need inline font bindings. Keep each font tag in its container’s style attribute.'
                         );
         }
 
