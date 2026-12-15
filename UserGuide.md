@@ -4018,6 +4018,10 @@ If you see a heap, timeout, or upload error, keep its exact text. Use [file and 
 
 When converting a Word template (`.docx`) to PDF, paragraphs using named Word paragraph styles inherit alignment, indentation, spacing, background shading, borders, and font color from the style definition (including its base style chain), while inline formatting on a specific paragraph overrides the style. Consecutive paragraphs that share the same background shading or border combine into one continuous shaded block with its top and bottom borders preserved.
 
+#### Text or pictures disappear next to a Word text box
+
+When converting a Word template (`.docx`) to PDF, text and inline pictures placed in the same paragraph as a Word text box stay visible alongside the box, and the box preserves its background fill, border, and internal padding. Text boxes anchored to a paragraph or line stay anchored in document flow instead of overlapping preceding headings, while page-anchored text boxes keep their page-relative position. For complex multi-column layouts, fixed-width Word tables remain more predictable across Word and PDF output.
+
 _Template builders · 6 min read_
 
 **Next:** [Choose the information in a document](#choose-data) · [File and format limits](#limits) · [Find and fix a problem](#troubleshooting)
