@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Bulk Flow refuses Merge PDFs in Browser with Also Keep Individual Files (#740).** The
+  **Generate Bulk Documents** Flow action accepted **Merge PDFs in Browser** and **Also Keep
+  Individual Files** both set to True, then ignored the second one: the job made the merged
+  download but saved no file on any record, and the Flow reported success. The action now
+  returns **Success = False** with the message "Also Keep Individual Files cannot be used with
+  Merge PDFs in Browser. To keep files on records, set Merge PDFs in Browser to False." No job
+  is started. Browser merge with **Combined PDF Only** is unchanged; browser merge still
+  ignores that input. The help text of **Merge PDFs in Browser** in Flow Builder now says so.
+  [Issue #740](https://github.com/Portwood-Global-Solutions/Portwood/issues/740) ·
+  [PR #742](https://github.com/Portwood-Global-Solutions/Portwood/pull/742)
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage
