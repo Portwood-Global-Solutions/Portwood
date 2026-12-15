@@ -76,6 +76,7 @@
         <members>DocGenErrorLogger</members>
         <members>DocGenErrorLoggerTest</members>
         <members>DocGenException</members>
+        <members>DocGenFieldWritebackCoverageTest</members>
         <members>DocGenFieldWritebackService</members>
         <members>DocGenFieldWritebackServiceTest</members>
         <members>DocGenFlowAction</members>
@@ -134,6 +135,7 @@
         <members>DocGenSetupControllerTest</members>
         <members>DocGenSharingTests</members>
         <members>DocGenSignatureController</members>
+        <members>DocGenSignatureControllerCoverageTest</members>
         <members>DocGenSignatureDateFormatter</members>
         <members>DocGenSignatureDateFormatterTest</members>
         <members>DocGenSignatureEmailService</members>
@@ -149,7 +151,9 @@
         <members>DocGenSignaturePreparationController</members>
         <members>DocGenSignatureReminderSchedulable</members>
         <members>DocGenSignatureSenderController</members>
+        <members>DocGenSignatureSenderCoverageTest</members>
         <members>DocGenSignatureService</members>
+        <members>DocGenSignatureServiceCoverageTest</members>
         <members>DocGenSignatureSnapshotTest</members>
         <members>DocGenSignatureSubmitter</members>
         <members>DocGenSignatureTests</members>
@@ -165,6 +169,7 @@
         <members>DocGenTemplateManager</members>
         <members>DocGenTemplateRecordController</members>
         <members>DocGenTemplateRecordControllerTest</members>
+        <members>DocGenTemplateSigQueueableCoverageTest</members>
         <members>DocGenTests</members>
         <members>DocGenTimeFormatTest</members>
         <members>DocGenUploadedPdfFeatureTest</members>

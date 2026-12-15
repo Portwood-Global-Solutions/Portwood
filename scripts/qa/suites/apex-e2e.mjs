@@ -33,6 +33,10 @@ export const E2E_SEQUENCE = [
     // 06d is the PIN gate and the decline path. e2e-06 proved a PIN is STAMPED;
     // nothing proved it is ever CHECKED, or that guessing is capped.
     ['e2e-06d-pin-and-decline.apex', 'PIN gate + decline', SEVERITY.BLOCKER],
+    // 06e (#601) — signer inputs on a multi-signer request: each signer is served
+    // only their own inputs, mapped fields pre-fill, answers never overwrite each
+    // other, and writeback runs with more than one signer. Standalone.
+    ['e2e-06e-signer-inputs.apex', 'Signer inputs', SEVERITY.BLOCKER],
     ['e2e-07-syntax1.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
     ['e2e-07-syntax2.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
     ['e2e-07-syntax3.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
