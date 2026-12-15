@@ -77,6 +77,21 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
     @TestVisible
     private Boolean pdfParts = null;
 
+    // #705 — post-generation field updates. Only records whose individual file was
+    // saved to them are updated, once per execute() chunk (one read + one partial-
+    // success DML), never per record. skipPostGenerationUpdates is the per-job off
+    // switch (DocGen_Job__c.Skip_Post_Generation_Updates__c). postGenerationConfigured
+    // is resolved once per job so templates without updates pay no per-chunk query.
+    public Boolean skipPostGenerationUpdates = false;
+    @TestVisible
+    private Boolean postGenerationConfigured = null;
+    // "Document saved, field update failed" lines. Kept apart from errorLog: these
+    // records are successes, so they must not count toward the failure tally.
+    @TestVisible
+    private List<String> postGenerationErrorLog = new List<String>();
+    @TestVisible
+    private Integer postGenerationFailCount = 0;
+
     /**
      * Constructs a batch job in default (non-merge) mode.
      * @param jobId The DocGen_Job__c record ID
@@ -113,7 +128,13 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
         // DocGenFlsGuard.cls.
         DocGenFlsGuard.assertAccessible(
             DocGen_Job__c.sObjectType,
-            new Set<String>{ 'Template__c', 'Query_Condition__c', 'Sort_Order__c', 'Duplex_Padding__c' }
+            new Set<String>{
+                'Template__c',
+                'Query_Condition__c',
+                'Sort_Order__c',
+                'Duplex_Padding__c',
+                'Skip_Post_Generation_Updates__c'
+            }
         );
         /* code-analyzer-suppress ApexFlsViolation */
         DocGen_Job__c job = [
@@ -123,7 +144,8 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
                 Template__r.Query_Config__c,
                 Query_Condition__c,
                 Sort_Order__c,
-                Duplex_Padding__c
+                Duplex_Padding__c,
+                Skip_Post_Generation_Updates__c
             FROM DocGen_Job__c
             WHERE Id = :jobId
             WITH SYSTEM_MODE
@@ -134,6 +156,7 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
         this.queryConfig = job.Template__r.Query_Config__c;
         this.sortOrder = job.Sort_Order__c;
         this.duplexPadding = job.Duplex_Padding__c == true;
+        this.skipPostGenerationUpdates = job.Skip_Post_Generation_Updates__c == true;
     }
 
     /**
@@ -386,13 +409,21 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
      * Generates an individual document for a record, using cached data if available.
      * Also captures HTML snippet for merge mode.
      */
-    private void generateIndividualDocument(Id recordId, Map<String, Object> recordData) {
+    private DocGenPostGenerationUpdates.SavedFile generateIndividualDocument(
+        Id recordId,
+        Map<String, Object> recordData
+    ) {
         Id contentDocumentId;
+        DocGenService.lastSavedContentVersionId = null;
         if (recordData != null) {
             contentDocumentId = DocGenService.generateDocumentFromData(templateId, recordId, recordData);
         } else {
             contentDocumentId = DocGenService.generateDocument(templateId, recordId);
         }
+        DocGenPostGenerationUpdates.SavedFile saved = new DocGenPostGenerationUpdates.SavedFile(
+            contentDocumentId,
+            DocGenService.lastSavedContentVersionId
+        );
         linkGeneratedDocumentToJob(recordId, contentDocumentId);
 
         // Merge mode (not merge-only): also capture HTML snippet for merged PDF.
@@ -403,6 +434,7 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
             saveHtmlSnippet(DocGenService.lastRenderedHtml);
             DocGenService.lastRenderedHtml = null;
         }
+        return saved;
     }
 
     /**
@@ -526,8 +558,13 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
             }
         }
 
+        // #705 — records whose own file was saved in this chunk, for the
+        // post-generation update after the loop.
+        Map<Id, DocGenPostGenerationUpdates.SavedFile> savedThisChunk = new Map<Id, DocGenPostGenerationUpdates.SavedFile>();
+
         for (SObject rec : scope) {
             List<Id> chartCvIds = null;
+            DocGenPostGenerationUpdates.SavedFile savedFile = null;
             try {
                 Map<String, Object> recordData = null;
                 if (dataCache != null) {
@@ -556,7 +593,7 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
                         : DocGenService.generatePdfBlob(templateId, rec.Id);
                     savePdfPart((Blob) res.get('blob'));
                     if (!mergeOnly) {
-                        generateIndividualDocument(rec.Id, recordData);
+                        savedFile = generateIndividualDocument(rec.Id, recordData);
                     }
                 } else if (mergeOnly) {
                     // Merge-only: generate HTML, save snippet — no Blob.toPdf(), no individual file
@@ -564,10 +601,16 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
                     saveHtmlSnippet(html);
                 } else {
                     // Normal: generate + save individual PDF per record
-                    generateIndividualDocument(rec.Id, recordData);
+                    savedFile = generateIndividualDocument(rec.Id, recordData);
                 }
 
                 successCount++;
+                // Only now — after the record counts as a success — is it eligible
+                // for the update. Merge-only records have no file of their own on
+                // the record, so they never are.
+                if (savedFile != null) {
+                    savedThisChunk.put(rec.Id, savedFile);
+                }
             } catch (Exception e) {
                 failCount++;
                 recordFailure(rec.Id, e);
@@ -593,6 +636,8 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
             }
         }
 
+        applyPostGenerationUpdates(savedThisChunk);
+
         // Update Job record incrementally for real-time progress tracking
         update new DocGen_Job__c( // NOPMD ApexCRUDViolation — package-internal; CRUD controlled by permission sets
             Id = jobId,
@@ -600,6 +645,40 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
             Error_Count__c = failCount,
             Error_Log__c = buildErrorLog()
         );
+    }
+
+    /**
+     * #705 — runs the template's post-generation updates for this chunk's saved
+     * records. A failed update is logged on the job as "document saved, field update
+     * failed" and the record stays a success: its document exists.
+     */
+    @TestVisible
+    private void applyPostGenerationUpdates(Map<Id, DocGenPostGenerationUpdates.SavedFile> savedThisChunk) {
+        if (skipPostGenerationUpdates || savedThisChunk == null || savedThisChunk.isEmpty()) {
+            return;
+        }
+        if (postGenerationConfigured == null) {
+            try {
+                postGenerationConfigured = DocGenPostGenerationUpdates.isConfigured(templateId);
+            } catch (Exception e) {
+                postGenerationConfigured = true; // let apply() report the problem per record
+            }
+        }
+        if (postGenerationConfigured != true) {
+            return;
+        }
+        Map<Id, String> failures = DocGenPostGenerationUpdates.apply(templateId, savedThisChunk);
+        for (Id recordId : failures.keySet()) {
+            postGenerationFailCount++;
+            if (postGenerationErrorLog.size() < MAX_ERROR_LINES) {
+                postGenerationErrorLog.add(
+                    String.valueOf(recordId) +
+                        ' — ' +
+                        DocGenPostGenerationUpdates.FAILURE_PREFIX +
+                        failures.get(recordId)
+                );
+            }
+        }
     }
 
     /**
@@ -647,7 +726,7 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
      */
     @TestVisible
     private String buildErrorLog() {
-        if (errorLog.isEmpty()) {
+        if (errorLog.isEmpty() && postGenerationErrorLog.isEmpty()) {
             return null;
         }
         List<String> lines = new List<String>();
@@ -673,6 +752,18 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
         Integer extra = failCount - errorLog.size();
         if (extra > 0) {
             lines.add('… and ' + extra + ' more failure(s) not shown.');
+        }
+        if (!postGenerationErrorLog.isEmpty()) {
+            lines.add(
+                postGenerationFailCount +
+                    ' record(s) generated successfully but their post-generation field update failed. ' +
+                    'Their documents are saved; fix the cause and update these records by hand.'
+            );
+            lines.addAll(postGenerationErrorLog);
+            Integer extraUpdates = postGenerationFailCount - postGenerationErrorLog.size();
+            if (extraUpdates > 0) {
+                lines.add('… and ' + extraUpdates + ' more field update failure(s) not shown.');
+            }
         }
         String log = String.join(lines, '\n');
         // Hard cap to the field length (32,768) — trim from the end, keeping the summary.

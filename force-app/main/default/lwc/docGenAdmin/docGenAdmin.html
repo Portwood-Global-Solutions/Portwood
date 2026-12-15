@@ -4285,6 +4285,90 @@
                                     </div>
                                     <div class={recordFilterResultClass}>{editTemplateRecordFilterResultMessage}</div>
                                 </div>
+
+                                <!-- #705 — Post-generation field updates -->
+                                <div class="slds-var-m-top_large">
+                                    <div class="slds-text-title_caps slds-var-m-bottom_xx-small">
+                                        Post-Generation Updates
+                                    </div>
+                                    <p class="slds-text-body_small slds-text-color_weak slds-var-m-bottom_small">
+                                        Set fields on the source record after its document is saved to it — from the
+                                        record page, a Flow, or a bulk run. Records whose document fails are never
+                                        updated, so they are easy to find and re-run. Downloads that are not saved to
+                                        the record do not update it.
+                                    </p>
+                                    <template if:true={hasPostGenRows}>
+                                        <template for:each={editPostGenRows} for:item="row" for:index="index">
+                                            <div
+                                                key={row.key}
+                                                class="slds-grid slds-gutters_x-small slds-grid_vertical-align-end slds-var-m-bottom_x-small"
+                                            >
+                                                <div class="slds-col slds-size_5-of-12">
+                                                    <lightning-combobox
+                                                        label="Field"
+                                                        placeholder="Select a field"
+                                                        options={postGenFieldOptions}
+                                                        value={row.field}
+                                                        data-index={index}
+                                                        onchange={handlePostGenFieldChange}
+                                                    >
+                                                    </lightning-combobox>
+                                                </div>
+                                                <div class="slds-col slds-size_5-of-12">
+                                                    <lightning-input
+                                                        label="Value"
+                                                        value={row.value}
+                                                        placeholder="Generated, true, 2026-01-31 or a token"
+                                                        field-level-help={postGenValueHelp}
+                                                        data-index={index}
+                                                        onchange={handlePostGenValueChange}
+                                                    >
+                                                    </lightning-input>
+                                                </div>
+                                                <div class="slds-col slds-shrink-none">
+                                                    <lightning-button-menu
+                                                        alternative-text="Insert token"
+                                                        icon-name="utility:merge_field"
+                                                        menu-alignment="right"
+                                                        data-index={index}
+                                                        onselect={handlePostGenTokenSelect}
+                                                    >
+                                                        <template for:each={postGenTokenOptions} for:item="tok">
+                                                            <lightning-menu-item
+                                                                key={tok.value}
+                                                                value={tok.value}
+                                                                label={tok.label}
+                                                            ></lightning-menu-item>
+                                                        </template>
+                                                    </lightning-button-menu>
+                                                </div>
+                                                <div class="slds-col slds-shrink-none">
+                                                    <lightning-button-icon
+                                                        icon-name="utility:delete"
+                                                        alternative-text="Remove update"
+                                                        title="Remove update"
+                                                        data-index={index}
+                                                        onclick={handleRemovePostGenRow}
+                                                    >
+                                                    </lightning-button-icon>
+                                                </div>
+                                            </div>
+                                        </template>
+                                    </template>
+                                    <template if:true={postGenNoFields}>
+                                        <p class="slds-text-body_small slds-text-color_weak slds-var-m-bottom_x-small">
+                                            Choose a base object to pick the fields to update.
+                                        </p>
+                                    </template>
+                                    <lightning-button
+                                        label="Add Update"
+                                        icon-name="utility:add"
+                                        variant="neutral"
+                                        onclick={handleAddPostGenRow}
+                                        disabled={postGenNoFields}
+                                    >
+                                    </lightning-button>
+                                </div>
                             </div>
                         </lightning-tab>
 

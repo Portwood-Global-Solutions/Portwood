@@ -24,6 +24,8 @@ export const E2E_SEQUENCE = [
     ['e2e-03b-page-setup.apex', 'Page setup', SEVERITY.MAJOR],
     ['e2e-04-generate-docx.apex', 'DOCX generation', SEVERITY.BLOCKER],
     ['e2e-05-generate-bulk.apex', 'Bulk generation', SEVERITY.MAJOR],
+    // 05b is split from 05 for the 100-SOQL limit (#705 post-generation updates).
+    ['e2e-05b-post-generation.apex', 'Post-generation updates', SEVERITY.MAJOR],
     ['e2e-06-signatures.apex', 'Signatures', SEVERITY.BLOCKER],
     ['e2e-06b-signature-lifecycle.apex', 'Signature lifecycle', SEVERITY.MAJOR],
     // 06c is the redemption half — 06/06b stop at "the email goes out".

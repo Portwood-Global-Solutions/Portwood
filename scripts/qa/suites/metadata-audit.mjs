@@ -42,6 +42,7 @@ const LAYOUT_WAIVERS = {
     'DocGen_Template__c.Query_Config__c': 'edited by the visual query builder',
     'DocGen_Template__c.Form_Fields_Config__c': 'edited by the Signer Inputs tab',
     'DocGen_Template__c.Pdf_Attachments__c': 'edited by the PDF Attachments tab',
+    'DocGen_Template__c.Post_Generation_Updates__c': 'edited by the Post-Generation Updates editor on the Settings tab',
     'DocGen_Template__c.Specific_Record_Ids__c': 'set by the sharing panel',
     'DocGen_Template__c.Record_Filter__c': 'set by the filter builder',
     'DocGen_Job__c.Browser_Merge__c': 'set by bulk submission and displayed by the bulk runner',

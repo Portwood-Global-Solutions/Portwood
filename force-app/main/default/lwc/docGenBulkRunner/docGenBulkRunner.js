@@ -6,9 +6,10 @@ import CURRENT_USER_ID from '@salesforce/user/Id';
 import { downloadBase64, extractWhereClause } from 'c/docGenUtils';
 import getBulkTemplates from '@salesforce/apex/DocGenBulkController.getBulkTemplates';
 import validateTemplateFilter from '@salesforce/apex/DocGenBulkController.validateTemplateFilter';
-import submitJob from '@salesforce/apex/DocGenBulkController.submitJob';
+import submitJob from '@salesforce/apex/DocGenBulkController.submitJobWithOptions';
 import previewReport from '@salesforce/apex/DocGenBulkController.previewReport';
-import submitReportJob from '@salesforce/apex/DocGenBulkController.submitReportJob';
+import submitReportJob from '@salesforce/apex/DocGenBulkController.submitReportJobWithOptions';
+import templateHasPostGenerationUpdates from '@salesforce/apex/DocGenBulkController.templateHasPostGenerationUpdates';
 import getAvailableReports from '@salesforce/apex/DocGenController.getAvailableReports';
 import submitBrowserMergeJob from '@salesforce/apex/DocGenBulkController.submitBrowserMergeJobWithPadding';
 import retryBrowserMergeJob from '@salesforce/apex/DocGenBulkController.retryBrowserMergeJob';
@@ -256,6 +257,37 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
             this.loadSavedQueries();
             this.applyAutoFilter();
         }
+        this.loadPostGenerationUpdates();
+    }
+
+    // #705 — post-generation field updates. The switch appears only when the
+    // selected template has updates and the output mode saves a file to each
+    // record (a combined PDF alone does not, so nothing would be updated).
+    @track templateHasRecordUpdates = false;
+    @track updateRecordsAfterGenerating = true;
+
+    async loadPostGenerationUpdates() {
+        const templateId = this.selectedTemplateId;
+        this.templateHasRecordUpdates = false;
+        this.updateRecordsAfterGenerating = true;
+        if (!templateId) return;
+        try {
+            const has = await templateHasPostGenerationUpdates({ templateId });
+            // Ignore a late answer for a template the user has already moved off.
+            if (templateId === this.selectedTemplateId) {
+                this.templateHasRecordUpdates = has === true;
+            }
+        } catch (e) {
+            this.templateHasRecordUpdates = false;
+        }
+    }
+
+    get showRecordUpdatesToggle() {
+        return this.templateHasRecordUpdates && !this.browserMerge && !this.mergeOnly;
+    }
+
+    handleUpdateRecordsChange(event) {
+        this.updateRecordsAfterGenerating = event.target.checked;
     }
 
     handleRefreshTemplates() {
@@ -517,6 +549,7 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
             this.loadSavedQueries();
             this.applyAutoFilter();
         }
+        this.loadPostGenerationUpdates();
     }
 
     loadSavedQueries() {
@@ -853,7 +886,12 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
             };
             const options = this.browserMerge
                 ? common
-                : { ...common, mergeOnly: this.mergeOnly, mergePdf: this.mergePdf };
+                : {
+                      ...common,
+                      mergeOnly: this.mergeOnly,
+                      mergePdf: this.mergePdf,
+                      skipPostGenerationUpdates: this.showRecordUpdatesToggle && !this.updateRecordsAfterGenerating
+                  };
             if (this.usesReport) {
                 const submit = this.browserMerge ? submitBrowserReportJob : submitReportJob;
                 this.jobId = await submit({

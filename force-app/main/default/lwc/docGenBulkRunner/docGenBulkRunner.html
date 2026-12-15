@@ -566,6 +566,31 @@
                             </lightning-input>
                         </div>
                     </template>
+
+                    <template if:true={showRecordUpdatesToggle}>
+                        <div class="slds-col slds-shrink-none">
+                            <div
+                                class="slds-form-element__label slds-grid slds-grid_vertical-align-center"
+                                style="gap: 0.25rem; margin-bottom: 0.125rem"
+                            >
+                                <span>Update records after generating</span>
+                                <lightning-helptext
+                                    content="Runs this template's post-generation field updates on each record whose document is saved. Records that fail are never updated, so you can find and re-run them."
+                                ></lightning-helptext>
+                            </div>
+                            <lightning-input
+                                type="toggle"
+                                label="Update records after generating"
+                                variant="label-hidden"
+                                message-toggle-active="On"
+                                message-toggle-inactive="Off"
+                                checked={updateRecordsAfterGenerating}
+                                onchange={handleUpdateRecordsChange}
+                                disabled={isProcessing}
+                            >
+                            </lightning-input>
+                        </div>
+                    </template>
                 </div>
 
                 <template lwc:if={browserMerge}>

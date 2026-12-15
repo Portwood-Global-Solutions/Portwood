@@ -40,6 +40,10 @@
                 <behavior>Edit</behavior>
                 <field>Merge_Only__c</field>
             </layoutItems>
+            <layoutItems>
+                <behavior>Readonly</behavior>
+                <field>Skip_Post_Generation_Updates__c</field>
+            </layoutItems>
         </layoutColumns>
         <style>TwoColumnsLeftToRight</style>
     </layoutSections>

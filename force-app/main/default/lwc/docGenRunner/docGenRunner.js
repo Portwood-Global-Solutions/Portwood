@@ -5,6 +5,7 @@ import generateDocumentParts from '@salesforce/apex/DocGenController.generateDoc
 import getContentVersionBase64 from '@salesforce/apex/DocGenController.getContentVersionBase64';
 import generatePdf from '@salesforce/apex/DocGenController.generatePdf';
 import saveGeneratedDocument from '@salesforce/apex/DocGenController.saveGeneratedDocument';
+import saveGeneratedDocumentForTemplate from '@salesforce/apex/DocGenController.saveGeneratedDocumentForTemplate';
 import generatePdfAsync from '@salesforce/apex/DocGenController.generatePdfAsync';
 import getPdfSampleGenerationStatus from '@salesforce/apex/DocGenController.getPdfSampleGenerationStatus';
 import scoutAttachedImageSize from '@salesforce/apex/DocGenController.scoutAttachedImageSize';
@@ -502,8 +503,11 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
      * @param {string} opts.mimeType MIME type for the browser download
      * @param {number} [opts.byteLength] Decoded size, for the 5 MB save ceiling
      * @param {string} [opts.label] Noun used in the success toast ("PDF", "Document packet")
+     * @param {string} [opts.templateId] The template this single document was generated
+     *   from. When given, the save also runs the template's post-generation field updates
+     *   on the record in the same server call (#705). Omit for merged/packet output.
      */
-    async _deliverGeneratedDocument({ base64, fileName, extension, mimeType, byteLength, label }) {
+    async _deliverGeneratedDocument({ base64, fileName, extension, mimeType, byteLength, label, templateId }) {
         const fullName = `${fileName}.${extension}`;
         const noun = label || 'Document';
         const wantsSave = this.wantsSaveToRecord;
@@ -531,7 +535,18 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
         if (wantsDownload) {
             this.downloadBase64(base64, fullName, mimeType);
         }
-        if (wantsSave) {
+        let postGenerationWarning = null;
+        if (wantsSave && templateId) {
+            // CxSAST: CSRF protection handled by Salesforce Aura/LWC framework
+            const saved = await saveGeneratedDocumentForTemplate({
+                recordId: this.recordId,
+                templateId: templateId,
+                fileName: fileName,
+                base64Data: base64,
+                extension: extension
+            });
+            postGenerationWarning = saved && saved.postGenerationWarning;
+        } else if (wantsSave) {
             // CxSAST: CSRF protection handled by Salesforce Aura/LWC framework
             await saveGeneratedDocument({
                 recordId: this.recordId,
@@ -539,6 +554,12 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
                 base64Data: base64,
                 extension: extension
             });
+        }
+        if (postGenerationWarning) {
+            // The document IS saved; only the record update failed. Say so plainly
+            // rather than a success toast that hides it or an error that implies
+            // the file was lost.
+            this.showToast('Saved — record not updated', postGenerationWarning, 'warning');
         }
 
         if (wantsSave && wantsDownload) {
@@ -1557,7 +1578,8 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             extension: resolvedExtension,
             mimeType: resolvedMimeType,
             byteLength: fileBytes.length,
-            label: resolvedExtension.toUpperCase()
+            label: resolvedExtension.toUpperCase(),
+            templateId: this.selectedTemplateId
         });
     }
 

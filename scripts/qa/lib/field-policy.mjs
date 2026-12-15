@@ -28,6 +28,7 @@ export const UI_ELSEWHERE = {
     'DocGen_Template__c.Footer_Html__c': 'edited in the Designer footer band',
     'DocGen_Template__c.Query_Config__c': 'edited by the visual query builder',
     'DocGen_Template__c.Form_Fields_Config__c': 'edited on the Signer Inputs tab',
+    'DocGen_Template__c.Post_Generation_Updates__c': 'edited by the Post-Generation Updates editor on the Settings tab',
     'DocGen_Template__c.Specific_Record_Ids__c': 'set by the sharing panel',
     'DocGen_Template__c.Record_Filter__c': 'set by the filter builder',
     'DocGen_Template_Version__c.Header_Html__c': 'edited in the Designer header band',
