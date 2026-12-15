@@ -1788,6 +1788,8 @@ Make a document for the Salesforce record you are looking at.
 
 Your page may show only one destination. Your administrator can hide choices the team does not need.
 
+A template set to **HTML** output offers **Download** only. You get the merged `.html` file to edit before making the PDF; see [PDF or HTML output](#choose-format).
+
 ![The record runner offers the Account Brief template and Save and Download, Download, or Save to Record](docs/images/userguide/v3.60/record-runner.png)
 
 #### Find a saved file

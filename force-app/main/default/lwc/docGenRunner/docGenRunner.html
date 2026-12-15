@@ -101,6 +101,18 @@
                                 </template>
                             </select>
                         </div>
+                        <!-- #718 — HTML output downloads the merged .html instead of a PDF -->
+                        <template lwc:if={isHtmlFileTemplate}>
+                            <p class="slds-text-body_small slds-text-color_weak slds-var-m-top_x-small">
+                                Downloads the merged HTML file, so you can edit it before making the PDF.
+                            </p>
+                        </template>
+                        <template lwc:if={showHtmlDownloadUnavailable}>
+                            <p class="slds-text-body_small slds-text-color_error slds-var-m-top_x-small">
+                                This template downloads an HTML file, and downloads are turned off for this component.
+                                Ask your admin to turn on Download, or to set the template's Output Format to PDF.
+                            </p>
+                        </template>
                     </div>
 
                     <!-- Custom Output Selector -->
