@@ -4294,13 +4294,13 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                     continue;
                 }
 
-                // Preserve {PageNumber} and {TotalPages} — resolved by the HTML-to-PDF
-                // wrap layer via @page CSS counter() rules. Flying Saucer can only
-                // resolve counter(page)/counter(pages) inside @page context, so the
-                // tokens have to survive processXml intact for wrapHtmlForPdf to see.
+                // Preserve {PageNumber} and {TotalPages} ({PageTotal} is an alias) —
+                // wrapHtmlForPdf turns them into CSS counter(page)/counter(pages) spans,
+                // so the tokens have to survive processXml intact for it to see them.
                 if (
                     'PageNumber'.equalsIgnoreCase(tagContent) ||
                     'TotalPages'.equalsIgnoreCase(tagContent) ||
+                    'PageTotal'.equalsIgnoreCase(tagContent) ||
                     tagContent.startsWithIgnoreCase('%font:')
                 ) {
                     output += '{' + rawTag + '}';
@@ -12890,7 +12890,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     //   1. Decode base64 ContentVersion → HTML string
     //   2. Extract <body> content + preserve <style> block
     //   3. Run processXml on body + Header_Html__c + Footer_Html__c fields
-    //   4. Substitute {PageNumber}/{TotalPages} → CSS counter spans
+    //   4. Substitute {PageNumber}/{TotalPages} → CSS counter spans (wrapHtmlForPdf)
     //   5. Wrap with @page margin boxes for Flying Saucer (Blob.toPdf engine)
     //   6. Return MergeResult with full HTML in documentXml; renderPdf() sees
     //      templateType='HTML' and passes documentXml straight to Blob.toPdf.
@@ -13355,16 +13355,14 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
      * Wraps merged body + header + footer into a full HTML document for
      * Flying Saucer PDF rendering.
      *
-     * Page counters ({PageNumber} / {TotalPages}) are only resolvable inside
-     * @page rules, so headers/footers containing those tokens get their text
-     * rendered via @page margin box `content` property with counter(page) /
-     * counter(pages) calls. Side effect: inline markup (images, tables,
-     * formatting) in such a header/footer is flattened to plain text, which
-     * is a Flying Saucer limitation.
+     * Headers/footers use the CSS running element pattern
+     * (position: running(name) + @page { @top-center: element(name) }), which
+     * preserves arbitrary HTML.
      *
-     * Headers/footers without page counters use the CSS running element
-     * pattern (position: running(name) + @page { @top-center: element(name) })
-     * which preserves arbitrary HTML.
+     * Page counters ({PageNumber} / {TotalPages}, any letter case, with
+     * {PageTotal} as an alias) become empty spans filled by
+     * `:before { content: counter(page|pages) }` — Flying Saucer resolves those
+     * per page in running elements and in the body alike (#683).
      */
     public static String wrapHtmlForPdf(String body, String sourceStyles, String header, String footer) {
         return wrapHtmlForPdf(body, sourceStyles, header, footer, true);
@@ -13381,22 +13379,34 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         header = DocGenFontService.expandTags(header);
         footer = DocGenFontService.expandTags(footer);
         sourceStyles = DocGenFontService.expandTags(sourceStyles);
+        // #683 — page counters become empty spans that a `:before { content: counter(...) }`
+        // rule fills in. Blob.toPdf resolves counter(page)/counter(pages) there in a
+        // running header/footer AND in the body, so a band with a counter keeps its
+        // markup (alignment, colour, images) instead of being flattened into an @page
+        // `content:` string, and a counter in the body resolves instead of printing raw.
+        // Matching is case-insensitive like every other merge tag, and {PageTotal} is an
+        // alias of {TotalPages}.
         Boolean headerHasCounters = hasPageCounterTokens(header);
         Boolean footerHasCounters = hasPageCounterTokens(footer);
-        // A header/footer with a page-counter token is serialized through
-        // buildPageMarginContentCss into an @page margin-box CSS `content:` value,
-        // not rendered as normal in-flow HTML — a -pw-font-face binding never
-        // reaches prepare()'s per-element tag walk on that path, so it either
-        // breaks the CSS-content conversion or leaks as an unexpanded marker.
-        if (headerHasCounters && header.contains('-pw-font-face')) {
-            throw new DocGenException(
-                'A font tag cannot share a header with a page-counter token ({PageNumber}/{TotalPages}); move the font tag and the counter into separate elements.'
-            );
+        // Grow the margins from the band as authored, before the default-style wrapper
+        // below adds a block of its own and inflates the line estimate.
+        String growHeader = String.isNotBlank(header) ? header : null;
+        String growFooter = String.isNotBlank(footer) ? footer : null;
+        // A plain-text counter band used to render as centred 9pt #444 text; keep that look
+        // so existing footers do not change. A band the author laid out (images, tables,
+        // styles) renders exactly as authored, like any band without a counter — wrapping
+        // it would leak inherited defaults such as centring into cells they never aligned.
+        // Decided BEFORE the token swap: the counter spans carry a class attribute.
+        Boolean plainHeader = headerHasCounters && isPlainCounterBand(header);
+        Boolean plainFooter = footerHasCounters && isPlainCounterBand(footer);
+        header = toPageCounterSpans(header);
+        footer = toPageCounterSpans(footer);
+        body = toPageCounterSpans(body);
+        if (plainHeader) {
+            header = '<div class="docgen-counter-band" style="' + COUNTER_BAND_STYLE + '">' + header + '</div>';
         }
-        if (footerHasCounters && footer.contains('-pw-font-face')) {
-            throw new DocGenException(
-                'A font tag cannot share a footer with a page-counter token ({PageNumber}/{TotalPages}); move the font tag and the counter into separate elements.'
-            );
+        if (plainFooter) {
+            footer = '<div class="docgen-counter-band" style="' + COUNTER_BAND_STYLE + '">' + footer + '</div>';
         }
         // v1.90 — when the source HTML already declares @page, suppress the engine's
         // size/margin so author CSS wins cleanly. Header/footer margin-box rules are
@@ -13467,8 +13477,6 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         // the document's first section. Word grows the header area and pushes the body
         // down; this is the equivalent.
         Boolean emitMarginsOverSourcePage = false;
-        String growHeader = hasHeader && !headerHasCounters ? header : null;
-        String growFooter = hasFooter && !footerHasCounters ? footer : null;
         if (!sourceHasPageRule) {
             marginsCss = growMarginsForRunningChrome(marginsCss, growHeader, growFooter);
         } else if (growHeader != null || growFooter != null) {
@@ -13503,33 +13511,21 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 css += ' ' + marginsCss + ';';
             }
             if (hasHeader) {
-                if (headerHasCounters) {
-                    css +=
-                        ' @top-center { ' +
-                        buildPageMarginContentCss(header) +
-                        ' vertical-align: bottom; font-family: Arial, Helvetica, "Arial Unicode MS", sans-serif; font-size: 9pt; color: #444; }';
-                } else {
-                    css += ' @top-center { content: element(dgheader); vertical-align: bottom; }';
-                }
+                css += ' @top-center { content: element(dgheader); vertical-align: bottom; }';
             }
             if (hasFooter) {
-                if (footerHasCounters) {
-                    css +=
-                        ' @bottom-center { ' +
-                        buildPageMarginContentCss(footer) +
-                        ' vertical-align: top; font-family: Arial, Helvetica, "Arial Unicode MS", sans-serif; font-size: 9pt; color: #444; }';
-                } else {
-                    css += ' @bottom-center { content: element(dgfooter); vertical-align: top; }';
-                }
+                css += ' @bottom-center { content: element(dgfooter); vertical-align: top; }';
             }
             css += ' }';
         }
-        if (String.isNotBlank(header) && !headerHasCounters) {
+        if (hasHeader) {
             css += ' .docgen-running-header { position: running(dgheader); }';
         }
-        if (String.isNotBlank(footer) && !footerHasCounters) {
+        if (hasFooter) {
             css += ' .docgen-running-footer { position: running(dgfooter); }';
         }
+        css += ' .' + PAGE_NUMBER_CLASS + ':before { content: counter(page); }';
+        css += ' .' + TOTAL_PAGES_CLASS + ':before { content: counter(pages); }';
         css += ' body { font-family: Arial, Helvetica, "Arial Unicode MS", sans-serif; font-size: 11pt; line-height: 1.4; color: #000; margin: 0; }';
         // v1.97 — no global max-width on images; inline width/height takes precedence.
         css += ' table { border-collapse: collapse; }';
@@ -13544,13 +13540,13 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             html += '<style>' + sourceStyles + '</style>';
         }
         html += '</head><body>';
-        if (String.isNotBlank(header) && !headerHasCounters) {
+        if (hasHeader) {
             html +=
                 '<div class="docgen-running-header">' +
                 clampRunningImages(wrapNonLatinGlyphs(addBreaksToLongHyperlinkText(header))) +
                 '</div>';
         }
-        if (String.isNotBlank(footer) && !footerHasCounters) {
+        if (hasFooter) {
             html +=
                 '<div class="docgen-running-footer">' +
                 clampRunningImages(wrapNonLatinGlyphs(addBreaksToLongHyperlinkText(footer))) +
@@ -14534,11 +14530,51 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         return value;
     }
 
+    // #683 — page-counter tokens. Case-insensitive and whitespace-tolerant like every
+    // other merge tag ({pagenumber}, { TotalPages }); {PageTotal} is accepted as an
+    // alias of {TotalPages} because the designer's toolbar key suggested that name.
+    // Only real braces match: an author who writes &#123;PageNumber&#125; in the body
+    // is asking for the literal text (header/footer entities are decoded before merge).
+    private static final Pattern PAGE_COUNTER_TOKEN = Pattern.compile(
+        '(?i)\\{\\s*(PageNumber|TotalPages|PageTotal)\\s*\\}'
+    );
+    @TestVisible
+    private static final String PAGE_NUMBER_CLASS = 'docgen-page-number';
+    @TestVisible
+    private static final String TOTAL_PAGES_CLASS = 'docgen-total-pages';
+    // What a plain counter band looked like before #683 flattened it into an @page
+    // margin box — kept as the inherited default so existing footers do not change.
+    private static final String COUNTER_BAND_STYLE = 'text-align: center; font-size: 9pt; color: #444;';
+
+    // Markup that means the author laid the band out themselves.
+    private static final Pattern AUTHORED_BAND_LAYOUT = Pattern.compile(
+        '(?i)<(?:img|table|svg)\\b|\\s(?:style|class|align)\\s*='
+    );
+
     private static Boolean hasPageCounterTokens(String html) {
-        if (String.isBlank(html)) {
-            return false;
+        return String.isNotBlank(html) && PAGE_COUNTER_TOKEN.matcher(html).find();
+    }
+
+    /** True when a counter band is plain text in simple wrappers — no images, tables or styling. */
+    private static Boolean isPlainCounterBand(String html) {
+        return !AUTHORED_BAND_LAYOUT.matcher(html).find();
+    }
+
+    /** Replaces every page-counter token with the span its `:before` counter rule fills. */
+    @TestVisible
+    private static String toPageCounterSpans(String html) {
+        if (!hasPageCounterTokens(html)) {
+            return html;
         }
-        return html.contains('{PageNumber}') || html.contains('{TotalPages}');
+        Matcher m = PAGE_COUNTER_TOKEN.matcher(html);
+        String out = '';
+        Integer last = 0;
+        while (m.find()) {
+            String cls = 'PageNumber'.equalsIgnoreCase(m.group(1)) ? PAGE_NUMBER_CLASS : TOTAL_PAGES_CLASS;
+            out += html.substring(last, m.start()) + '<span class="' + cls + '"></span>';
+            last = m.end();
+        }
+        return out + html.substring(last);
     }
 
     // v1.90 — detect an author-declared @page rule in concatenated <style> blocks.
@@ -14672,65 +14708,5 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         if (v > 3.0)
             return 3.0;
         return v;
-    }
-
-    /**
-     * Converts a user-authored header/footer HTML fragment containing
-     * {PageNumber} / {TotalPages} tokens into a Flying Saucer @page margin
-     * box `content` property value.
-     *
-     * HTML tags are stripped (flattened to plain text) because @page content
-     * only accepts strings + counter() functions. Tokens become counter(page)
-     * / counter(pages) calls; surrounding text becomes CSS string literals.
-     *
-     * Example:
-     *   "<div>Page {PageNumber} of {TotalPages}</div>"
-     *     → content: "Page " counter(page) " of " counter(pages);
-     */
-    private static String buildPageMarginContentCss(String html) {
-        String text = html == null ? '' : decodeBraceEntities(html).replaceAll('<[^>]+>', '');
-        text = text.replace('&nbsp;', ' ')
-            .replace('&amp;', '&')
-            .replace('&lt;', '<')
-            .replace('&gt;', '>')
-            .replace('&quot;', '"')
-            .replace('&#39;', '\'');
-
-        List<String> parts = new List<String>();
-        Integer cursor = 0;
-        while (cursor < text.length()) {
-            Integer pnIdx = text.indexOf('{PageNumber}', cursor);
-            Integer tpIdx = text.indexOf('{TotalPages}', cursor);
-
-            Integer next = -1;
-            String counterFn = null;
-            if (pnIdx != -1 && (tpIdx == -1 || pnIdx < tpIdx)) {
-                next = pnIdx;
-                counterFn = 'counter(page)';
-            } else if (tpIdx != -1) {
-                next = tpIdx;
-                counterFn = 'counter(pages)';
-            }
-
-            if (next == -1) {
-                if (cursor < text.length()) {
-                    parts.add('"' + escapeForCssString(text.substring(cursor)) + '"');
-                }
-                break;
-            }
-            if (next > cursor) {
-                parts.add('"' + escapeForCssString(text.substring(cursor, next)) + '"');
-            }
-            parts.add(counterFn);
-            cursor = next + 12; // both tokens are 12 chars ({PageNumber}, {TotalPages})
-        }
-        if (parts.isEmpty()) {
-            parts.add('""');
-        }
-        return 'content: ' + String.join(parts, ' ') + ';';
-    }
-
-    private static String escapeForCssString(String s) {
-        return s.replace('\\', '\\\\').replace('"', '\\"');
     }
 }

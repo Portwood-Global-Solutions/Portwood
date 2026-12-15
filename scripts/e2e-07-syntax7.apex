@@ -93,6 +93,46 @@ try {
     fail++;
     System.debug('TIME/TZ (#530) FAIL: ' + e.getMessage() + ' ' + e.getStackTraceString());
 }
+// #683 — page counters: any letter case, {PageTotal} alias, styled bands and the body.
+try {
+    String pn = '<span class="docgen-page-number"></span>', tp = '<span class="docgen-total-pages"></span>';
+    String merged = DocGenService.processXmlForTest(
+        'Page {pagenumber} of {pagetotal}',
+        new Map<String, Object>{ 'Name' => 'X' }
+    );
+    System.assertEquals('Page {pagenumber} of {pagetotal}', merged, 'tokens must survive the merge');
+    String out = DocGenService.wrapHtmlForPdf(
+        '<p>Body {PageNumber}</p>',
+        '',
+        '<div style="text-align:right"><img src="/x.png" width="40" height="20"/> {PAGENUMBER}</div>',
+        '<div>' + merged + '</div>'
+    );
+    System.assert(out.contains('Page ' + pn + ' of ' + tp), 'lowercase + alias in footer');
+    System.assert(out.contains('<img src="/x.png"') && out.contains('text-align:right'), 'header keeps markup');
+    System.assert(out.contains('<p>Body ' + pn + '</p>'), 'body counter');
+    System.assert(!out.containsIgnoreCase('{pagenumber}') && !out.contains('content: "'), 'nothing raw/flattened');
+    pass++;
+    // Giant-query parent path must leave the tokens for wrapHtmlForPdf.
+    Account a = new Account(Name = 'E2E 683');
+    insert a;
+    DocGen_Template__c t = new DocGen_Template__c(
+        Name = 'E2E 683',
+        Type__c = 'HTML',
+        Output_Format__c = 'PDF',
+        Base_Object_API__c = 'Account',
+        Query_Config__c = 'Name'
+    );
+    insert t;
+    System.assertEquals(
+        'E2E 683 {pagenumber}/{PageTotal}',
+        new DocGenGiantQueryAssembler(null, t.Id, a.Id, 'Contacts')
+            .resolveParentMergeTags('{Name} {pagenumber}/{PageTotal}')
+    );
+    pass++;
+} catch (Exception e) {
+    fail++;
+    System.debug('PAGE COUNTERS (#683) FAIL: ' + e.getMessage() + ' ' + e.getStackTraceString());
+}
 Database.rollback(sp);
 System.debug(
     'E2E-07-SYNTAX7 — PASS: ' + pass + '  FAIL: ' + fail + (fail == 0 ? '  ALL TESTS PASSED' : '  FAILURES DETECTED')
