@@ -51,4 +51,4 @@ Some signing flows allow you to leave and resume through the same link while it 
 
 Ask the sender to check whether it expired, was revoked, was replaced by a resend, or has already been completed. Use the newest link after a resend. On a sequential request, your turn may not have started yet.
 
-The signing viewer redraws visible pages when you zoom. Korean and other non-Latin signer names and dates are supported in the signed PDF and certificate. The decline, waiting and final confirmation cards use a plain layout.
+The signing viewer redraws visible pages when you zoom. Korean and other non-Latin signer names, typed signatures, initials, and dates are embedded with standards-compliant font subsets so they render reliably in the signed PDF and completion certificate. The decline, waiting and final confirmation cards use a plain layout.
