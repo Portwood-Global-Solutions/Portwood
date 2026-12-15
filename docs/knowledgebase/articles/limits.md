@@ -12,6 +12,7 @@ Choose a format and run size that fit the document. Test representative data bef
 | PowerPoint / Excel template output         | Native Office file; no conversion to PDF                                                          |
 | Bulk native Office or fillable PDF form    | Use **Individual Files**                                                                          |
 | Large native Office save                   | May require downloading and then using the shown drag-to-attach uploader                          |
+| Excel / PowerPoint with a very large list  | Runner builds it in the browser; up to **1,048,576** worksheet rows; not from Flow or Apex        |
 | Duplex combined packet                     | Size-dependent estimate; split the run or use Individual Files if it exceeds the available budget |
 | Custom fonts per document                  | Up to **16 distinct approved faces**                                                              |
 

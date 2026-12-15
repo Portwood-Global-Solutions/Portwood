@@ -1,5 +1,44 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Large Excel workbooks and PowerPoint decks from the record page (#733).** Portwood
+  Runner can now generate an Excel or PowerPoint document whose related list is too large to
+  merge in one request, the way it already does for Word. A workbook with 12,000
+  Opportunities, for example, used to stop with an error. The runner now reads the records
+  500 at a time, fills in the loop row once for each record in the browser, and saves or
+  downloads the finished `.xlsx`, `.xlsm` or `.pptx` as usual. Smaller lists still merge on
+  the server as before.
+    - **Excel:** the rest of the sheet behaves as it does for a small list. A formula on the
+      loop row points at its own row in every copy. A total below the loop grows to cover
+      every row, for example `=SUM(D5:D5)` becomes `=SUM(D5:D12004)`. Rows below the loop,
+      merged cells, filters, tables, named ranges, the print area and the sheet size move
+      with them. A cell that holds only one number field is stored as a number. Put
+      `{#Opportunities}` and `{/Opportunities}` in the same worksheet row, with no other loop
+      in that row. A worksheet holds at most 1,048,576 rows, and a larger list is refused
+      before generation starts.
+    - **PowerPoint:** a loop in a slide table repeats the table row once per record. A loop
+      inside a text box repeats the text between its tags.
+    - **Tags outside the loop still work.** `{Opportunities.totalSize}` and
+      `{COUNT:Opportunities}` give the number of records, and
+      `{SUM/AVG/MIN/MAX:Opportunities.Amount}` read that one field with the list's own filter
+      and limit. The server step no longer reads the whole list. With 12,000 records it
+      takes about 0.9 seconds of Salesforce processing time for Excel and 0.2 seconds for
+      PowerPoint, down from about 6 seconds, well inside the 10-second limit.
+    - **Limits:** each `{SUM/AVG/MIN/MAX:…}` tag over the large list reads every row, and
+      Salesforce allows 50,000 rows per request, so a template with many of them stops with
+      a message suggesting a spreadsheet formula instead. A chart over the large list counts
+      every related record unless the chart has its own `where=`. Inside the loop row, use
+      plain field tags; `:currency` prints US dollars, and other format suffixes print the
+      raw value. Images, nested loops and conditions inside the loop row are not filled in.
+      Flow and Apex do not have this browser path.
+    - Checked in a scratch org with 6,000 and 12,000 Opportunities on one Account, in Excel
+      and PowerPoint: totals, filter range, named ranges and print area all reached row
+      12,004 for the 12,000-record workbook.
+      [Issue #733](https://github.com/Portwood-Global-Solutions/Portwood/issues/733)
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage
