@@ -5,6 +5,8 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
     private String baseObject;
     private String queryConfig;
     private Boolean hasChartTags;
+    // #740 — also deliver each PDF to its record and the job's Files.
+    private Boolean keepIndividualFiles = false;
     private Integer total;
     private Integer successes = 0;
     private Integer failures = 0;
@@ -19,7 +21,12 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
         Id userId = UserInfo.getUserId();
         /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Job__c> jobs = [
-            SELECT Template__c, Template__r.Base_Object_API__c, Template__r.Query_Config__c, Total_Records__c
+            SELECT
+                Template__c,
+                Template__r.Base_Object_API__c,
+                Template__r.Query_Config__c,
+                Total_Records__c,
+                Keep_Individual_Files__c
             FROM DocGen_Job__c
             WHERE
                 Id = :jobId
@@ -38,6 +45,7 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
         baseObject = job.Template__r.Base_Object_API__c;
         queryConfig = job.Template__r.Query_Config__c;
         total = DocGenBrowserPdf.count(job.Total_Records__c);
+        keepIndividualFiles = job.Keep_Individual_Files__c == true;
         successes = countSaved();
         try {
             hasChartTags = DocGenChartImageController.hasChartTags(templateId);
@@ -120,7 +128,7 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
                     errors.add(
                         'Source ' +
                             (firstOrdinal + index) +
-                            ': PDF exceeds the 1 MiB per-source limit for browser downloads.'
+                            ': PDF exceeds the 5.5 MiB per-source limit for browser downloads.'
                     );
                     continue;
                 }
@@ -202,6 +210,23 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
                 throw new DocGenException('The renderer returned an empty PDF.');
             }
             String title = 'Portwood bulk PDF ' + jobId + ' ' + String.valueOf(ordinal).leftPad(6, '0');
+            if (keepIndividualFiles) {
+                // #740 — a deliverable, not a private merge source: the template's document
+                // title, published to the source record (Notes & Attachments) with the
+                // record's normal file sharing. saveFiles() then links it to the job's Files.
+                // The browser still merges this exact version, so it is rendered only once.
+                String docTitle = (String) result.get('title');
+                if (String.isNotBlank(docTitle)) {
+                    title = docTitle;
+                }
+                return new ContentVersion(
+                    Title = title,
+                    PathOnClient = title + '.pdf',
+                    VersionData = pdf,
+                    FirstPublishLocationId = recordId,
+                    IsMajorVersion = true
+                );
+            }
             return new ContentVersion(
                 Title = title,
                 PathOnClient = title + '.pdf',
@@ -231,7 +256,7 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
             Limits.getDmlStatements() < Limits.getLimitDmlStatements() - 12;
     }
 
-    private static void saveFiles(
+    private void saveFiles(
         List<ContentVersion> files,
         List<Integer> indexes,
         List<Id> pins,
@@ -242,11 +267,44 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
             return;
         }
         List<Database.SaveResult> results = Database.insert(files, false, AccessLevel.USER_MODE);
+
+        // #740 — some objects (e.g. Pricebook2) reject FirstPublishLocationId. Mirror
+        // DocGenService.saveContentVersion: save unpublished, then link to the record.
+        Map<Integer, Id> unpublishedRecords = new Map<Integer, Id>();
+        List<ContentVersion> retryFiles = new List<ContentVersion>();
+        List<Integer> retryPositions = new List<Integer>();
+        if (keepIndividualFiles) {
+            for (Integer index = 0; index < results.size(); index++) {
+                if (!results[index].isSuccess() && rejectsPublishLocation(results[index])) {
+                    ContentVersion file = files[index];
+                    unpublishedRecords.put(index, file.FirstPublishLocationId);
+                    retryFiles.add(
+                        new ContentVersion(
+                            Title = file.Title,
+                            PathOnClient = file.PathOnClient,
+                            VersionData = file.VersionData,
+                            IsMajorVersion = true
+                        )
+                    );
+                    retryPositions.add(index);
+                }
+            }
+        }
+        Map<Integer, Database.SaveResult> retried = new Map<Integer, Database.SaveResult>();
+        if (!retryFiles.isEmpty()) {
+            List<Database.SaveResult> retryResults = Database.insert(retryFiles, false, AccessLevel.USER_MODE);
+            for (Integer i = 0; i < retryResults.size(); i++) {
+                retried.put(retryPositions[i], retryResults[i]);
+            }
+        }
+
+        Map<Id, Id> savedRecordByVersion = new Map<Id, Id>();
         for (Integer index = 0; index < results.size(); index++) {
             Integer sourceIndex = indexes[index];
-            Database.SaveResult result = results[index];
+            Database.SaveResult result = retried.containsKey(index) ? retried.get(index) : results[index];
             if (result.isSuccess()) {
                 pins[sourceIndex] = result.getId();
+                savedRecordByVersion.put(result.getId(), unpublishedRecords.get(index));
             } else {
                 errors.add(
                     'Source ' +
@@ -257,8 +315,67 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
                 );
             }
         }
+        if (keepIndividualFiles && !savedRecordByVersion.isEmpty()) {
+            linkIndividualFiles(savedRecordByVersion);
+        }
         files.clear();
         indexes.clear();
+    }
+
+    private static Boolean rejectsPublishLocation(Database.SaveResult result) {
+        for (Database.Error error : result.getErrors()) {
+            List<String> fields = error.getFields() == null ? new List<String>() : error.getFields();
+            String detail = error.getMessage() + ' ' + String.join(fields, ',');
+            if (
+                error.getStatusCode() == StatusCode.FIELD_INTEGRITY_EXCEPTION &&
+                detail.containsIgnoreCase('FirstPublishLocationId')
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * #740 — files the job's operator collects: every kept PDF is linked to the job's
+     * Files list (as DocGenBatch.linkGeneratedDocumentToJob does for Individual Files),
+     * and a file saved unpublished is linked to its record as well. A link failure never
+     * un-pins a saved source — the record file and the merge source are already committed.
+     * @param savedRecordByVersion saved ContentVersion Id → record Id still to link (null
+     *        when FirstPublishLocationId already attached it to the record)
+     */
+    private void linkIndividualFiles(Map<Id, Id> savedRecordByVersion) {
+        List<ContentDocumentLink> links = new List<ContentDocumentLink>();
+        for (ContentVersion version : [
+            SELECT Id, ContentDocumentId
+            FROM ContentVersion
+            WHERE Id IN :savedRecordByVersion.keySet()
+            WITH USER_MODE
+        ]) {
+            links.add(
+                new ContentDocumentLink(
+                    ContentDocumentId = version.ContentDocumentId,
+                    LinkedEntityId = jobId,
+                    ShareType = 'V',
+                    Visibility = 'AllUsers'
+                )
+            );
+            Id recordId = savedRecordByVersion.get(version.Id);
+            if (recordId != null) {
+                links.add(
+                    new ContentDocumentLink(
+                        ContentDocumentId = version.ContentDocumentId,
+                        LinkedEntityId = recordId,
+                        ShareType = 'V',
+                        Visibility = 'AllUsers'
+                    )
+                );
+            }
+        }
+        if (!links.isEmpty()) {
+            // Partial success: an object without Files support must not fail the others.
+            Database.insert(links, false, AccessLevel.USER_MODE);
+        }
     }
 
     public void finish(Database.BatchableContext context) {

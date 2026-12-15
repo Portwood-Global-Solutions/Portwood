@@ -10,10 +10,10 @@ import submitJob from '@salesforce/apex/DocGenBulkController.submitJob';
 import previewReport from '@salesforce/apex/DocGenBulkController.previewReport';
 import submitReportJob from '@salesforce/apex/DocGenBulkController.submitReportJob';
 import getAvailableReports from '@salesforce/apex/DocGenController.getAvailableReports';
-import submitBrowserMergeJob from '@salesforce/apex/DocGenBulkController.submitBrowserMergeJobWithPadding';
+import submitBrowserMergeJob from '@salesforce/apex/DocGenBulkController.submitBrowserMergeJobWithIndividualFiles';
 import retryBrowserMergeJob from '@salesforce/apex/DocGenBulkController.retryBrowserMergeJob';
 import getBrowserMergeDownloadUrl from '@salesforce/apex/DocGenBulkController.getBrowserMergeDownloadUrl';
-import submitBrowserReportJob from '@salesforce/apex/DocGenBulkController.submitBrowserReportJob';
+import submitBrowserReportJob from '@salesforce/apex/DocGenBulkController.submitBrowserReportJobWithIndividualFiles';
 import getSortableFields from '@salesforce/apex/DocGenBulkController.getSortableFields';
 import getJobStatus from '@salesforce/apex/DocGenBulkController.getJobStatus';
 import getSavedQueries from '@salesforce/apex/DocGenBulkController.getSavedQueries';
@@ -39,6 +39,8 @@ import JOB_BROWSER_MERGE_FIELD from '@salesforce/schema/DocGen_Job__c.Browser_Me
 const POLL_INTERVAL_MS = 5000;
 const TERMINAL_STATUSES = ['Completed', 'Failed', 'Completed with Errors'];
 const BROWSER_MERGE_MODE = 'browserMerge';
+// #740 — browser merge whose per-record PDFs are also saved to each record and the job's Files.
+const BROWSER_MERGE_INDIVIDUAL_MODE = 'browserMergeIndividual';
 const BROWSER_PDF_TEMPLATE_TYPES = ['HTML', 'Canvas', 'Word'];
 
 export default class DocGenBulkRunner extends NavigationMixin(LightningElement) {
@@ -126,7 +128,7 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
     @track recentJobs = [];
     @track jobLabel = '';
     @track batchSize = 1;
-    @track outputMode = 'combined'; // 'individual', 'combined', 'both', 'browserMerge'
+    @track outputMode = 'combined'; // 'individual', 'combined', 'both', 'browserMerge', 'browserMergeIndividual'
     @track jobSearchTerm = '';
 
     // Job analysis state
@@ -350,8 +352,14 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
             { label: 'Print-Ready Packet', value: 'combined' },
             { label: 'Combined + Individual', value: 'both' }
         ];
+        // Browser merge stitches PDFs, so both modes need an HTML, Canvas, or Word template
+        // with PDF output. Excel and PowerPoint cannot render to PDF on the platform.
         if (this.supportsBrowserMerge) {
             options.push({ label: 'Merge PDFs in Browser', value: BROWSER_MERGE_MODE });
+            options.push({
+                label: 'Merge PDFs in Browser + Individual Files',
+                value: BROWSER_MERGE_INDIVIDUAL_MODE
+            });
         }
         return options;
     }
@@ -365,7 +373,11 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
     }
 
     get browserMerge() {
-        return this.outputMode === BROWSER_MERGE_MODE;
+        return this.outputMode === BROWSER_MERGE_MODE || this.outputMode === BROWSER_MERGE_INDIVIDUAL_MODE;
+    }
+
+    get keepIndividualFiles() {
+        return this.outputMode === BROWSER_MERGE_INDIVIDUAL_MODE;
     }
 
     resetUnsupportedBrowserMerge() {
@@ -852,7 +864,7 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
                 duplexPadding: this.showDuplexPadding && this.duplexPadding
             };
             const options = this.browserMerge
-                ? common
+                ? { ...common, keepIndividualFiles: this.keepIndividualFiles }
                 : { ...common, mergeOnly: this.mergeOnly, mergePdf: this.mergePdf };
             if (this.usesReport) {
                 const submit = this.browserMerge ? submitBrowserReportJob : submitReportJob;

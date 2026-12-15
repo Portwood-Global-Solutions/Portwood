@@ -2,7 +2,12 @@
 public with sharing class DocGenBrowserPdf {
     public static final Integer MAX_SOURCES = 100000;
     public static final Integer MAX_BLOCK_SIZE = 40;
-    public static final Integer MAX_SOURCE_BYTES = 1048576;
+    // A 5.5 MiB singleton encodes to 7,689,560 base64 characters. Visualforce rejected a
+    // 6,000,000-byte file at its 15 MB response limit in a live remoting call. (#542, 8b5478dc)
+    // Applies to every browser-merge job, including Keep Individual Files (#740).
+    public static final Integer MAX_SOURCE_BYTES = 5767168;
+    // Small sources still travel together, up to 16 per read and 1 MiB in total.
+    private static final Integer MAX_BATCH_BYTES = 1048576;
     private static final Integer MAX_SOURCES_PER_READ = 16;
     private static final Integer PAGE_SIZE = 100;
     private static final Set<String> PDF_TEMPLATE_TYPES = new Set<String>{ 'Word', 'HTML', 'Canvas' };
@@ -18,6 +23,8 @@ public with sharing class DocGenBrowserPdf {
         public String filename;
         public Boolean ready;
         public Boolean duplexPadding;
+        public Integer maxSourceBytes = MAX_SOURCE_BYTES;
+        public Integer maxBatchBytes = MAX_BATCH_BYTES;
     }
 
     public class ManifestPage {
@@ -44,6 +51,24 @@ public with sharing class DocGenBrowserPdf {
         Integer batchSize,
         String sortOrder,
         Boolean duplexPadding
+    ) {
+        return submit(templateId, condition, jobLabel, batchSize, sortOrder, duplexPadding, false);
+    }
+
+    /**
+     * #740 — keepIndividualFiles = true makes the one job ALSO the per-record delivery:
+     * each rendered PDF is saved under the template's document title, attached to its
+     * source record and linked to the job's Files. That same version is the pinned
+     * source the browser merges, so a record is rendered once and nothing is duplicated.
+     */
+    public static Id submit(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean keepIndividualFiles
     ) {
         if (templateId == null) {
             throw new DocGenException('Select an active PDF template.');
@@ -104,6 +129,7 @@ public with sharing class DocGenBrowserPdf {
             Sort_Order__c = safeSort,
             Status__c = 'Queued',
             Browser_Merge__c = true,
+            Keep_Individual_Files__c = keepIndividualFiles == true,
             Duplex_Padding__c = duplexPadding == true,
             Browser_Revision__c = newRevision()
         );
@@ -258,8 +284,12 @@ public with sharing class DocGenBrowserPdf {
         for (Integer ordinal : ordinals) {
             bytesRequested += metadata.get(pins.get(ordinal)).ContentSize;
         }
-        if (bytesRequested > MAX_SOURCE_BYTES) {
-            throw new DocGenException('A request can read up to 1 MiB of PDF source data.');
+        if (bytesRequested > MAX_BATCH_BYTES) {
+            if (ordinals.size() != 1) {
+                throw new DocGenException('A multi-source request can read up to 1 MiB of PDF source data.');
+            }
+            Id versionId = pins.get(first);
+            return new List<String>{ EncodingUtil.base64Encode(readSingleBody(versionId, bytesRequested)) };
         }
 
         Map<Id, ContentVersion> bodies = new Map<Id, ContentVersion>(
@@ -269,7 +299,7 @@ public with sharing class DocGenBrowserPdf {
                 WHERE
                     Id IN :versionIds
                     AND ContentSize > 0
-                    AND ContentSize <= :MAX_SOURCE_BYTES
+                    AND ContentSize <= :MAX_BATCH_BYTES
                     AND FileExtension = 'pdf'
                 WITH USER_MODE
             ]
@@ -288,6 +318,20 @@ public with sharing class DocGenBrowserPdf {
             result.add(EncodingUtil.base64Encode(body.VersionData));
         }
         return result;
+    }
+
+    // Release the queried row before allocating the larger base64 return value.
+    private static Blob readSingleBody(Id versionId, Integer expectedSize) {
+        List<ContentVersion> files = [
+            SELECT VersionData
+            FROM ContentVersion
+            WHERE Id = :versionId AND FileExtension = 'pdf' AND ContentSize = :expectedSize
+            WITH USER_MODE
+        ];
+        if (files.isEmpty() || files[0].VersionData == null || files[0].VersionData.size() != expectedSize) {
+            throw unavailable();
+        }
+        return files[0].VersionData;
     }
 
     private static DocGen_Job__c authorizedJob(Id jobId) {

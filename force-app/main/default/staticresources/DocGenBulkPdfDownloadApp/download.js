@@ -15,7 +15,6 @@
     const idPattern = /^[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?$/;
     const versionPattern = /^068[A-Za-z0-9]{15}$/;
     const number = new Intl.NumberFormat();
-    const maxSourceBytes = 1024 * 1024;
     const maxBatchSources = 16;
     let worker;
     let revision;
@@ -26,7 +25,7 @@
             Visualforce.remoting.Manager.invokeAction(action, ...args, (result, event) => {
                 if (event.status) resolve(result);
                 else reject(new Error('Salesforce could not verify access to this bulk PDF.'));
-            }, { buffer: false, escape: false, timeout: 30000 });
+            }, { buffer: false, escape: false, timeout: action === page.dataset.sources ? 120000 : 30000 });
         });
     }
 
@@ -45,7 +44,9 @@
         try {
             const result = await call(page.dataset.describe, jobId);
             if (!result || !result.ready || typeof result.revisionKey !== 'string' || !result.revisionKey ||
-                !Number.isSafeInteger(result.totalSources) || result.totalSources < 1) {
+                !Number.isSafeInteger(result.totalSources) || result.totalSources < 1 ||
+                !Number.isSafeInteger(result.maxBatchBytes) || result.maxBatchBytes < 1 ||
+                !Number.isSafeInteger(result.maxSourceBytes) || result.maxSourceBytes < result.maxBatchBytes) {
                 throw new Error('This bulk job does not have a completed combined PDF to prepare.');
             }
             revision = result;
@@ -82,13 +83,14 @@
 
     function validFile(entry) {
         return entry && versionPattern.test(entry.versionId) && Number.isSafeInteger(entry.ordinal) &&
-            Number.isSafeInteger(entry.bytes) && entry.bytes > 0 && entry.bytes <= maxSourceBytes &&
+            Number.isSafeInteger(entry.bytes) && entry.bytes > 0 && entry.bytes <= revision.maxSourceBytes &&
             /^[a-f0-9]{32}$/i.test(entry.checksum);
     }
 
     async function readSources(entries) {
         if (!Array.isArray(entries) || entries.length === 0 || entries.length > maxBatchSources ||
-            entries.some(entry => !validFile(entry)) || entries.reduce((size, entry) => size + entry.bytes, 0) > maxSourceBytes) {
+            entries.some(entry => !validFile(entry)) ||
+            (entries.length > 1 && entries.reduce((size, entry) => size + entry.bytes, 0) > revision.maxBatchBytes)) {
             throw new Error('A source batch has an invalid File version, size, or checksum.');
         }
         const ordinals = entries.map(entry => entry.ordinal);

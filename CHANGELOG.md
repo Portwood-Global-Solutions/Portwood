@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased — Keep individual files with a browser-merged PDF, and larger merged sources
+
+### Added
+
+- **Merge PDFs in Browser + Individual Files (#740).** Bulk Generation has a new output
+  mode for HTML, Canvas, and Word templates with PDF output. One job saves each record's PDF
+  to that record's **Notes & Attachments**, lists it in the job's **Files**, and still offers
+  **Download merged PDF**. Anyone who can see the job can open the files listed on it, as
+  with the other Individual Files modes. If an object does not accept a file as its first
+  location, such as Price Book, the PDF is still saved and linked to the record and the job.
+  The mode is not offered for Excel or PowerPoint templates, which cannot produce PDFs, or
+  for Word templates with Word output.
+    - New field `DocGen_Job__c.Keep_Individual_Files__c` (checkbox), read-only in
+      **DocGen_Admin** and **DocGen_User**.
+    - New `@AuraEnabled` methods `DocGenBulkController.submitBrowserMergeJobWithIndividualFiles`
+      and `submitBrowserReportJobWithIndividualFiles`, so the existing methods keep their
+      signatures.
+      [Issue #740](https://github.com/Portwood-Global-Solutions/Portwood/issues/740)
+
+### Fixed
+
+- **Generate Bulk Documents no longer ignores Also Keep Individual Files (#740).** When a
+  Flow set both **Merge PDFs in Browser** and **Also Keep Individual Files** to True, the
+  action made the merged download only and silently dropped the individual files. It now
+  creates one job that does both.
+  [Issue #740](https://github.com/Portwood-Global-Solutions/Portwood/issues/740)
+
+### Changed
+
+- **Browser-merged PDFs can be up to 5.5 MiB each.** Each generated PDF in **Merge PDFs in
+  Browser** (and the new mode above) can now be up to 5.5 MiB (5,767,168 bytes), up from 1
+  MiB. Portwood downloads a PDF over 1 MiB on its own, and smaller PDFs together in groups of
+  up to 1 MiB. A PDF over the limit fails for its record with a message that names the
+  limit.
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage

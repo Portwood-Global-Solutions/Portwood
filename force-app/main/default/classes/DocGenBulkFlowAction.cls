@@ -48,7 +48,7 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
 
         @InvocableVariable(
             label='Also Keep Individual Files'
-            description='Generate a separate PDF per record in addition to the combined PDF. Uses more heap.'
+            description='Generate a separate PDF per record in addition to the combined PDF. Uses more heap. With Merge PDFs in Browser, each record\'s PDF is also saved to that record and to the job\'s Files â€” still one job.'
         )
         global Boolean keepIndividualFiles;
 
@@ -144,13 +144,18 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
                 // interview and made these Success/Error Message outputs
                 // unreachable for the commonest failure of all â€” a bad template Id.
                 if (req.browserMerge == true) {
+                    // #740 â€” Also Keep Individual Files is honoured here too: the same
+                    // single job saves each record's PDF to that record and the job's
+                    // Files, and merges those PDFs in the browser. It used to be
+                    // silently dropped whenever Merge PDFs in Browser was on.
                     res.jobId = DocGenBulkController.submitBrowserMergeJobInternal(
                         req.templateId,
                         effectiveCondition,
                         req.jobLabel,
                         req.batchSize,
                         req.sortOrder,
-                        req.duplexPadding
+                        req.duplexPadding,
+                        req.keepIndividualFiles == true
                     );
                     res.downloadUrl = DocGenBrowserPdf.pageUrl(res.jobId);
                 } else {

@@ -537,7 +537,7 @@
                             options={outputModeOptions}
                             onchange={handleOutputModeChange}
                             disabled={isProcessing}
-                            field-level-help="Individual Files saves one file per record. Print-Ready Packet builds a single PDF. Combined + Individual produces both."
+                            field-level-help="Individual Files saves one file per record. Print-Ready Packet builds a single PDF. Combined + Individual produces both. Merge PDFs in Browser + Individual Files saves each record's PDF to the record and the job, and merges them in your browser — one job."
                         >
                         </lightning-combobox>
                     </div>
@@ -570,9 +570,15 @@
 
                 <template lwc:if={browserMerge}>
                     <p class="slds-text-body_small slds-text-color_weak slds-var-m-top_small">
-                        Each source PDF can be up to 1 MiB. Open the completed job to merge and save the PDFs in your
+                        Each source PDF can be up to 5.5 MiB. Open the completed job to merge and save the PDFs in your
                         browser.
                     </p>
+                    <template lwc:if={keepIndividualFiles}>
+                        <p class="slds-text-body_small slds-text-color_weak">
+                            Each record's PDF is also saved to that record (Notes &amp; Attachments) and to the job's
+                            Files.
+                        </p>
+                    </template>
                 </template>
 
                 <div class="slds-align_absolute-center slds-var-m-top_large">

@@ -1163,9 +1163,43 @@ public with sharing class DocGenBulkController {
         String sortOrder,
         Boolean duplexPadding
     ) {
+        return submitBrowserReportJobWithIndividualFiles(
+            templateId,
+            reportId,
+            expectedCount,
+            allowTruncatedReport,
+            jobLabel,
+            batchSize,
+            sortOrder,
+            duplexPadding,
+            false
+        );
+    }
+
+    /** #740 — report-sourced browser merge that can also keep each record's PDF. */
+    @AuraEnabled
+    public static Id submitBrowserReportJobWithIndividualFiles(
+        Id templateId,
+        Id reportId,
+        Integer expectedCount,
+        Boolean allowTruncatedReport,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean keepIndividualFiles
+    ) {
         try {
             String condition = confirmedReportCondition(templateId, reportId, expectedCount, allowTruncatedReport);
-            return DocGenBrowserPdf.submit(templateId, condition, jobLabel, batchSize, sortOrder, duplexPadding);
+            return DocGenBrowserPdf.submit(
+                templateId,
+                condition,
+                jobLabel,
+                batchSize,
+                sortOrder,
+                duplexPadding,
+                keepIndividualFiles
+            );
         } catch (Exception e) {
             throw DocGenService.ahe(e, 'Error starting browser PDF generation from the report.');
         }
@@ -1338,8 +1372,41 @@ public with sharing class DocGenBulkController {
         String sortOrder,
         Boolean duplexPadding
     ) {
+        return submitBrowserMergeJobWithIndividualFiles(
+            templateId,
+            condition,
+            jobLabel,
+            batchSize,
+            sortOrder,
+            duplexPadding,
+            false
+        );
+    }
+
+    /**
+     * #740 — Browser merge, optionally also keeping each record's PDF on that record and
+     * in the job's Files. One job, one render per record.
+     */
+    @AuraEnabled
+    public static Id submitBrowserMergeJobWithIndividualFiles(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean keepIndividualFiles
+    ) {
         try {
-            return submitBrowserMergeJobInternal(templateId, condition, jobLabel, batchSize, sortOrder, duplexPadding);
+            return submitBrowserMergeJobInternal(
+                templateId,
+                condition,
+                jobLabel,
+                batchSize,
+                sortOrder,
+                duplexPadding,
+                keepIndividualFiles
+            );
         } catch (Exception e) {
             throw DocGenService.ahe(e, 'Error starting browser PDF generation.');
         }
@@ -1364,7 +1431,35 @@ public with sharing class DocGenBulkController {
         String sortOrder,
         Boolean duplexPadding
     ) {
-        return DocGenBrowserPdf.submit(templateId, condition, jobLabel, batchSize, sortOrder, duplexPadding);
+        return submitBrowserMergeJobInternal(
+            templateId,
+            condition,
+            jobLabel,
+            batchSize,
+            sortOrder,
+            duplexPadding,
+            false
+        );
+    }
+
+    public static Id submitBrowserMergeJobInternal(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean keepIndividualFiles
+    ) {
+        return DocGenBrowserPdf.submit(
+            templateId,
+            condition,
+            jobLabel,
+            batchSize,
+            sortOrder,
+            duplexPadding,
+            keepIndividualFiles
+        );
     }
 
     @AuraEnabled

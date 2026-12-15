@@ -300,6 +300,7 @@
         <members>DocGen_Job__c.Error_Count__c</members>
         <members>DocGen_Job__c.Error_Log__c</members>
         <members>DocGen_Job__c.Giant_Query_Config__c</members>
+        <members>DocGen_Job__c.Keep_Individual_Files__c</members>
         <members>DocGen_Job__c.Label__c</members>
         <members>DocGen_Job__c.Merge_Only__c</members>
         <members>DocGen_Job__c.Merged_PDF_CV__c</members>

@@ -38,14 +38,15 @@ Filters can traverse supported standard lookups as well as custom relationships.
 
 #### Choose the right output
 
-| Mode                      | Use it when…                                           |
-| ------------------------- | ------------------------------------------------------ |
-| **Individual Files**      | Each record needs its own file                         |
-| **Print-Ready Packet**    | You want one PDF covering the selected records         |
-| **Combined + Individual** | You need the individual files and a combined PDF       |
-| **Merge PDFs in Browser** | You want one download from a large set of private PDFs |
+| Mode                                         | Use it when…                                                           |
+| -------------------------------------------- | ---------------------------------------------------------------------- |
+| **Individual Files**                         | Each record needs its own file                                         |
+| **Print-Ready Packet**                       | You want one PDF covering the selected records                         |
+| **Combined + Individual**                    | You need the individual files and a combined PDF                       |
+| **Merge PDFs in Browser**                    | You want one download from a large set of private PDFs                 |
+| **Merge PDFs in Browser + Individual Files** | You want one large download and each record's PDF saved to that record |
 
-Word, HTML, and supported Canvas PDF workflows can be used for PDF documents. Native Excel and PowerPoint output and fillable PDF forms require **Individual Files**. Follow any compatibility message shown for the selected template.
+Word, HTML, and supported Canvas PDF workflows can be used for PDF documents. The two browser-merge modes are offered for HTML, Canvas, and Word templates with PDF output. Native Excel and PowerPoint output and fillable PDF forms require **Individual Files**. Follow any compatibility message shown for the selected template.
 
 #### Download a large merged PDF
 
@@ -54,7 +55,9 @@ Word, HTML, and supported Canvas PDF workflows can be used for PDF documents. Na
 3. Open the completed job from its notification or Recent Jobs, then choose **Download merged PDF**.
 4. Keep the browser open while it assembles and saves the PDF. If the connection drops or the page closes, reopen the same job in the same browser profile to resume.
 
-Use a current desktop browser that supports browser-managed file storage. The mode supports up to 100,000 source records and up to 1 MiB per generated PDF. Each source PDF uses Salesforce File storage. The browser needs space for the merged PDF on the device. If some statements fail, review the job and choose **Retry missing PDFs** when available before downloading.
+Use a current desktop browser that supports browser-managed file storage. The mode supports up to 100,000 source records and up to 5.5 MiB (5,767,168 bytes) per generated PDF. A PDF larger than that fails for its record, and the merged download stays unavailable until every record has a PDF. Each source PDF uses Salesforce File storage. The browser needs space for the merged PDF on the device. If some statements fail, review the job and choose **Retry missing PDFs** when available before downloading.
+
+To keep each record's PDF as well, choose **Merge PDFs in Browser + Individual Files**. It runs as one job. Each record's PDF is saved to that record's **Notes & Attachments** and listed in the job's **Files**, and the job still offers **Download merged PDF**. The same 5.5 MiB limit applies. Anyone who can see the job can open the files listed on it, as with the other Individual Files modes.
 
 #### Put the documents in order
 
