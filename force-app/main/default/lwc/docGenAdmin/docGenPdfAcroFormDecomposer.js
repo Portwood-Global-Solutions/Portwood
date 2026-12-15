@@ -1568,42 +1568,40 @@ export function fillPdfAcroFormBase64(base64, snapshot, data) {
             return;
         }
         const value = resolveValue(data, mappedPath);
-        if (value != null) {
-            const formattedValue = formatPdfValue(value, field.fieldType || '', field.buttonOnValue || 'Yes');
-            fieldValues.set(objectNumber, formattedValue);
-            const widgetObjectNumber = Number(field.widgetObjectNumber || field.objectNumber);
-            if (
-                field.fieldType !== 'Btn' &&
-                widgetObjectNumber &&
-                widgetObjectNumber !== objectNumber &&
-                field.widgetBody
-            ) {
-                widgetUpdates.set(widgetObjectNumber, {
+        const formattedValue = formatPdfValue(value, field.fieldType || '', field.buttonOnValue || 'Yes');
+        fieldValues.set(objectNumber, formattedValue);
+        const widgetObjectNumber = Number(field.widgetObjectNumber || field.objectNumber);
+        if (
+            field.fieldType !== 'Btn' &&
+            widgetObjectNumber &&
+            widgetObjectNumber !== objectNumber &&
+            field.widgetBody
+        ) {
+            widgetUpdates.set(widgetObjectNumber, {
+                body: field.widgetBody,
+                fieldType: field.fieldType || '',
+                value: formattedValue
+            });
+        }
+        if (field.fieldType === 'Btn') {
+            const widgets = Array.isArray(field.widgets) && field.widgets.length ? field.widgets : [];
+            if (!widgets.length && widgetObjectNumber && field.widgetBody) {
+                widgets.push({
+                    objectNumber: widgetObjectNumber,
                     body: field.widgetBody,
-                    fieldType: field.fieldType || '',
-                    value: formattedValue
+                    exportValue: field.buttonOnValue || 'Yes'
                 });
             }
-            if (field.fieldType === 'Btn') {
-                const widgets = Array.isArray(field.widgets) && field.widgets.length ? field.widgets : [];
-                if (!widgets.length && widgetObjectNumber && field.widgetBody) {
-                    widgets.push({
-                        objectNumber: widgetObjectNumber,
-                        body: field.widgetBody,
-                        exportValue: field.buttonOnValue || 'Yes'
-                    });
-                }
-                widgets.forEach((widget) => {
-                    const widgetNum = Number(widget.objectNumber);
-                    if (!widgetNum || !widget.body) return;
-                    const exportValue = widget.exportValue || field.buttonOnValue || 'Yes';
-                    widgetUpdates.set(widgetNum, {
-                        body: widget.body,
-                        fieldType: 'Btn',
-                        value: formattedValue === 'Off' || formattedValue !== exportValue ? 'Off' : exportValue
-                    });
+            widgets.forEach((widget) => {
+                const widgetNum = Number(widget.objectNumber);
+                if (!widgetNum || !widget.body) return;
+                const exportValue = widget.exportValue || field.buttonOnValue || 'Yes';
+                widgetUpdates.set(widgetNum, {
+                    body: widget.body,
+                    fieldType: 'Btn',
+                    value: formattedValue === 'Off' || formattedValue !== exportValue ? 'Off' : exportValue
                 });
-            }
+            });
         }
     });
 
