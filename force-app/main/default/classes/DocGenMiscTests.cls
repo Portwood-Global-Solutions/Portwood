@@ -608,6 +608,153 @@ private class DocGenMiscTests {
     }
 
     @IsTest
+    static void testFlowAction_additionalDataJson_supplementsRecordDataAndTitle() {
+        Account acc = TestDataFactory.getTestAccount();
+        acc.Industry = 'Technology';
+        update acc;
+        Contact con = new Contact(FirstName = 'Asha', LastName = 'Verma', AccountId = acc.Id);
+        insert con;
+
+        DocGen_Template__c tpl = new DocGen_Template__c(
+            Name = 'Additional Data Test',
+            Type__c = 'HTML',
+            Output_Format__c = 'PDF',
+            Base_Object_API__c = 'Account',
+            Query_Config__c = 'Name, Industry, (SELECT LastName FROM Contacts)',
+            Document_Title_Format__c = '{Name}-{Input.DocLabel}'
+        );
+        insert tpl;
+        String htmlBody =
+            '<html><body>' +
+            '<h1>{Input.DocLabel}</h1>' +
+            '<p>{Name}|{Industry}|{Input.Count}|{Input.IsRush}|{Input.Nullable}</p>' +
+            '<ul>{#Contacts}<li>{LastName}:{~Tag}{Input.DocLabel}{/Tag}</li>{/Contacts}</ul>' +
+            '</body></html>';
+        DocGenController.saveHtmlTemplateBody(tpl.Id, 'additional.html', htmlBody);
+
+        String extraJson = '{"DocLabel":"ExecutiveBrief","Count":7,"IsRush":true,"Nullable":null}';
+
+        DocGenFlowAction.Request req = new DocGenFlowAction.Request();
+        req.templateId = tpl.Id;
+        req.recordId = acc.Id;
+        req.saveToRecord = false;
+        req.additionalDataJson = extraJson;
+
+        Test.startTest();
+        List<DocGenFlowAction.Response> responses = DocGenFlowAction.generateDocument(
+            new List<DocGenFlowAction.Request>{ req }
+        );
+        // Also verify merged HTML content via generateHtmlForRecord + supplementalDataOverride
+        DocGenService.supplementalDataOverride = DocGenService.parseAdditionalDataJson(extraJson);
+        String mergedHtml = DocGenService.generateHtmlForRecord(tpl.Id, acc.Id, null);
+        Test.stopTest();
+
+        System.assertEquals(null, DocGenService.supplementalDataOverride, 'Static override must clear after merge');
+        System.assertEquals(true, responses[0].success, 'Should succeed: ' + responses[0].errorMessage);
+        ContentVersion cv = [
+            SELECT Title
+            FROM ContentVersion
+            WHERE Id = :responses[0].contentVersionId
+            LIMIT 1
+        ];
+        System.assertEquals(acc.Name + '-ExecutiveBrief', cv.Title, 'Document title must resolve {Input.DocLabel}');
+        System.assert(mergedHtml.contains('<h1>ExecutiveBrief</h1>'), 'Parent {Input.DocLabel} should render');
+        System.assert(
+            mergedHtml.contains(acc.Name + '|Technology|7|true|'),
+            'Queried fields and scalar Input values must render together: ' + mergedHtml
+        );
+        System.assert(
+            mergedHtml.contains('<li>Verma:ExecutiveBrief</li>'),
+            'Root anchor {~Tag}{Input.DocLabel}{/Tag} inside child loop must resolve: ' + mergedHtml
+        );
+    }
+
+    @IsTest
+    static void testFlowAction_additionalDataJson_combinesWithJsonDataAndIsolatesBatch() {
+        TestDataFactory.attachRealDocxToTestTemplate();
+        DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+        tpl.Document_Title_Format__c = '{Name}-{Input.DocLabel}';
+        update tpl;
+
+        DocGenFlowAction.Request req1 = new DocGenFlowAction.Request();
+        req1.templateId = tpl.Id;
+        req1.jsonData = '{"Name":"CustomCo","Amount":500}';
+        req1.additionalDataJson = '{"DocLabel":"BoardDeck"}';
+
+        DocGenFlowAction.Request req2 = new DocGenFlowAction.Request();
+        req2.templateId = tpl.Id;
+        req2.jsonData = '{"Name":"PlainCo","Amount":100}';
+
+        Test.startTest();
+        List<DocGenFlowAction.Response> responses = DocGenFlowAction.generateDocument(
+            new List<DocGenFlowAction.Request>{ req1, req2 }
+        );
+        Test.stopTest();
+
+        System.assertEquals(true, responses[0].success, 'req1 failed: ' + responses[0].errorMessage);
+        System.assertEquals(true, responses[1].success, 'req2 failed: ' + responses[1].errorMessage);
+
+        Map<Id, ContentVersion> cvById = new Map<Id, ContentVersion>(
+            [
+                SELECT Id, Title
+                FROM ContentVersion
+                WHERE Id IN :new List<Id>{ responses[0].contentVersionId, responses[1].contentVersionId }
+            ]
+        );
+        System.assertEquals('CustomCo-BoardDeck', cvById.get(responses[0].contentVersionId).Title);
+        System.assertEquals(
+            'PlainCo-',
+            cvById.get(responses[1].contentVersionId).Title,
+            'Second request in batch must not inherit first request supplemental data'
+        );
+        System.assertEquals(null, DocGenService.supplementalDataOverride);
+    }
+
+    @IsTest
+    static void testFlowAction_additionalDataJson_validationAndConflictErrors() {
+        TestDataFactory.attachRealDocxToTestTemplate();
+        DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+        Account acc = TestDataFactory.getTestAccount();
+
+        List<String> badPayloads = new List<String>{
+            '{bad json',
+            '[1,2,3]',
+            '{"Items":["a","b"]}',
+            '{"Nested":{"Key":"Val"}}'
+        };
+        for (String payload : badPayloads) {
+            DocGenFlowAction.Request badReq = new DocGenFlowAction.Request();
+            badReq.templateId = tpl.Id;
+            badReq.recordId = acc.Id;
+            badReq.saveToRecord = false;
+            badReq.additionalDataJson = payload;
+
+            List<DocGenFlowAction.Response> res = DocGenFlowAction.generateDocument(
+                new List<DocGenFlowAction.Request>{ badReq }
+            );
+            System.assertEquals(false, res[0].success, 'Payload should fail cleanly: ' + payload);
+            System.assertNotEquals(null, res[0].errorMessage, 'Error message required for: ' + payload);
+            System.assertEquals(null, DocGenService.supplementalDataOverride, 'Static override must be cleared');
+        }
+
+        // Case-insensitive reserved 'Input' collision inside caller dataMap
+        DocGenFlowAction.Request conflictReq = new DocGenFlowAction.Request();
+        conflictReq.templateId = tpl.Id;
+        conflictReq.jsonData = '{"Name":"Acme","input":{"DocLabel":"Existing"}}';
+        conflictReq.additionalDataJson = '{"DocLabel":"Override"}';
+
+        List<DocGenFlowAction.Response> conflictRes = DocGenFlowAction.generateDocument(
+            new List<DocGenFlowAction.Request>{ conflictReq }
+        );
+        System.assertEquals(false, conflictRes[0].success, 'Reserved Input key conflict must fail');
+        System.assert(
+            conflictRes[0].errorMessage != null && conflictRes[0].errorMessage.contains('Input'),
+            'Error should mention reserved Input namespace: ' + conflictRes[0].errorMessage
+        );
+        System.assertEquals(null, DocGenService.supplementalDataOverride);
+    }
+
+    @IsTest
     static void testService_generatePdfBlobFromData_directApi() {
         TestDataFactory.attachRealDocxToTestTemplate();
         DocGen_Template__c tpl = TestDataFactory.getTestTemplate();

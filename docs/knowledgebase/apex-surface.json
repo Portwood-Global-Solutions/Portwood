@@ -130,6 +130,7 @@
             "global String jsonData",
             "global String saveAsNewVersionOf",
             "global Boolean applyPostGenerationUpdates",
+            "global String additionalDataJson",
             "global class Response",
             "global Id contentDocumentId",
             "global Id contentVersionId",

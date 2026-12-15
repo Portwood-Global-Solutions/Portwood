@@ -66,6 +66,13 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
             description='Optional. Blank or true: when Save to Record is true and the document is saved, run the template\'s post-generation field updates on the source record in the same transaction. False: skip them for this request. A failed update does not fail the document: Success stays true and Error Message starts with "Document saved, field update failed:".'
         )
         global Boolean applyPostGenerationUpdates;
+
+        @InvocableVariable(
+            label='Additional Merge Data (JSON)'
+            required=false
+            description='Optional. Flat JSON object of extra merge values (strings, numbers, or booleans) added alongside Record ID query results under {Input.<key>} (or {~Tag}{Input.<key>}{/Tag} inside loops) without replacing queried fields or child loops.'
+        )
+        global String additionalDataJson;
     }
 
     global class Response {
@@ -108,6 +115,12 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
                 }
                 // #593 — validate before rendering so a bad ID fails fast and clearly.
                 Id versionOfDocId = resolveVersionTarget(req.saveAsNewVersionOf);
+                // #707 — validate supplemental Flow JSON before rendering and attach
+                // under {Input.*} without replacing Record ID query results.
+                Map<String, Object> supplementalData = DocGenService.parseAdditionalDataJson(req.additionalDataJson);
+                if (supplementalData != null) {
+                    DocGenService.supplementalDataOverride = supplementalData;
+                }
 
                 Id docId;
                 if (useDataMap) {
@@ -199,6 +212,7 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
                 // One-shot settings: never let one request's state reach the next.
                 DocGenService.saveAsNewVersionOf = null;
                 DocGenService.lastSavedContentVersionId = null;
+                DocGenService.supplementalDataOverride = null;
             }
             responses.add(res);
         }
