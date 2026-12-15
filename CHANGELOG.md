@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+Custom fonts are retired. Portwood no longer lets you upload, approve or choose a custom font for new work; use the built-in PDF fonts instead. Templates that already use a custom font keep printing with it, so no existing document changes. [Issue #747](https://github.com/Portwood-Global-Solutions/Portwood/issues/747)
+
+### Changed
+
+- **Custom fonts are hidden everywhere they could be chosen or managed (#747).**
+    - **Assets:** the **Custom Fonts** tab is gone.
+    - **Portwood Font Library component:** where it was already placed on a Lightning page, it
+      shows "Custom fonts are no longer available" instead of the font library.
+    - **Canvas and the HTML designer:** the font pickers list only the built-in fonts. A custom
+      face appears only for text that already uses it, so existing selections keep their name.
+    - **Pasting:** text pasted in a custom font's family no longer picks up that font. The HTML
+      designer re-binds only the faces a template already used when it was opened.
+    - **Copy AI Prompt and Generate with Agentforce:** the prompt no longer suggests font tags.
+    - **Messages:** snippet help and font error messages no longer point to **Assets > Fonts**;
+      a font error now says to remove the font tag to use a built-in font.
+
+    Existing `{%font:…}` tags and font bindings still render, and configuration migration still
+    moves font faces between orgs so those templates keep working after a move. The font object,
+    its fields and the font permission stay in the package. The feature can be switched back on
+    with `CUSTOM_FONTS_ENABLED` in `docGenFontLoader`.
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage

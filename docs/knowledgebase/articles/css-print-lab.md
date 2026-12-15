@@ -46,7 +46,7 @@ The main stylesheet supplies `content: counter(page)` and `counter(pages)` on th
 | Design request | Technique to try | Inspect in the PDF |
 | --- | --- | --- |
 | Full-page stationery | Upload page-sized artwork in **Watermark / Background**. Choose **Original** for opaque artwork. Use a 816 × 1056 px image for Letter at 96 DPI. | Artwork reaches the edges while the body stays inside its margins. [Page layout](#page-layout) |
-| Branded headings | Apply the approved face's copied font tag inside a quoted inline style. Test each weight and script with real text. | Compare the glyphs and line breaks. [Custom fonts](#custom-fonts) |
+| Branded headings | Use a built-in font with size, weight, and color in an inline style. Custom fonts are retired. Test each weight and script with real text. | Compare the glyphs and line breaks. [Built-in fonts](#custom-fonts) |
 | Side-by-side summary cards | Build one table row with separately colored cells. Use solid hex fills, cell padding and a narrow gutter cell. | Both cards fit at their longest values. |
 | Rounded badges, a gradient or a seal | Put that artwork in a sized image asset. Keep changing text in adjacent HTML. | Edges stay crisp at actual print size. [Images and assets](#images-and-assets) |
 | A very long unbroken reference | Insert break opportunities in the source value or give the identifier its own line. | Long strings fit without overwriting the next cell. |
