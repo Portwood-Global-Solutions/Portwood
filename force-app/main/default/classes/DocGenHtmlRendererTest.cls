@@ -3494,4 +3494,112 @@ private class DocGenHtmlRendererTest {
         Integer pStart = DocGenHtmlRenderer.findEnclosingParagraphStart(xml, hereIdx);
         System.assertEquals(xml.indexOf('<w:p>'), pStart, 'Should return the real <w:p>, not <w:pPr>/<w:pStyle>');
     }
+
+    @IsTest
+    static void testParagraphStyleAlignmentShadingBordersAndGrouping() {
+        DocGenHtmlRenderer.stylesXml =
+            '<?xml version="1.0" encoding="UTF-8"?>' +
+            '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+            '<w:style w:type="paragraph" w:styleId="ShadedBox">' +
+            '<w:name w:val="ShadedBox"/>' +
+            '<w:pPr>' +
+            '<w:pBdr>' +
+            '<w:top w:val="single" w:sz="4" w:space="6" w:color="333333"/>' +
+            '<w:bottom w:val="single" w:sz="4" w:space="6" w:color="333333"/>' +
+            '</w:pBdr>' +
+            '<w:shd w:val="clear" w:color="auto" w:fill="D9D9D9"/>' +
+            '<w:spacing w:before="120" w:after="120"/>' +
+            '<w:ind w:left="360" w:right="360"/>' +
+            '<w:jc w:val="center"/>' +
+            '</w:pPr>' +
+            '</w:style>' +
+            '</w:styles>';
+        try {
+            String xml =
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+                '<w:p><w:pPr><w:pStyle w:val="ShadedBox"/><w:shd w:val="clear" w:fill="D9D9D9"/><w:jc w:val="center"/></w:pPr><w:r><w:t>Line 1</w:t></w:r></w:p>' +
+                '<w:p><w:pPr><w:pStyle w:val="ShadedBox"/><w:shd w:val="clear" w:fill="D9D9D9"/><w:jc w:val="center"/></w:pPr><w:r><w:t>Line 2</w:t></w:r></w:p>' +
+                '<w:p><w:pPr><w:pStyle w:val="ShadedBox"/></w:pPr><w:r><w:t>Line 3</w:t></w:r></w:p>' +
+                '<w:p><w:pPr><w:pStyle w:val="ShadedBox"/></w:pPr><w:r><w:t>Line 4</w:t></w:r></w:p>' +
+                '</w:body></w:document>';
+
+            String body = DocGenHtmlRenderer.convertToHtml(xml).substringAfter('<body>');
+            System.assertEquals(
+                1,
+                body.countMatches('background-color:#D9D9D9'),
+                'Consecutive styled paragraphs should share one shaded container'
+            );
+            System.assertEquals(1, body.countMatches('border-top:'), 'Consecutive group should emit one top border');
+            System.assertEquals(
+                1,
+                body.countMatches('border-bottom:'),
+                'Consecutive group should emit one bottom border'
+            );
+            System.assert(body.contains('padding-top:6pt'), 'Should honor w:space on top border');
+            System.assert(body.contains('padding-bottom:6pt'), 'Should honor w:space on bottom border');
+            System.assert(
+                body.contains('margin-left:18.00pt'),
+                'Should inherit shared left indentation onto group: ' + body
+            );
+            System.assertEquals(
+                4,
+                body.countMatches('text-align:center'),
+                'All lines including style-only ones should inherit center alignment'
+            );
+        } finally {
+            DocGenHtmlRenderer.stylesXml = null;
+        }
+    }
+
+    @IsTest
+    static void testParagraphStyleBasedOnInheritanceAndInlineOverride() {
+        DocGenHtmlRenderer.stylesXml =
+            '<?xml version="1.0" encoding="UTF-8"?>' +
+            '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+            '<w:style w:type="paragraph" w:styleId="BaseBox">' +
+            '<w:pPr><w:shd w:val="clear" w:fill="EEEEEE"/><w:ind w:left="720"/><w:jc w:val="center"/></w:pPr>' +
+            '<w:rPr><w:color w:val="222222"/></w:rPr>' +
+            '</w:style>' +
+            '<w:style w:type="paragraph" w:styleId="ChildBox">' +
+            '<w:basedOn w:val="BaseBox"/>' +
+            '<w:pPr><w:shd w:val="clear" w:fill="CCE5FF"/></w:pPr>' +
+            '</w:style>' +
+            '</w:styles>';
+        try {
+            String xml =
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+                '<w:p><w:pPr><w:pStyle w:val="ChildBox"/></w:pPr><w:r><w:t>Inherited</w:t></w:r></w:p>' +
+                '<w:p><w:pPr><w:pStyle w:val="ChildBox"/><w:jc w:val="left"/><w:shd w:val="clear" w:fill="FFFFFF"/></w:pPr><w:r><w:t>Overridden</w:t></w:r></w:p>' +
+                '<w:p><w:pPr><w:pStyle w:val="ChildBox"/><w:shd w:val="clear" w:fill="auto"/></w:pPr><w:r><w:t>AutoFill</w:t></w:r></w:p>' +
+                '</w:body></w:document>';
+
+            String body = DocGenHtmlRenderer.convertToHtml(xml).substringAfter('<body>');
+            String firstP = body.substringBefore('Inherited</p>');
+            String secondP = body.substringBetween('Inherited</p>', 'Overridden</p>');
+            String thirdP = body.substringAfter('Overridden</p>');
+
+            System.assert(
+                firstP.contains('background-color:#CCE5FF'),
+                'Child style fill should override parent style fill'
+            );
+            System.assert(firstP.contains('text-align:center'), 'Child style should inherit parent alignment');
+            System.assert(
+                firstP.contains('margin-left:36.00pt'),
+                'Child style should inherit parent indentation: ' + firstP
+            );
+            System.assert(firstP.contains('color:#222222'), 'Child style should inherit parent text color');
+
+            System.assert(
+                secondP.contains('text-align:left') && !secondP.contains('text-align:center'),
+                'Inline jc should override style jc'
+            );
+            System.assert(
+                secondP.contains('background-color:#FFFFFF') && !secondP.contains('#CCE5FF'),
+                'Inline shd should override style shd'
+            );
+            System.assert(!thirdP.contains('background-color:'), 'Inline auto shd should suppress style shading');
+        } finally {
+            DocGenHtmlRenderer.stylesXml = null;
+        }
+    }
 }

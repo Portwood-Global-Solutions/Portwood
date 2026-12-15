@@ -1758,7 +1758,7 @@ public with sharing class DocGenHtmlRenderer {
             }
         }
 
-        // Second pass: render elements, grouping consecutive list paragraphs
+        // Second pass: render elements, grouping consecutive list or shaded/bordered paragraphs
         String result = '';
         Integer i = 0;
         while (i < elements.size()) {
@@ -1785,7 +1785,33 @@ public with sharing class DocGenHtmlRenderer {
                     result += renderList(listItems, isNumbered, images);
                     i = j;
                 } else {
-                    result += processParagraph(elements[i], images);
+                    String firstEffectivePPr = resolveEffectiveParagraphPPr(extractElement(elements[i], 'w:pPr'));
+                    String boxKey = isBoxGroupCandidate(elements[i], firstEffectivePPr)
+                        ? computeBoxGroupKey(firstEffectivePPr)
+                        : null;
+                    if (boxKey != null) {
+                        List<String> boxParagraphs = new List<String>{ elements[i] };
+                        List<String> boxPPrs = new List<String>{ firstEffectivePPr };
+                        Integer j = i + 1;
+                        while (j < elements.size() && elementTypes[j] == 'p') {
+                            if (getListInfo(elements[j]).isList) {
+                                break;
+                            }
+                            String nextPPr = resolveEffectiveParagraphPPr(extractElement(elements[j], 'w:pPr'));
+                            if (!isBoxGroupCandidate(elements[j], nextPPr) || computeBoxGroupKey(nextPPr) != boxKey) {
+                                break;
+                            }
+                            boxParagraphs.add(elements[j]);
+                            boxPPrs.add(nextPPr);
+                            j++;
+                        }
+                        if (boxParagraphs.size() >= 2) {
+                            result += renderParagraphBoxGroup(boxParagraphs, boxPPrs, images);
+                            i = j;
+                            continue;
+                        }
+                    }
+                    result += processParagraph(elements[i], images, firstEffectivePPr);
                     i++;
                 }
             }
@@ -1848,10 +1874,10 @@ public with sharing class DocGenHtmlRenderer {
             }
 
             // Extract paragraph-level styles for the <li>
-            String pPr = extractElement(pXml, 'w:pPr');
+            String pPr = resolveEffectiveParagraphPPr(extractElement(pXml, 'w:pPr'));
             String style = '';
             if (String.isNotBlank(pPr)) {
-                style = parseParagraphStyle(pPr);
+                style = applyBorderSpacePadding(parseParagraphStyle(pPr), pPr);
             }
 
             result += '<li' + (String.isNotBlank(style) ? ' style="' + style + '"' : '') + '>' + content + '</li>';
@@ -1863,7 +1889,497 @@ public with sharing class DocGenHtmlRenderer {
     /**
      * Processes a <w:p> element into an HTML paragraph, heading, or horizontal rule.
      */
+    private static String extractStyleBlockById(String styleId) {
+        if (String.isBlank(stylesXml) || String.isBlank(styleId)) {
+            return null;
+        }
+        String searchKey = 'w:styleId="' + styleId + '"';
+        Integer idx = stylesXml.indexOf(searchKey);
+        if (idx == -1) {
+            idx = stylesXml.indexOf('w:styleId=\'' + styleId + '\'');
+        }
+        if (idx == -1) {
+            return null;
+        }
+        Integer startIdx = stylesXml.lastIndexOf('<w:style', idx);
+        Integer endIdx = stylesXml.indexOf('</w:style>', idx);
+        if (startIdx == -1 || endIdx == -1) {
+            return null;
+        }
+        return stylesXml.substring(startIdx, endIdx + 10);
+    }
+
+    /**
+     * Collects styleIds from most-specific (styleId) up through w:basedOn parents,
+     * stopping cleanly on cycles or missing definitions.
+     */
+    private static List<String> getStyleInheritanceChain(String styleId) {
+        List<String> chain = new List<String>();
+        Set<String> visited = new Set<String>();
+        String current = styleId;
+        while (String.isNotBlank(current) && !visited.contains(current) && chain.size() < 20) {
+            visited.add(current);
+            chain.add(current);
+            String block = extractStyleBlockById(current);
+            if (String.isBlank(block)) {
+                break;
+            }
+            current = extractAttr(block, 'w:basedOn', 'w:val');
+        }
+        return chain;
+    }
+
+    /**
+     * Resolves paragraph text attributes (color, fontFamily) across the style's
+     * w:basedOn chain so derived styles inherit parent run defaults while child
+     * styles win.
+     */
+    private static Map<String, String> resolveStyleTextAttributesWithInheritance(String styleName) {
+        Map<String, String> merged = new Map<String, String>();
+        List<String> chain = getStyleInheritanceChain(styleName);
+        for (Integer i = chain.size() - 1; i >= 0; i--) {
+            Map<String, String> attrs = resolveStyleTextAttributes(chain[i]);
+            if (attrs != null && !attrs.isEmpty()) {
+                merged.putAll(attrs);
+            }
+        }
+        return merged;
+    }
+
+    /**
+     * Builds an effective <w:pPr> block by merging inherited properties from
+     * styles.xml (including w:basedOn) with inline paragraph properties, where
+     * inline properties override style properties.
+     */
+    private static String resolveEffectiveParagraphPPr(String inlinePPr) {
+        if (String.isBlank(inlinePPr)) {
+            return inlinePPr;
+        }
+        String pStyleVal = extractAttr(inlinePPr, 'w:pStyle', 'w:val');
+        if (String.isBlank(pStyleVal) || String.isBlank(stylesXml)) {
+            return inlinePPr;
+        }
+
+        // Order: most-specific first (inline, target style, basedOn ancestors)
+        List<String> pPrChain = new List<String>{ inlinePPr };
+        for (String styleId : getStyleInheritanceChain(pStyleVal)) {
+            String block = extractStyleBlockById(styleId);
+            if (String.isNotBlank(block)) {
+                String stylePPr = extractElement(block, 'w:pPr');
+                if (String.isNotBlank(stylePPr)) {
+                    pPrChain.add(stylePPr);
+                }
+            }
+        }
+        if (pPrChain.size() == 1) {
+            return inlinePPr;
+        }
+        return mergeParagraphPPrChain(pPrChain, inlinePPr);
+    }
+
+    /**
+     * Merges a precedence-ordered list of <w:pPr> fragments (most-specific first)
+     * into a single synthetic <w:pPr> element.
+     */
+    private static String mergeParagraphPPrChain(List<String> pPrChain, String inlinePPr) {
+        String innerXml = '';
+
+        String pStyleTag = extractElement(inlinePPr, 'w:pStyle');
+        if (String.isNotBlank(pStyleTag)) {
+            innerXml += pStyleTag;
+        }
+
+        for (
+            String singleTag : new List<String>{
+                'w:bidi',
+                'w:jc',
+                'w:shd',
+                'w:keepNext',
+                'w:keepLines',
+                'w:pageBreakBefore',
+                'w:numPr'
+            }
+        ) {
+            String found = findFirstElementInChain(pPrChain, singleTag);
+            if (String.isNotBlank(found)) {
+                innerXml += found;
+            }
+        }
+
+        String mergedSpacing = mergeElementAttributesInChain(
+            pPrChain,
+            'w:spacing',
+            new List<List<String>>{
+                new List<String>{ 'w:before' },
+                new List<String>{ 'w:after' },
+                new List<String>{ 'w:line' },
+                new List<String>{ 'w:lineRule' }
+            }
+        );
+        if (String.isNotBlank(mergedSpacing)) {
+            innerXml += mergedSpacing;
+        }
+
+        String mergedInd = mergeElementAttributesInChain(
+            pPrChain,
+            'w:ind',
+            new List<List<String>>{
+                new List<String>{ 'w:left', 'w:start' },
+                new List<String>{ 'w:right', 'w:end' },
+                new List<String>{ 'w:firstLine' },
+                new List<String>{ 'w:hanging' }
+            }
+        );
+        if (String.isNotBlank(mergedInd)) {
+            innerXml += mergedInd;
+        }
+
+        String mergedBdr = mergePBdrInChain(pPrChain);
+        if (String.isNotBlank(mergedBdr)) {
+            innerXml += mergedBdr;
+        }
+
+        return '<w:pPr>' + innerXml + '</w:pPr>';
+    }
+
+    private static String findFirstElementInChain(List<String> chain, String tagName) {
+        for (String item : chain) {
+            String elem = extractElement(item, tagName);
+            if (String.isNotBlank(elem)) {
+                return elem;
+            }
+        }
+        return null;
+    }
+
+    private static String mergeElementAttributesInChain(
+        List<String> chain,
+        String tagName,
+        List<List<String>> attrGroups
+    ) {
+        String attrsOut = '';
+        for (List<String> attrGroup : attrGroups) {
+            for (String item : chain) {
+                String matchedAttr = null;
+                String matchedVal = null;
+                for (String candidateAttr : attrGroup) {
+                    String val = extractAttr(item, tagName, candidateAttr);
+                    if (val != null) {
+                        matchedAttr = candidateAttr;
+                        matchedVal = val;
+                        break;
+                    }
+                }
+                if (matchedAttr != null) {
+                    attrsOut += ' ' + matchedAttr + '="' + matchedVal.escapeHtml4() + '"';
+                    break;
+                }
+            }
+        }
+        if (String.isBlank(attrsOut)) {
+            return null;
+        }
+        return '<' + tagName + attrsOut + '/>';
+    }
+
+    private static String mergePBdrInChain(List<String> chain) {
+        String sidesOut = '';
+        for (String side : new List<String>{ 'w:top', 'w:bottom', 'w:left', 'w:right' }) {
+            for (String item : chain) {
+                if (!item.contains('<w:pBdr')) {
+                    continue;
+                }
+                String pBdr = extractElement(item, 'w:pBdr');
+                if (String.isNotBlank(pBdr)) {
+                    String sideElem = extractElement(pBdr, side);
+                    if (String.isNotBlank(sideElem)) {
+                        sidesOut += sideElem;
+                        break;
+                    }
+                }
+            }
+        }
+        if (String.isBlank(sidesOut)) {
+            return null;
+        }
+        return '<w:pBdr>' + sidesOut + '</w:pBdr>';
+    }
+
+    /**
+     * Honors w:space attributes (points) on <w:pBdr> border sides when present,
+     * replacing the generic 4pt fallback with per-side padding; preserves
+     * padding:4pt unchanged when no w:space attributes exist.
+     */
+    private static String applyBorderSpacePadding(String style, String pPr) {
+        if (String.isBlank(pPr) || !pPr.contains('<w:pBdr')) {
+            return style;
+        }
+        String pBdr = extractElement(pPr, 'w:pBdr');
+        if (String.isBlank(pBdr)) {
+            return style;
+        }
+
+        List<String> sideTags = new List<String>{ 'w:top', 'w:bottom', 'w:left', 'w:right' };
+        List<String> cssSides = new List<String>{ 'padding-top', 'padding-bottom', 'padding-left', 'padding-right' };
+        Boolean hasExplicitSpace = false;
+        List<String> padDecls = new List<String>();
+
+        for (Integer idx = 0; idx < 4; idx++) {
+            String sideElem = extractElement(pBdr, sideTags[idx]);
+            if (String.isBlank(sideElem)) {
+                continue;
+            }
+            String spaceVal = extractAttr(pBdr, sideTags[idx], 'w:space');
+            if (String.isNotBlank(spaceVal)) {
+                hasExplicitSpace = true;
+                try {
+                    Integer spacePt = Integer.valueOf(spaceVal.trim());
+                    if (spacePt > 0) {
+                        padDecls.add(cssSides[idx] + ':' + spacePt + 'pt');
+                    }
+                } catch (Exception e) {
+                    // Ignore non-numeric w:space
+                }
+            } else {
+                String bdrCss = parseBorderSide(pBdr, sideTags[idx]);
+                if (String.isNotBlank(bdrCss)) {
+                    padDecls.add(cssSides[idx] + ':4pt');
+                }
+            }
+        }
+
+        if (!hasExplicitSpace) {
+            return style;
+        }
+
+        String updated = String.isBlank(style) ? '' : style;
+        updated = updated.replace(';padding:4pt', '');
+        if (updated == 'padding:4pt') {
+            updated = '';
+        } else if (updated.startsWith('padding:4pt;')) {
+            updated = updated.substring(12);
+        }
+
+        if (!padDecls.isEmpty()) {
+            String padStr = String.join(padDecls, ';');
+            updated += (String.isNotBlank(updated) ? ';' : '') + padStr;
+        }
+        return updated;
+    }
+
+    private static Boolean isBoxGroupCandidate(String pXml, String effectivePPr) {
+        if (String.isBlank(effectivePPr)) {
+            return false;
+        }
+        String pStyleVal = extractAttr(effectivePPr, 'w:pStyle', 'w:val');
+        if (pStyleVal != null && (HEADING_STYLE_MAP.containsKey(pStyleVal) || pStyleVal.equalsIgnoreCase('Title'))) {
+            return false;
+        }
+        String fill = normalizeShadingFill(effectivePPr);
+        if (fill == null) {
+            Boolean hasContent =
+                pXml.contains('<w:t') ||
+                pXml.contains('<w:drawing') ||
+                pXml.contains('<w:pict') ||
+                pXml.contains('<w:sym') ||
+                pXml.contains('<w:br');
+            if (!hasContent && effectivePPr.contains('<w:bottom')) {
+                // Empty bottom-bordered paragraph renders as <hr/>
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String normalizeShadingFill(String pPr) {
+        if (String.isBlank(pPr)) {
+            return null;
+        }
+        String shdVal = extractAttr(pPr, 'w:shd', 'w:val');
+        if (shdVal == 'nil') {
+            return null;
+        }
+        String pFill = extractAttr(pPr, 'w:shd', 'w:fill');
+        if (String.isBlank(pFill) || pFill == 'auto') {
+            return null;
+        }
+        return sanitizeCssToken(pFill).toUpperCase();
+    }
+
+    private static String computeBoxGroupKey(String effectivePPr) {
+        String fill = normalizeShadingFill(effectivePPr);
+        String bdrKey = '';
+        Boolean hasBorderOrSpace = false;
+
+        if (effectivePPr.contains('<w:pBdr')) {
+            String pBdr = extractElement(effectivePPr, 'w:pBdr');
+            if (String.isNotBlank(pBdr)) {
+                List<String> parts = new List<String>();
+                for (String side : new List<String>{ 'w:top', 'w:bottom', 'w:left', 'w:right' }) {
+                    String bdrCss = parseBorderSide(pBdr, side);
+                    String spaceVal = extractAttr(pBdr, side, 'w:space');
+                    if (String.isNotBlank(bdrCss) || (String.isNotBlank(spaceVal) && spaceVal != '0')) {
+                        hasBorderOrSpace = true;
+                    }
+                    parts.add((bdrCss != null ? bdrCss : '') + '~' + (spaceVal != null ? spaceVal : ''));
+                }
+                bdrKey = String.join(parts, '|');
+            }
+        }
+
+        if (fill == null && !hasBorderOrSpace) {
+            return null;
+        }
+        return (fill != null ? fill : '') + '#' + bdrKey;
+    }
+
+    private static String extractIndSideAttr(String pPr, String primaryAttr, String fallbackAttr) {
+        String val = extractAttr(pPr, 'w:ind', primaryAttr);
+        if (val == null && fallbackAttr != null) {
+            val = extractAttr(pPr, 'w:ind', fallbackAttr);
+        }
+        return val;
+    }
+
+    private static String renderParagraphBoxGroup(
+        List<String> boxParagraphs,
+        List<String> boxPPrs,
+        Map<String, String> images
+    ) {
+        String firstPPr = boxPPrs[0];
+        String lastPPr = boxPPrs[boxPPrs.size() - 1];
+
+        String sharedLeft = extractIndSideAttr(firstPPr, 'w:left', 'w:start');
+        String sharedRight = extractIndSideAttr(firstPPr, 'w:right', 'w:end');
+        Boolean useSharedInd = (sharedLeft != null || sharedRight != null);
+        if (useSharedInd) {
+            for (Integer k = 1; k < boxPPrs.size(); k++) {
+                if (
+                    extractIndSideAttr(boxPPrs[k], 'w:left', 'w:start') != sharedLeft ||
+                    extractIndSideAttr(boxPPrs[k], 'w:right', 'w:end') != sharedRight
+                ) {
+                    useSharedInd = false;
+                    break;
+                }
+            }
+        }
+
+        String boxInner = '';
+        String shdElem = extractElement(firstPPr, 'w:shd');
+        if (String.isNotBlank(shdElem)) {
+            boxInner += shdElem;
+        }
+        if (firstPPr.contains('<w:pBdr')) {
+            String pBdrElem = extractElement(firstPPr, 'w:pBdr');
+            if (String.isNotBlank(pBdrElem)) {
+                boxInner += pBdrElem;
+            }
+        }
+
+        String firstBefore = extractAttr(firstPPr, 'w:spacing', 'w:before');
+        String lastAfter = extractAttr(lastPPr, 'w:spacing', 'w:after');
+        if (firstBefore != null || lastAfter != null) {
+            boxInner +=
+                '<w:spacing' +
+                (firstBefore != null ? ' w:before="' + firstBefore.escapeHtml4() + '"' : '') +
+                (lastAfter != null ? ' w:after="' + lastAfter.escapeHtml4() + '"' : '') +
+                '/>';
+        }
+        if (useSharedInd) {
+            boxInner +=
+                '<w:ind' +
+                (sharedLeft != null ? ' w:left="' + sharedLeft.escapeHtml4() + '"' : '') +
+                (sharedRight != null ? ' w:right="' + sharedRight.escapeHtml4() + '"' : '') +
+                '/>';
+        }
+
+        String boxOnlyPPr = '<w:pPr>' + boxInner + '</w:pPr>';
+        String divStyle = applyBorderSpacePadding(parseParagraphStyle(boxOnlyPPr), boxOnlyPPr);
+
+        String childrenHtml = '';
+        for (Integer k = 0; k < boxParagraphs.size(); k++) {
+            String innerPPr = stripBoxPropertiesFromPPr(
+                boxPPrs[k],
+                k == 0,
+                k == boxParagraphs.size() - 1,
+                useSharedInd
+            );
+            childrenHtml += processParagraph(boxParagraphs[k], images, innerPPr);
+        }
+
+        return '<div' +
+            (String.isNotBlank(divStyle) ? ' style="' + divStyle + '"' : '') +
+            '>' +
+            childrenHtml +
+            '</div>';
+    }
+
+    private static String stripBoxPropertiesFromPPr(
+        String pPr,
+        Boolean isFirst,
+        Boolean isLast,
+        Boolean stripLeftRightInd
+    ) {
+        if (String.isBlank(pPr)) {
+            return pPr;
+        }
+        String innerXml = '';
+        for (
+            String keepTag : new List<String>{
+                'w:pStyle',
+                'w:bidi',
+                'w:jc',
+                'w:keepNext',
+                'w:keepLines',
+                'w:pageBreakBefore'
+            }
+        ) {
+            String elem = extractElement(pPr, keepTag);
+            if (String.isNotBlank(elem)) {
+                innerXml += elem;
+            }
+        }
+
+        if (pPr.contains('<w:spacing')) {
+            String b = isFirst ? null : extractAttr(pPr, 'w:spacing', 'w:before');
+            String a = isLast ? null : extractAttr(pPr, 'w:spacing', 'w:after');
+            String l = extractAttr(pPr, 'w:spacing', 'w:line');
+            String lr = extractAttr(pPr, 'w:spacing', 'w:lineRule');
+            if (b != null || a != null || l != null || lr != null) {
+                innerXml +=
+                    '<w:spacing' +
+                    (b != null ? ' w:before="' + b.escapeHtml4() + '"' : '') +
+                    (a != null ? ' w:after="' + a.escapeHtml4() + '"' : '') +
+                    (l != null ? ' w:line="' + l.escapeHtml4() + '"' : '') +
+                    (lr != null ? ' w:lineRule="' + lr.escapeHtml4() + '"' : '') +
+                    '/>';
+            }
+        }
+
+        if (pPr.contains('<w:ind')) {
+            String l = stripLeftRightInd ? null : extractIndSideAttr(pPr, 'w:left', 'w:start');
+            String r = stripLeftRightInd ? null : extractIndSideAttr(pPr, 'w:right', 'w:end');
+            String fl = extractAttr(pPr, 'w:ind', 'w:firstLine');
+            String hg = extractAttr(pPr, 'w:ind', 'w:hanging');
+            if (l != null || r != null || fl != null || hg != null) {
+                innerXml +=
+                    '<w:ind' +
+                    (l != null ? ' w:left="' + l.escapeHtml4() + '"' : '') +
+                    (r != null ? ' w:right="' + r.escapeHtml4() + '"' : '') +
+                    (fl != null ? ' w:firstLine="' + fl.escapeHtml4() + '"' : '') +
+                    (hg != null ? ' w:hanging="' + hg.escapeHtml4() + '"' : '') +
+                    '/>';
+            }
+        }
+
+        return '<w:pPr>' + innerXml + '</w:pPr>';
+    }
+
     private static String processParagraph(String pXml, Map<String, String> images) {
+        return processParagraph(pXml, images, null);
+    }
+
+    private static String processParagraph(String pXml, Map<String, String> images, String overrideEffectivePPr) {
         String style = '';
         Integer headingLevel = 0;
         Boolean pageBreakBefore = false;
@@ -1871,13 +2387,15 @@ public with sharing class DocGenHtmlRenderer {
         // RTL: explicit <w:bidi/> on paragraph OR inherited from Normal style
         Boolean isRtl = isDefaultStyleRtl();
 
-        // Extract paragraph properties
-        String pPr = extractElement(pXml, 'w:pPr');
+        // Extract paragraph properties (resolving style inheritance when override is null)
+        String pPr = overrideEffectivePPr != null
+            ? overrideEffectivePPr
+            : resolveEffectiveParagraphPPr(extractElement(pXml, 'w:pPr'));
         if (String.isNotBlank(pPr)) {
-            style = parseParagraphStyle(pPr);
-            if (isOoxmlOnOffElementTrue(pPr, 'w:bidi')) {
-                isRtl = true;
-            }
+            style = applyBorderSpacePadding(parseParagraphStyle(pPr), pPr);
+            isRtl =
+                isOoxmlOnOffElementTrue(pPr, 'w:bidi') ||
+                (isDefaultStyleRtl() && extractElement(pPr, 'w:bidi') == null);
 
             // Check for heading style
             String pStyleVal = extractAttr(pPr, 'w:pStyle', 'w:val');
@@ -1893,7 +2411,7 @@ public with sharing class DocGenHtmlRenderer {
                 // Resolve additional attributes (color, font) from the referenced style —
                 // applied at paragraph level so runs without explicit rPr inherit them. Inline
                 // rPr on runs still overrides these via parseRunStyle.
-                Map<String, String> pAttrs = resolveStyleTextAttributes(pStyleVal);
+                Map<String, String> pAttrs = resolveStyleTextAttributesWithInheritance(pStyleVal);
                 if (pAttrs.containsKey('color')) {
                     style += (String.isNotBlank(style) ? ';' : '') + 'color:#' + pAttrs.get('color');
                 }
@@ -2028,6 +2546,8 @@ public with sharing class DocGenHtmlRenderer {
                 styles.add('text-align:center');
             } else if (jcVal == 'right' || jcVal == 'end') {
                 styles.add('text-align:right');
+            } else if (jcVal == 'left' || jcVal == 'start') {
+                styles.add('text-align:left');
             } else if (jcVal == 'both' || jcVal == 'distribute') {
                 styles.add('text-align:justify');
             }

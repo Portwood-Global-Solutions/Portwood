@@ -168,6 +168,20 @@ Page numbers in HTML and Canvas templates now work the way the rest of Portwood'
   Flow retry with a smaller batch when they hit the Salesforce query limit, as they do from
   Bulk Generation.
 
+## Unreleased
+
+### Fixed
+
+- **Word templates inherit paragraph style properties and merge shaded boxes in PDF output
+  (#699).** When a Word (`.docx`) paragraph used a named style (`w:pStyle` and its
+  `w:basedOn` chain in `word/styles.xml`), converting the template to PDF previously ignored
+  style-level alignment, indentation, spacing, shading, borders, and run defaults unless set
+  inline on every paragraph, and split consecutive boxed paragraphs into separate containers.
+  Portwood now resolves the `w:basedOn` paragraph and run style hierarchy while honoring
+  inline overrides (including `auto` fill suppression), and merges consecutive paragraphs with
+  matching box styling into a single continuous shaded and bordered container.
+  [Issue #699](https://github.com/Portwood-Global-Solutions/Portwood/issues/699)
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage
