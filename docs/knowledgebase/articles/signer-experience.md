@@ -19,7 +19,7 @@ If email verification is required, request the code, check the intended inbox, a
 
 On the signing page you can edit the typed name with ink still on the pad. The drawing takes precedence when ink is present. Clear the pad to use the typed name. If the org or template requires typed signatures, type both signatures and initials.
 
-**Date signed** fields fill automatically. A **Date picker** field needs a date you select.
+**Date signed** fields fill automatically. A **Date picker** field needs a date you select. A **Title** field lets you type your title or role as plain text.
 
 ![The signer can type or draw in the signature dialog before moving to the next field](docs/images/userguide/v3.60/signer-enter-signature.png)
 

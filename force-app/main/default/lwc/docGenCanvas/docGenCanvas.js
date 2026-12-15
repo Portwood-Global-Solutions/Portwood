@@ -3381,7 +3381,13 @@ export default class DocGenCanvas extends LightningElement {
             const sig = model.signature || {};
             const wPx = Math.max(1, inToPx(model.w, this.zoom));
             const hPx = Math.max(1, inToPx(model.h, this.zoom));
-            const T = { Full: 'Signature', Initials: 'Initials', Date: 'Date signed', DatePick: 'Date picker' };
+            const T = {
+                Full: 'Signature',
+                Initials: 'Initials',
+                Date: 'Date signed',
+                DatePick: 'Date picker',
+                Title: 'Title'
+            };
             const label = (T[sig.type] || 'Signature') + ' · ' + (sig.role || 'Signer');
             // A signing line, because that is what the reader will see space for. The
             // tag itself is stripped from an ordinary render, so drawing the tag text

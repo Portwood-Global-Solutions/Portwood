@@ -429,12 +429,18 @@
                 .docgen-sig.current[data-type='DatePick']::before {
                     content: '\25B6  Date';
                 }
+                .docgen-sig.current[data-type='Title']::before {
+                    content: '\25B6  Title';
+                }
                 .docgen-sig.signed {
                     background: #dcfce7 !important;
                     border: 1px solid #22c55e !important;
                     border-style: solid !important;
                     color: #166534 !important;
                     font-style: italic;
+                }
+                .docgen-sig.signed[data-type='Title'] {
+                    font-style: normal;
                 }
                 @keyframes pulse-glow {
                     0%,
@@ -1264,6 +1270,9 @@
                             typeLabel = 'DATE (AUTO)';
                         } else if (current.type === 'DatePick') {
                             typeLabel = 'SELECT DATE';
+                        } else if (current.type === 'Title') {
+                            typeLabel = 'TITLE';
+                            inputPlaceholder = 'e.g., Director of Operations';
                         }
 
                         document.getElementById('action-step-type').textContent = typeLabel;
@@ -1286,7 +1295,12 @@
                             confirmBtn.disabled = true;
                         } else {
                             var signerName = signerData ? signerData.signerName : '';
-                            var prefill = current.type === 'Initials' ? getInitials(signerName) : signerName;
+                            var prefill =
+                                current.type === 'Title'
+                                    ? current.signedValue || ''
+                                    : current.type === 'Initials'
+                                      ? getInitials(signerName)
+                                      : signerName;
                             inputContainer.innerHTML =
                                 '<input id="action-input" type="text" class="form-input' +
                                 (current.type === 'Full' ? ' sig-input-display' : '') +
@@ -1301,7 +1315,7 @@
                             document.getElementById('action-input').addEventListener('keydown', function (e) {
                                 if (e.key === 'Enter') handleConfirmStep();
                             });
-                            confirmBtn.disabled = !prefill;
+                            confirmBtn.disabled = !prefill.trim();
                             // Focus the input
                             setTimeout(function () {
                                 document.getElementById('action-input').focus();
