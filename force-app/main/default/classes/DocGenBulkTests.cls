@@ -1996,6 +1996,109 @@ private class DocGenBulkTests {
         }
     }
 
+    // #620 — a footer with {PageNumber}/{TotalPages} lives in the document-wide @page
+    // rule. Combined, every letter took the LAST record's footer. Each record now gets
+    // its own named page carrying its own footer.
+    @IsTest
+    static void testAssembleHtmlSnippets_counterFooterStaysWithItsRecord() {
+        List<String> names = new List<String>{ 'Northwind Traders', 'Rivers Alliance Foundation', 'Summit Components' };
+        List<String> raws = new List<String>();
+        for (String n : names) {
+            raws.add(
+                DocGenService.wrapHtmlForPdf(
+                    '<p>Dear ' + n + '</p>',
+                    null,
+                    '<div>Header recipient: ' + n + '</div>',
+                    '<div>Footer recipient: ' + n + ' | Page {PageNumber} of {TotalPages}</div>'
+                )
+            );
+        }
+
+        Test.startTest();
+        String html = DocGenMergeJob.assembleHtmlSnippets(raws);
+        Test.stopTest();
+
+        for (Integer i = 0; i < names.size(); i++) {
+            Integer ruleStart = html.indexOf('@page dgr' + i + ' {');
+            System.assert(ruleStart != -1, 'Record ' + i + ' should have its own named page: ' + html);
+            Integer ruleEnd = html.indexOf('@page', ruleStart + 1);
+            String rule = ruleEnd == -1 ? html.substring(ruleStart) : html.substring(ruleStart, ruleEnd);
+            System.assert(
+                rule.contains('Footer recipient: ' + names[i]),
+                'Named page dgr' + i + ' must carry ' + names[i] + '\'s footer: ' + rule
+            );
+            for (Integer j = 0; j < names.size(); j++) {
+                if (j != i) {
+                    System.assert(
+                        !rule.contains('Footer recipient: ' + names[j]),
+                        'Named page dgr' + i + ' must not carry ' + names[j] + '\'s footer'
+                    );
+                }
+            }
+            Integer bodyAt = html.indexOf('<div style="page: dgr' + i + '">');
+            System.assert(bodyAt != -1, 'Record ' + i + '\'s body should be on its named page');
+            System.assert(
+                html.indexOf('Dear ' + names[i], bodyAt) > bodyAt,
+                'Record ' + i + '\'s body should follow its page wrapper'
+            );
+        }
+        System.assert(html.contains('body { page: dgr0; }'), 'The packet must open on the first record\'s page');
+        System.assert(
+            !Pattern.compile('@page\\s*\\{').matcher(html).find(),
+            'No unnamed @page rule may remain to override the per-record ones: ' + html
+        );
+    }
+
+    // Identical @page rules (no per-record value in the margin boxes) keep the
+    // pre-#620 output: one rule, explicit page breaks, no named pages.
+    @IsTest
+    static void testAssembleHtmlSnippets_identicalPageRulesUnchanged() {
+        List<String> raws = new List<String>();
+        for (String n : new List<String>{ 'Acme', 'Globex' }) {
+            raws.add(DocGenService.wrapHtmlForPdf('<p>Dear ' + n + '</p>', null, null, '<div>Page {PageNumber}</div>'));
+        }
+
+        Test.startTest();
+        String html = DocGenMergeJob.assembleHtmlSnippets(raws);
+        Test.stopTest();
+
+        System.assert(!html.contains('dgr0'), 'No named pages when every record shares one @page rule');
+        System.assertEquals(
+            1,
+            html.split('@page\\s*\\{', -1).size() - 1,
+            'The shared @page rule should appear once: ' + html
+        );
+        System.assert(html.contains('page-break-before:always'), 'Records stay separated by page breaks');
+        System.assert(html.contains('Dear Acme') && html.contains('Dear Globex'), 'Both bodies are kept');
+    }
+
+    @IsTest
+    static void testSplitUnnamedPageRules_bracesAndAuthorNamedPages() {
+        String css =
+            '@page { margin: 1in; @bottom-center { content: "a } b" counter(page); } }' +
+            ' p { color: red; }' +
+            ' @page landscape { size: landscape; }' +
+            ' @page :first { margin-top: 2in; }';
+
+        Test.startTest();
+        List<String> split = DocGenMergeJob.splitUnnamedPageRules(css);
+        String named = DocGenMergeJob.namePageRules(split[0], 'dgr4');
+        Test.stopTest();
+
+        System.assert(split[0].contains('"a } b" counter(page); } }'), 'A brace inside quotes must not end the rule');
+        System.assert(split[0].contains('@page :first'), ':first rules are page rules too');
+        System.assert(split[1].contains('p { color: red; }'), 'Ordinary CSS stays out of the page rules');
+        System.assert(split[1].contains('@page landscape'), 'An author\'s own named page is left alone');
+        System.assert(!split[1].contains('margin: 1in'), 'The unnamed rule is removed from the remainder');
+        System.assert(named.contains('@page dgr4 {'), 'Unnamed rule is renamed: ' + named);
+        System.assert(named.contains('@page dgr4:first {'), 'Pseudo-class is kept on the named page: ' + named);
+        System.assertEquals(
+            new List<String>{ '', '' },
+            DocGenMergeJob.splitUnnamedPageRules(null),
+            'Blank CSS splits into two empty parts'
+        );
+    }
+
     @IsTest
     static void testMergePreservesBatchErrorsAndCountsSavedDocuments() {
         User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];

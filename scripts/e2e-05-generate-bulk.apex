@@ -434,6 +434,35 @@ try {
     System.debug('DOCUMENT TITLE OVERRIDE: FAIL — ' + e.getMessage());
 }
 
+// ===== #620 — combined PDF keeps each record's numbered footer =====
+// A {PageNumber} footer lives in the @page rule; each record needs its own named page.
+try {
+    List<String> raws = new List<String>();
+    for (String n : new List<String>{ 'E2E Alpha', 'E2E Beta' }) {
+        raws.add(DocGenService.wrapHtmlForPdf('<p>' + n + '</p>', null, null, '<div>To ' + n + ' {PageNumber}</div>'));
+    }
+    String merged = DocGenMergeJob.assembleHtmlSnippets(raws);
+    Integer a = merged.indexOf('@page dgr0 {');
+    Integer b = merged.indexOf('@page dgr1 {');
+    Boolean ok =
+        a != -1 &&
+        b > a &&
+        merged.substring(a, b).contains('To E2E Alpha') &&
+        merged.substring(b).contains('To E2E Beta') &&
+        !merged.substring(b).contains('To E2E Alpha') &&
+        merged.contains('<div style="page: dgr1">');
+    if (ok) {
+        pass++;
+        System.debug('MERGED FOOTER PER RECORD: PASS');
+    } else {
+        fail++;
+        System.debug('MERGED FOOTER PER RECORD: FAIL — ' + merged.left(600));
+    }
+} catch (Exception e) {
+    fail++;
+    System.debug('MERGED FOOTER PER RECORD: FAIL — ' + e.getMessage());
+}
+
 // ===== Clean up job =====
 try {
     if (jobId != null) {
