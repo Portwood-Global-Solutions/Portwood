@@ -2461,6 +2461,19 @@
                         );
                     }
 
+                    // #617 — what signPlacement stores for a drawn Full/Initials mark. The image
+                    // itself exists only in this page until the composited PDF is saved, so the
+                    // marker must never be drawn on the document as signature text.
+                    var DRAWN_MARKER = 'Signed (drawn)';
+
+                    function isLostDrawing(plc) {
+                        return (
+                            plc.status === 'Signed' &&
+                            plc.signedValue === DRAWN_MARKER &&
+                            (plc.type === 'Full' || plc.type === 'Initials')
+                        );
+                    }
+
                     function buildGuidedSpots(placements) {
                         // Group placements by anchor text, preserving server order, so that
                         // duplicate anchors map to their Nth located occurrence in order.
@@ -2511,7 +2524,12 @@
                                 var hit = hitList[j];
                                 if (!hit) continue;
                                 var plc = plcs[j];
-                                var isSigned = plc.status === 'Signed';
+                                // #617 — a drawn mark comes back only as DRAWN_MARKER: the image
+                                // lived in the page that was reloaded. Reopen the field so the
+                                // signer draws it again (signPlacement accepts the new value while
+                                // they are still signing) rather than stamping the marker text.
+                                var lostDrawing = isLostDrawing(plc);
+                                var isSigned = plc.status === 'Signed' && !lostDrawing;
                                 var chip = DocGenPdfViewer.addChip(hit, labelForType(plc.type), null);
                                 if (isSigned) {
                                     renderSignedChip(chip, plc.signedValue, plc.type);
@@ -2522,8 +2540,9 @@
                                     placement: plc,
                                     chip: chip,
                                     signed: isSigned,
+                                    redraw: lostDrawing,
                                     hit: hit,
-                                    value: plc.signedValue || null,
+                                    value: lostDrawing ? null : plc.signedValue || null,
                                     imageData: null
                                 });
                             }
@@ -3746,7 +3765,12 @@
                         consentRow.style.display = 'none';
                         // Form fields are collected once at final submit, not per-spot.
                         hideFormFields();
-                        showModalMsg('', 'info');
+                        showModalMsg(
+                            spot.redraw
+                                ? 'Your earlier drawing was not kept when the page reloaded. Please sign this field again.'
+                                : '',
+                            'info'
+                        );
 
                         // Draw-pad: offer free-hand capture for signature + initials fields.
                         var drawGroup = document.getElementById('modal-draw-group');
@@ -4412,6 +4436,28 @@
                         // an earlier drawn signature. The server path below is only the
                         // fallback when the source PDF couldn't be read or a returning
                         // signer's session marks are gone.
+                        // #617 — never finish with a drawn field whose image is gone: the composite
+                        // would stamp the marker text and the server path would print it too.
+                        if (guided && guided.spots) {
+                            for (var m = 0; m < guided.spots.length; m++) {
+                                var ms = guided.spots[m];
+                                var markerOnly = ms.value === DRAWN_MARKER || ms.placement.signedValue === DRAWN_MARKER;
+                                if (
+                                    markerOnly &&
+                                    !ms.imageData &&
+                                    (ms.placement.type === 'Full' || ms.placement.type === 'Initials')
+                                ) {
+                                    btn.disabled = false;
+                                    btn.textContent = 'Sign';
+                                    showModalMsg(
+                                        'One of your signature fields needs to be signed again. Please reload the page and sign it.',
+                                        'error'
+                                    );
+                                    return;
+                                }
+                            }
+                        }
+
                         var hasClientMarks = false;
                         if (guided && guided.spots) {
                             for (var i = 0; i < guided.spots.length; i++) {
