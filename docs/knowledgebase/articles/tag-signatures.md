@@ -1,6 +1,6 @@
 Signature tags reserve places for named signing roles. A role in the template must match the role supplied when you create the signing request.
 
-Write signing tags in the template body or inside a shared snippet. Portwood expands snippets first, so it finds tags in both. See [Reuse terms and HTML snippets](#shared-content) for a clause with initials and a signature.
+Write signing tags directly in the template body. Portwood finds these positions before it expands shared snippets. Place the reusable wording beside the signing tags as shown in [Reuse terms and HTML snippets](#shared-content).
 
 **Before you start:** Choose the fields and relationships in [Choose information](#choose-data). For an orientation and the format checklist, open [Find the right merge tag](#merge-tags).
 

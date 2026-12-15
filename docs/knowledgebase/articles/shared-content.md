@@ -38,7 +38,7 @@ The snippet editor’s **Preview** shows the HTML formatting. You’ll still see
 
 #### Add a signature below a shared clause
 
-Signing fields can live in the snippet or in the **main template**. Portwood expands snippets before it looks for signing fields, so a signature, initials, date or date-picker tag inside the snippet becomes a signing field just like one typed into the template. To keep a snippet reusable across documents that are not signed, put the signing fields in the template instead. For example, paste this into the template body where the customer should initial and sign the clause above:
+Keep the reusable wording and fields like `{Name}` in the snippet. Put the signing fields directly in the **main template**. For example, paste this into the template body where the customer should initial and sign the clause above:
 
 ```html
 <div>{%snippet:guide-service-handoff}</div>
@@ -50,7 +50,7 @@ Signing fields can live in the snippet or in the **main template**. Portwood exp
 
 Choose **Customer** as the signer’s role. In a practice request, check that **INITIAL HERE** and **SIGN HERE** both appear under the clause.
 
-Each tag becomes its own signing field, wherever it is. If the same tag appears in both the snippet and the template, the signer sees it in both places. If a snippet is missing or inactive, Signature Sender still lists the roles from the template itself, and generating the document reports the snippet problem. [Send a template for signature](#sign-template)
+Portwood counts signing fields before it inserts the snippet. If the only signing tags are inside the snippet, a default signature and signed date can still appear. Initials and date-picker tags can show up as plain text. If you are moving signing tags into the template, remove the originals from the snippet so the signing field lands in the intended place. [Send a template for signature](#sign-template)
 
 #### Try the clause as a teammate
 
