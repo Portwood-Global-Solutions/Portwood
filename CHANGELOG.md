@@ -437,18 +437,6 @@
   TRUE or FALSE. Cells left as General, values with an explicit format such as
   `{CloseDate:dd/MM/yyyy}`, and values that share a cell with other text keep today's text.
 
-- **Bulk Flow refuses Merge in Browser with Also Keep Individual Files (#740).** The
-  **Generate Bulk Documents** Flow action accepted **Merge in Browser** (then labelled **Merge
-  PDFs in Browser**) and **Also Keep
-  Individual Files** both set to True, then ignored the second one: the job made the merged
-  download but saved no file on any record, and the Flow reported success. The action now
-  returns **Success = False** with the message "Also Keep Individual Files cannot be used with
-  Merge in Browser. To keep files on records, set Merge in Browser to False." No job
-  is started. Browser merge with **Combined PDF Only** is unchanged; browser merge still
-  ignores that input. The help text of **Merge in Browser** in Flow Builder now says so.
-  [Issue #740](https://github.com/Portwood-Global-Solutions/Portwood/issues/740) ·
-  [PR #742](https://github.com/Portwood-Global-Solutions/Portwood/pull/742)
-
 ### Known limitations
 
 Post-generation updates don't run yet for **Print-Ready Packet** and merge-only bulk jobs,
