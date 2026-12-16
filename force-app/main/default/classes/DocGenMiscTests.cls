@@ -5102,6 +5102,152 @@ private class DocGenMiscTests {
         );
     }
 
+    @IsTest
+    static void testExcelDateAndCheckboxMergeValuesAreTypedCells() {
+        // #731: dates and checkboxes were written as inline text, so formulas re-parsed
+        // them in the reader's locale (12/10/2026 became 12 October in en-GB).
+        // Style 3 is a date format; style 0 (General) is not.
+        String xml =
+            '<worksheet><sheetData><row r="2">' +
+            '<c r="A2" s="3" t="inlineStr"><is><t>{CloseDate}</t></is></c>' +
+            '<c r="B2" t="inlineStr"><is><t>{CloseDate}</t></is></c>' +
+            '<c r="C2" s="3" t="inlineStr"><is><t>Due {CloseDate}</t></is></c>' +
+            '<c r="D2" s="3" t="inlineStr"><is><t>{CloseDate:dd/MM/yyyy}</t></is></c>' +
+            '<c r="E2" t="inlineStr"><is><t>{IsWon}</t></is></c>' +
+            '<c r="F2" s="3" t="inlineStr"><is><t xml:space="preserve">{IsClosed}</t></is></c>' +
+            '<c r="G2" t="inlineStr"><is><t>Won? {IsWon}</t></is></c>' +
+            '<c r="H2" s="3" t="inlineStr"><is><t>{LastActivity}</t></is></c>' +
+            '<c r="I2"><f>IF({IsWon},1,0)</f></c>' +
+            '</row></sheetData></worksheet>';
+        Map<String, Object> data = new Map<String, Object>{
+            'CloseDate' => '2026-12-10',
+            'IsWon' => true,
+            'IsClosed' => false,
+            'LastActivity' => Datetime.newInstance(2026, 12, 10, 14, 30, 0)
+        };
+
+        DocGenService.excelDateStyleIndexes = new Set<Integer>{ 3 };
+        String result = DocGenService.processXmlForTest(xml, data, 'Excel');
+        DocGenService.excelDateStyleIndexes = null;
+
+        System.assertEquals(null, parseXmlError(result), 'Well-formed: ' + result);
+        System.assert(
+            result.contains('<c r="A2" s="3"><v>46366</v></c>'),
+            'Date in a date-styled cell is a real serial, style kept: ' + result
+        );
+        System.assert(
+            result.contains('<c r="B2" t="inlineStr"><is><t>') && !result.contains('<c r="B2"><v>'),
+            'Date in a General cell keeps its text: ' + result
+        );
+        System.assert(result.contains('<c r="C2" s="3" t="inlineStr">'), 'Date inside text stays text: ' + result);
+        System.assert(result.contains('<t>10/12/2026</t>'), 'Explicitly formatted date stays text: ' + result);
+        System.assert(result.contains('<c r="E2" t="b"><v>1</v></c>'), 'Checkbox true is a boolean: ' + result);
+        System.assert(
+            result.contains('<c r="F2" s="3" t="b"><v>0</v></c>'),
+            'Checkbox false is a boolean, style kept: ' + result
+        );
+        System.assert(result.contains('<t>Won? true</t>'), 'Checkbox inside text stays text: ' + result);
+        System.assert(
+            result.contains('<c r="H2" s="3"><v>46366.6041666667</v></c>'),
+            'Datetime is serial plus time of day: ' + result
+        );
+        System.assert(result.contains('<f>IF(true,1,0)</f>'), 'A value inside a formula is unchanged: ' + result);
+        for (Integer cp : new List<Integer>{ 57346, 57347, 57348 }) {
+            System.assert(!result.contains(String.fromCharArray(new List<Integer>{ cp })), 'No marker leaks');
+        }
+    }
+
+    @IsTest
+    static void testExcelDateCellEndToEndUsesWorkbookStyles() {
+        // #731 through the real merge: the template's own styles.xml decides that A1
+        // (style 1 = d-mmm-yyyy) gets a date serial while B1 (General) keeps text.
+        DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+        tpl.Type__c = 'Excel';
+        tpl.Base_Object_API__c = 'Opportunity';
+        tpl.Query_Config__c = 'Name, CloseDate, IsWon';
+        Database.update(tpl, AccessLevel.SYSTEM_MODE);
+
+        String sheetXml =
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+            '<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>{CloseDate}</t></is></c>' +
+            '<c r="B1" t="inlineStr"><is><t>{CloseDate}</t></is></c>' +
+            '<c r="C1" t="inlineStr"><is><t>{IsWon}</t></is></c></row>' +
+            '</sheetData></worksheet>';
+        String stylesXml =
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+            '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+            '<numFmts count="1"><numFmt numFmtId="164" formatCode="d\\-mmm\\-yyyy"/></numFmts>' +
+            '<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="164" applyNumberFormat="1"/></cellXfs>' +
+            '</styleSheet>';
+
+        Compression.ZipWriter zw = new Compression.ZipWriter();
+        zw.addEntry(
+            '[Content_Types].xml',
+            Blob.valueOf(
+                '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+                '<Default Extension="xml" ContentType="application/xml"/></Types>'
+            )
+        );
+        zw.addEntry(
+            '_rels/.rels',
+            Blob.valueOf(
+                '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'
+            )
+        );
+        zw.addEntry('xl/styles.xml', Blob.valueOf(stylesXml));
+        zw.addEntry('xl/worksheets/sheet1.xml', Blob.valueOf(sheetXml));
+        ContentVersion cv = new ContentVersion(
+            Title = 'ExcelDate731',
+            PathOnClient = 'ExcelDate731.xlsx',
+            VersionData = zw.getArchive()
+        );
+        insert cv;
+        Id conDocId = [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :cv.Id].ContentDocumentId;
+        insert new ContentDocumentLink(LinkedEntityId = tpl.Id, ContentDocumentId = conDocId, ShareType = 'V');
+
+        Opportunity opp = new Opportunity(
+            Name = 'Repro 731',
+            StageName = 'Closed Won',
+            CloseDate = Date.newInstance(2026, 12, 10)
+        );
+        insert opp;
+
+        Test.startTest();
+        Map<String, Object> result = DocGenService.processDocument(tpl.Id, opp.Id);
+        Test.stopTest();
+
+        Blob out = (Blob) result.get('blob');
+        System.assertNotEquals(null, out, 'Excel document should be generated');
+        String sheet = new Compression.ZipReader(out).extract('xl/worksheets/sheet1.xml').toString();
+        System.assert(sheet.contains('<c r="A1" s="1"><v>46366</v></c>'), 'Date-styled cell is a real date: ' + sheet);
+        System.assert(sheet.contains('<c r="B1" t="inlineStr">'), 'General cell keeps its text: ' + sheet);
+        System.assert(sheet.contains('<c r="C1" t="b"><v>1</v></c>'), 'Checkbox is a real boolean: ' + sheet);
+    }
+
+    @IsTest
+    static void testExcelDateStyleIndexesFromStylesXml() {
+        // cellXfs: 0 General, 1 built-in 14 (m/d/yyyy), 2 custom 164 d-mmm-yyyy,
+        // 3 custom 165 currency with a quoted "days" label, 4 built-in 4 (#,##0.00), 5 h:mm.
+        String styles =
+            '<styleSheet><numFmts count="3">' +
+            '<numFmt numFmtId="164" formatCode="d\\-mmm\\-yyyy"/>' +
+            '<numFmt formatCode="[$$-409]#,##0.00&quot; days&quot;" numFmtId="165"/>' +
+            '<numFmt numFmtId="166" formatCode="h:mm"/>' +
+            '</numFmts><cellStyleXfs count="1"><xf numFmtId="14"/></cellStyleXfs>' +
+            '<cellXfs count="6"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/>' +
+            '<xf numFmtId="164"><alignment horizontal="right"/></xf><xf numFmtId="165"/>' +
+            '<xf numFmtId="4"/><xf numFmtId="166"/></cellXfs></styleSheet>';
+
+        Set<Integer> dateStyles = DocGenService.parseExcelDateStyleIndexes(styles);
+
+        System.assertEquals(new Set<Integer>{ 1, 2, 5 }, dateStyles, 'Only date/time formats count');
+        System.assertEquals(new Set<Integer>(), DocGenService.parseExcelDateStyleIndexes(null), 'No styles part');
+        System.assert(!DocGenService.isExcelDateFormatCode('General'), 'General is not a date');
+        System.assert(!DocGenService.isExcelDateFormatCode('0.00E+00'), 'Scientific is not a date');
+        System.assert(DocGenService.isExcelDateFormatCode('[$-409]mmmm d, yyyy'), 'Locale-tagged date');
+    }
+
     /**
      * @description Empty styled cells are self-closing (<c r="B1" s="24"/>). inlineSharedStrings
      * used to detect self-closing by "no </c> anywhere later in the sheet", so an

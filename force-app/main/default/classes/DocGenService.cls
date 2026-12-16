@@ -65,6 +65,19 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     // strips any marker left in mixed text, so neither ever reaches the file.
     private static final String XL_NUM_OPEN = String.fromCharArray(new List<Integer>{ 57344 });
     private static final String XL_NUM_CLOSE = String.fromCharArray(new List<Integer>{ 57345 });
+    // #731: an unformatted Date/Datetime or Checkbox merge value in a worksheet cell is
+    // wrapped as OPEN kind SEP value SEP display CLOSE (U+E002/U+E003/U+E004).
+    // finalizeExcelTypedCells writes a real date serial or boolean when the value is
+    // the cell's whole content (dates only in date-formatted cells), and the original
+    // display text everywhere else, so the markers never reach the file.
+    private static final String XL_TYPED_OPEN = String.fromCharArray(new List<Integer>{ 57346 });
+    private static final String XL_TYPED_SEP = String.fromCharArray(new List<Integer>{ 57347 });
+    private static final String XL_TYPED_CLOSE = String.fromCharArray(new List<Integer>{ 57348 });
+    // #731: cellXfs indexes whose number format is a date/time format, from the
+    // workbook's styles.xml. Set only while mergeTemplate merges worksheets; null
+    // means no date-styled cells are known, so dates stay text.
+    @TestVisible
+    private static Set<Integer> excelDateStyleIndexes;
     private static Map<String, Object> rootDataContext;
     private static Integer rootTagMarkerSeq = 0;
     private static final Integer ROOT_TAG_JOB_LIMIT = 100;
@@ -983,39 +996,47 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             }
             List<String> sharedStrings = parseSharedStrings(excelSharedStringsXml);
             Map<String, ExcelRowMap> movedSheets = new Map<String, ExcelRowMap>();
-            for (String sheetName : pendingExcelSheets.keySet()) {
-                String xml = pendingExcelSheets.get(sheetName);
-                xml = inlineSharedStrings(xml, sharedStrings);
-                currentEntryName = sheetName;
-                Boolean previousCompaction = compactingExcelSheets;
-                compactingExcelSheets = compactAsyncExcel;
-                try {
-                    xml = processXml(xml, recordDataMap);
-                } finally {
-                    compactingExcelSheets = previousCompaction;
+            // #731: which cell styles are date formats, so a merged date can become a real date.
+            Blob stylesPart = mr.passthroughEntries.get('xl/styles.xml');
+            excelDateStyleIndexes = parseExcelDateStyleIndexes(stylesPart == null ? null : stylesPart.toString());
+            stylesPart = null;
+            try {
+                for (String sheetName : pendingExcelSheets.keySet()) {
+                    String xml = pendingExcelSheets.get(sheetName);
+                    xml = inlineSharedStrings(xml, sharedStrings);
+                    currentEntryName = sheetName;
+                    Boolean previousCompaction = compactingExcelSheets;
+                    compactingExcelSheets = compactAsyncExcel;
+                    try {
+                        xml = processXml(xml, recordDataMap);
+                    } finally {
+                        compactingExcelSheets = previousCompaction;
+                    }
+                    if (compactAsyncExcel) {
+                        checkAsyncExcelRenumberMemory(xml);
+                    }
+                    // Loop expansion clones <row> elements with duplicate indices/refs;
+                    // reassign them so Excel doesn't flag the sheet as corrupt.
+                    List<ExcelRowMap> sheetRowMap = new List<ExcelRowMap>();
+                    xml = renumberExcelRows(xml, sheetRowMap);
+                    if (!sheetRowMap.isEmpty()) {
+                        movedSheets.put(sheetName, sheetRowMap[0]);
+                    }
+                    if (compactAsyncExcel) {
+                        checkAsyncExcelMemory();
+                        // Keep only the compressed worksheet between merge passes. The
+                        // final writer still materializes each sheet, after the merge data
+                        // and expanded worksheet strings have gone out of scope.
+                        Compression.ZipWriter sheetArchive = new Compression.ZipWriter();
+                        sheetArchive.addEntry(sheetName, Blob.valueOf(xml));
+                        mr.compactedExcelSheets.put(sheetName, sheetArchive.getArchive());
+                        xml = null;
+                    } else {
+                        mr.processedXmlEntries.put(sheetName, xml);
+                    }
                 }
-                if (compactAsyncExcel) {
-                    checkAsyncExcelRenumberMemory(xml);
-                }
-                // Loop expansion clones <row> elements with duplicate indices/refs;
-                // reassign them so Excel doesn't flag the sheet as corrupt.
-                List<ExcelRowMap> sheetRowMap = new List<ExcelRowMap>();
-                xml = renumberExcelRows(xml, sheetRowMap);
-                if (!sheetRowMap.isEmpty()) {
-                    movedSheets.put(sheetName, sheetRowMap[0]);
-                }
-                if (compactAsyncExcel) {
-                    checkAsyncExcelMemory();
-                    // Keep only the compressed worksheet between merge passes. The
-                    // final writer still materializes each sheet, after the merge data
-                    // and expanded worksheet strings have gone out of scope.
-                    Compression.ZipWriter sheetArchive = new Compression.ZipWriter();
-                    sheetArchive.addEntry(sheetName, Blob.valueOf(xml));
-                    mr.compactedExcelSheets.put(sheetName, sheetArchive.getArchive());
-                    xml = null;
-                } else {
-                    mr.processedXmlEntries.put(sheetName, xml);
-                }
+            } finally {
+                excelDateStyleIndexes = null;
             }
             // Defined names (print area) and tables follow loop-expanded sheets.
             if (!movedSheets.isEmpty()) {
@@ -4375,6 +4396,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             // calls return fragments whose <c> element may still be open.
             if (ownsRootTagPass && currentTemplateType == 'Excel') {
                 merged = finalizeExcelNumericCells(merged);
+                merged = finalizeExcelTypedCells(merged);
             }
             return merged;
         } finally {
@@ -5220,6 +5242,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                         Time timeVal = asTimeValue(val);
                         String strVal;
                         String excelNumber = null;
+                        String excelTyped = null;
                         // Apply formatting if a format specifier was provided
                         if (timeVal != null) {
                             strVal = formatTimeValue(timeVal, dateFormat, tzSpec);
@@ -5267,12 +5290,24 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                             // No format suffix on a DATE field — show a clean locale date (GMT,
                             // no time component) rather than a Datetime's "00:00:00" tail.
                             strVal = ((DateTime) val).formatGmt(getLocaleDatePattern(UserInfo.getLocale()));
+                            // #731: a worksheet gets a real date serial, not locale text.
+                            if (currentTemplateType == 'Excel') {
+                                excelTyped = excelTypedMarker(
+                                    'd',
+                                    String.valueOf(excelDateSerial(((DateTime) val).dateGmt())),
+                                    strVal
+                                );
+                            }
                         } else {
                             strVal = String.valueOf(val);
                             // #639: an unformatted number in a worksheet is marked so
                             // finalizeExcelNumericCells can store it as a numeric cell.
                             if (currentTemplateType == 'Excel') {
                                 excelNumber = toExcelNumberLiteral(val);
+                                // #731: likewise a Datetime, Date or Checkbox value.
+                                if (excelNumber == null) {
+                                    excelTyped = toExcelTypedMarker(val, strVal);
+                                }
                             }
                         }
                         // Rich text HTML — convert to DOCX XML preserving formatting, images, and paragraphs
@@ -5296,6 +5331,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                                 output += strVal.escapeXml();
                             } else if (currentTemplateType == 'Excel' && excelNumber != null) {
                                 output += XL_NUM_OPEN + excelNumber + XL_NUM_CLOSE;
+                            } else if (currentTemplateType == 'Excel' && excelTyped != null) {
+                                output += excelTyped;
                             } else if (currentTemplateType == 'Excel') {
                                 // Excel: literal newlines are valid inside <is><t> — never route
                                 // through convertMultilineToXml, whose <w:r>/<w:br/> Word runs
@@ -8923,6 +8960,221 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         }
         out.add(xml.substring(cursor));
         return String.join(out, '').replace(XL_NUM_OPEN, '').replace(XL_NUM_CLOSE, '');
+    }
+
+    /** #731: Excel's day count for a date: days since 1899-12-30 (the 1900 system). */
+    @TestVisible
+    private static Integer excelDateSerial(Date d) {
+        return Date.newInstance(1899, 12, 30).daysBetween(d);
+    }
+
+    /** #731: wraps a typed worksheet value; display is the text written when it stays text. */
+    private static String excelTypedMarker(String kind, String value, String display) {
+        return XL_TYPED_OPEN +
+            kind +
+            XL_TYPED_SEP +
+            value +
+            XL_TYPED_SEP +
+            display.replace('\r\n', '\n').replace('\r', '\n').escapeXml() +
+            XL_TYPED_CLOSE;
+    }
+
+    /**
+     * #731: marker for an unformatted Checkbox ('b', 1/0), Datetime ('d', serial plus
+     * the time of day in the running user's time zone, matching the text it replaces)
+     * or Date value; null for anything else.
+     */
+    @TestVisible
+    private static String toExcelTypedMarker(Object val, String display) {
+        if (val instanceof Boolean) {
+            return excelTypedMarker('b', (Boolean) val ? '1' : '0', display);
+        }
+        if (val instanceof Datetime) {
+            Datetime dt = (Datetime) val;
+            Decimal dayFraction = Decimal.valueOf(dt.hour() * 3600 + dt.minute() * 60 + dt.second()) / 86400;
+            Decimal serial = excelDateSerial(dt.date()) + dayFraction.setScale(10);
+            return excelTypedMarker('d', serial.stripTrailingZeros().toPlainString(), display);
+        }
+        if (val instanceof Date) {
+            return excelTypedMarker('d', String.valueOf(excelDateSerial((Date) val)), display);
+        }
+        return null;
+    }
+
+    private static final Pattern XL_CELL_STYLE = Pattern.compile('\\ss="(\\d+)"');
+
+    /**
+     * #731: a worksheet cell whose whole text is one typed merge value is retyped:
+     * a Checkbox becomes a boolean cell (t="b"), a Date/Datetime becomes a date
+     * serial, but only when the cell's style is a date format, so a cell the author
+     * left as General keeps the text it always had. Anything else (a value sharing
+     * the cell with other text, a value inside a formula) gets its display text back,
+     * which is exactly the pre-#731 output. Scans with indexOf, as #639 does.
+     */
+    @TestVisible
+    private static String finalizeExcelTypedCells(String xml) {
+        if (xml == null || !xml.contains(XL_TYPED_OPEN)) {
+            return xml;
+        }
+        List<String> out = new List<String>();
+        Integer cursor = 0;
+        while (true) {
+            Integer open = xml.indexOf(XL_TYPED_OPEN, cursor);
+            Integer close = open == -1 ? -1 : xml.indexOf(XL_TYPED_CLOSE, open);
+            if (close == -1) {
+                break;
+            }
+            List<String> parts = xml.substring(open + 1, close).split(XL_TYPED_SEP, 3);
+            String kind = parts[0];
+            String value = parts.size() > 1 ? parts[1] : '';
+            String display = parts.size() > 2 ? parts[2] : '';
+            Integer afterClose = close + 1;
+            Integer cellStart = xml.lastIndexOf('<c ', open);
+            Integer cellTagEnd = cellStart < cursor ? -1 : xml.indexOf('>', cellStart);
+            Boolean wholeCell =
+                cellTagEnd != -1 &&
+                cellTagEnd < open &&
+                xml.substring(cellStart, cellTagEnd).contains(' t="inlineStr"') &&
+                XL_INLINE_TEXT_OPEN.matcher(xml.substring(cellTagEnd + 1, open)).matches() &&
+                xml.substring(afterClose, Math.min(xml.length(), afterClose + XL_INLINE_TEXT_CLOSE.length())) ==
+                XL_INLINE_TEXT_CLOSE;
+            String cellTag = wholeCell ? xml.substring(cellStart, cellTagEnd).replace(' t="inlineStr"', '') : null;
+            String retyped = null;
+            if (wholeCell && kind == 'b') {
+                retyped = cellTag + ' t="b"><v>' + value + '</v></c>';
+            } else if (wholeCell && kind == 'd' && isExcelDateStyledCell(cellTag)) {
+                retyped = cellTag + '><v>' + value + '</v></c>';
+            }
+            if (retyped != null) {
+                out.add(xml.substring(cursor, cellStart));
+                out.add(retyped);
+                cursor = afterClose + XL_INLINE_TEXT_CLOSE.length();
+            } else {
+                out.add(xml.substring(cursor, open));
+                out.add(display);
+                cursor = afterClose;
+            }
+        }
+        out.add(xml.substring(cursor));
+        return String.join(out, '').replace(XL_TYPED_OPEN, '').replace(XL_TYPED_SEP, '').replace(XL_TYPED_CLOSE, '');
+    }
+
+    private static Boolean isExcelDateStyledCell(String cellTag) {
+        if (excelDateStyleIndexes == null || excelDateStyleIndexes.isEmpty()) {
+            return false;
+        }
+        Matcher m = XL_CELL_STYLE.matcher(cellTag);
+        Integer styleIndex = m.find() ? Integer.valueOf(m.group(1)) : 0;
+        return excelDateStyleIndexes.contains(styleIndex);
+    }
+
+    // Built-in number formats that are dates or times (ECMA-376 18.8.30, incl. the CJK ids).
+    private static final Set<Integer> XL_BUILTIN_DATE_FORMATS = new Set<Integer>{
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        45,
+        46,
+        47,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58
+    };
+    private static final Pattern XL_NUMFMT_ID = Pattern.compile('numFmtId="(\\d+)"');
+    private static final Pattern XL_FORMAT_CODE = Pattern.compile('formatCode="([^"]*)"');
+
+    /**
+     * #731: indexes into styles.xml's <cellXfs> whose number format shows a date or
+     * time: a built-in date id, or a custom <numFmt> whose code has a date/time token.
+     */
+    @TestVisible
+    private static Set<Integer> parseExcelDateStyleIndexes(String stylesXml) {
+        Set<Integer> result = new Set<Integer>();
+        if (String.isBlank(stylesXml)) {
+            return result;
+        }
+        Set<Integer> dateFormatIds = new Set<Integer>(XL_BUILTIN_DATE_FORMATS);
+        Integer pos = 0;
+        while (true) {
+            Integer start = stylesXml.indexOf('<numFmt ', pos);
+            if (start == -1) {
+                break;
+            }
+            Integer tagEnd = stylesXml.indexOf('>', start);
+            if (tagEnd == -1) {
+                break;
+            }
+            String tag = stylesXml.substring(start, tagEnd);
+            Matcher id = XL_NUMFMT_ID.matcher(tag);
+            Matcher code = XL_FORMAT_CODE.matcher(tag);
+            if (id.find() && code.find() && isExcelDateFormatCode(code.group(1))) {
+                dateFormatIds.add(Integer.valueOf(id.group(1)));
+            }
+            pos = tagEnd;
+        }
+        Integer xfsStart = stylesXml.indexOf('<cellXfs');
+        Integer xfsEnd = xfsStart == -1 ? -1 : stylesXml.indexOf('</cellXfs>', xfsStart);
+        if (xfsEnd == -1) {
+            return result;
+        }
+        Integer index = 0;
+        pos = stylesXml.indexOf('>', xfsStart) + 1;
+        while (true) {
+            Integer start = stylesXml.indexOf('<xf', pos);
+            if (start == -1 || start >= xfsEnd) {
+                break;
+            }
+            String next = stylesXml.substring(start + 3, start + 4);
+            Integer tagEnd = stylesXml.indexOf('>', start);
+            if (next != ' ' && next != '/' && next != '>') {
+                pos = tagEnd;
+                continue;
+            }
+            Matcher id = XL_NUMFMT_ID.matcher(stylesXml.substring(start, tagEnd));
+            Integer formatId = id.find() ? Integer.valueOf(id.group(1)) : 0;
+            if (dateFormatIds.contains(formatId)) {
+                result.add(index);
+            }
+            index++;
+            pos = tagEnd;
+        }
+        return result;
+    }
+
+    /** #731: true when a custom number format code shows a date or time part. */
+    @TestVisible
+    private static Boolean isExcelDateFormatCode(String formatCode) {
+        if (String.isBlank(formatCode)) {
+            return false;
+        }
+        String code = formatCode.unescapeXml()
+            .replaceAll('"[^"]*"', '') // literal text
+            .replaceAll('\\\\.', '') // escaped characters
+            .replaceAll('\\[[^\\]]*\\]', '') // colors, locales, conditions, elapsed time
+            .replaceAll('[_*].', ''); // padding and fill characters
+        return Pattern.compile('(?i)[dmyhs]').matcher(code).find();
     }
 
     /**
