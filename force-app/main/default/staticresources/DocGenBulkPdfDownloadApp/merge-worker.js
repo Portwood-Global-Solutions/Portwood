@@ -250,17 +250,22 @@ async function mergeDocx({ revision, owner, jobId }) {
         send('running', statistics);
 
         const pending = [];
-        const nextBatch = sourceBatches(next);
-        async function queueNext() {
-            if (pauseRequested) return;
-            const entries = await nextBatch();
-            if (entries.length === 0 || pauseRequested) return;
-            pending.push(fetchSources(entries, statistics).then(batch => ({ batch }), cause => ({ cause })));
+        const nextBatch = sourceBatches(next, revision);
+        async function fillQueue() {
+            // As for PDFs (#541): at most one large response in memory alongside the small batches.
+            while (!pauseRequested && pending.length < concurrency && !pending.at(-1)?.large) {
+                const entries = await nextBatch();
+                if (entries.length === 0 || pauseRequested) return;
+                pending.push({
+                    large: entries[0].bytes > revision.maxBatchBytes,
+                    result: fetchSources(entries, statistics).then(batch => ({ batch }), cause => ({ cause })),
+                });
+            }
         }
 
-        for (let slot = 0; slot < concurrency; slot += 1) await queueNext();
+        await fillQueue();
         while (pending.length > 0 && !pauseRequested) {
-            const { batch, cause } = await pending.shift();
+            const { batch, cause } = await pending.shift().result;
             if (pauseRequested) break;
             if (cause) throw cause;
             for (const bytes of batch) {
@@ -272,7 +277,7 @@ async function mergeDocx({ revision, owner, jobId }) {
                     send('running', statistics);
                 }
             }
-            await queueNext();
+            await fillQueue();
         }
 
         output = { directory: directoryName, name: docxOutputName, bytes: 0 };
