@@ -36,7 +36,7 @@ Set fields on a record automatically once its document is saved, such as **Statu
 | Flow **Generate Document**       | When **Save to Record** is `True` and the document is saved. Set **Apply Post-Generation Updates** to `False` to skip them for one call.                           |
 | Flow **Generate Bulk Documents** | As Bulk Generation. Set **Apply Post-Generation Updates** to `False` to skip them for one job.                                                                     |
 
-These do not update records yet: **Print-Ready Packet** and **Merge PDFs in Browser** (neither saves a file to each record), and records that bulk sends on to large-dataset generation because they had too many related rows.
+These do not update records yet: **Print-Ready Packet** and **Merge in Browser** (neither saves a file to each record), and records that bulk sends on to large-dataset generation because they had too many related rows.
 
 #### If an update fails
 

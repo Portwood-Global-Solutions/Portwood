@@ -2633,7 +2633,7 @@ Use your own filter for real work. **Sort Order** contains field names and direc
 
 Set **Report ID** to the ID of a saved tabular report, the same report you would choose under **Salesforce Report** in Bulk Generation. The report must include the record ID column of the template's object, for example **Account ID** for an Account template. Add a **WHERE Condition** to filter the report's records further. **Report ID** cannot be combined with **Record IDs**.
 
-The report runs as the Flow user when the action starts, so the job uses the report's current results. Records the user cannot access and records outside the template's filter are skipped. Salesforce returns at most 2,000 report rows. If the report has more, the action returns an error unless **Allow Truncated Report** is **True**, in which case it generates from the first 2,000 rows. A report works with every output, including **Merge PDFs in Browser**.
+The report runs as the Flow user when the action starts, so the job uses the report's current results. Records the user cannot access and records outside the template's filter are skipped. Salesforce returns at most 2,000 report rows. If the report has more, the action returns an error unless **Allow Truncated Report** is **True**, in which case it generates from the first 2,000 rows. A report works with every output, including **Merge in Browser**.
 
 If the template has [post-generation updates](#update-record-after-generation), records whose own file is saved are updated. Set **Apply Post-Generation Updates** to `False` to skip them for this job.
 
@@ -2695,7 +2695,7 @@ Set fields on a record automatically once its document is saved, such as **Statu
 | Flow **Generate Document**       | When **Save to Record** is `True` and the document is saved. Set **Apply Post-Generation Updates** to `False` to skip them for one call.                           |
 | Flow **Generate Bulk Documents** | As Bulk Generation. Set **Apply Post-Generation Updates** to `False` to skip them for one job.                                                                     |
 
-These do not update records yet: **Print-Ready Packet** and **Merge PDFs in Browser** (neither saves a file to each record), and records that bulk sends on to large-dataset generation because they had too many related rows.
+These do not update records yet: **Print-Ready Packet** and **Merge in Browser** (neither saves a file to each record), and records that bulk sends on to large-dataset generation because they had too many related rows.
 
 #### If an update fails
 

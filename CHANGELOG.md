@@ -2,50 +2,12 @@
 
 ## Unreleased
 
-### Fixed
-
-- **A drawn signature no longer turns into the text "Signed (drawn)" after a page reload
-  (#617).** On the guided PDF signing page, a drawn signature is kept in the browser until the
-  signer finishes, and the server only records that the field was drawn. If the signer saved a
-  drawn field and then reloaded the page, the drawing was lost. The field stayed locked, and
-  the signed PDF showed the words "Signed (drawn)" in the signature box with no image and no
-  error. Now a drawn signature or initials field comes back open after a reload, with a
-  message asking the signer to sign it again, and the new signature replaces the old one.
-  Signing can't be finished while a drawn field has no image, so the words are never stamped
-  on the document. This applies only while the signer is still signing. Once they have
-  signed, declined or been cancelled, their fields stay as recorded. If the document is
-  produced on the server, a drawn field reads "Electronically signed on <date>" (or
-  "Initialed") instead of "Electronically signed by Signed (drawn)". The Screen Flow signing
-  component is unchanged: after a reload it still puts the signer's typed name in place of a
-  lost drawing.
-  [Issue #617](https://github.com/Portwood-Global-Solutions/Portwood/issues/617)
-
-## Unreleased
-
-### Fixed
-
-- **Combined PDF letters now keep their own name in a numbered footer (#620).** In a combined
-  PDF from an HTML template, a header or footer that contains `{PageNumber}` or `{TotalPages}`
-  showed the last record's values on every letter. A three-account mailing completed with no
-  errors, but two letters named another customer in the footer while the header and body were
-  correct. Now each letter's header and footer show that letter's own record, and page numbers
-  still run through the whole packet. Combined PDFs whose header and footer are the same for
-  every record are unchanged. Individual files, duplex-padded packets and browser-merged PDFs
-  were not affected.
-
-## Unreleased — Signer inputs on multi-signer requests
-
-Signer inputs now work on documents with more than one signer. Each input belongs to one signer, so answers no longer overwrite each other in the signed PDF. Inputs can start with the record's current value and save the signer's answer back to the record. [Issue #601](https://github.com/Portwood-Global-Solutions/Portwood/issues/601)
-
-### Fixed
-
-- **Answers no longer overwrite each other (#601).** Each signer input belongs to one signer, chosen by signature role or by position in signing order in the new **Signer** column on **Signer Inputs**. The default is Signer 1, the first signer. Only that signer sees the input, must fill it if it is required, and can save it, and its `{?key}` tag shows that signer's answer. Before, every signer was shown every input. The signed PDF stamped every signer's answer at the same spot, and the last signer's answer replaced the others.
-- **Write Back works on multi-signer requests (#601).** Each mapped field receives the answer of the signer who owns the input. Before, write back was skipped whenever a request had more than one signer.
-- **No highlighted bar under a stamped answer (#601).** The hidden placeholder that marks where an answer goes is now drawn at 1px. At full size it showed as a bar behind the value when the PDF text was selected or searched.
-- **Inputs that aren't placed are no longer shown (#601).** An input whose `{?key}` tag isn't in the document is hidden, whatever its **Required**, **Write Back** and **On Certificate** settings. It is not asked for, not written back and not listed on the certificate. Requests from templates that use only the `{#Signatures}` loop still show every input.
-- Turning on **Write Back** no longer clears a mapped field that can be written to.
-- **The certificate lists every signer's answers (#601).** On a multi-signer request, the Certificate of Completion now shows each signer's **On Certificate** answers under that signer's name and role. Before, it listed only the answers of the last signer, the one whose browser finished the document. A request with one signer shows the same flat list as before.
-- **Answers appear on the document right after Continue (#601).** When a signer fills in **Your information** and selects **Continue**, each answer now shows on the document at once, in its `{?key}` spot. Before, the spot stayed blank until the next signer opened the document or the signed PDF was generated. The answer that is saved and stamped into the PDF is unchanged. This works on the signing page and in **Portwood: Sign in Flow**.
+- Signer inputs now work on documents with more than one signer. Each input belongs to one signer, so answers no longer overwrite each other in the signed PDF. Inputs can start with the record's current value and save the signer's answer back to the record. [Issue #601](https://github.com/Portwood-Global-Solutions/Portwood/issues/601)
+- Portwood Admins can now see and manage a record's signature requests without leaving the record, and fix a mistyped signer email without revoking the whole request. [Issue #404](https://github.com/Portwood-Global-Solutions/Portwood/issues/404)
+- Page numbers in HTML and Canvas templates now work the way the rest of Portwood's merge tags do. `{pagenumber}` works as well as `{PageNumber}`, a header or footer with a page number keeps its own layout, and a page number in the body prints the real page. [Issue #683](https://github.com/Portwood-Global-Solutions/Portwood/issues/683)
+- A template can now update fields on its source record once that record's document has been generated and saved, such as **Status = Sent** or **Last Generated = today**. Records whose document failed are left unchanged, so they can be found and run again. [Issue #705](https://github.com/Portwood-Global-Solutions/Portwood/issues/705)
+- An HTML or Canvas template can now be set to **HTML** output. Portwood Runner then downloads the merged `.html` file, with every merge tag filled in, instead of a PDF, so a user can correct a field or some wording by hand before turning it into a PDF. [Issue #718](https://github.com/Portwood-Global-Solutions/Portwood/issues/718)
+- Custom fonts are retired. Portwood no longer lets you upload, approve or choose a custom font for new work; use the built-in PDF fonts instead. Templates that already use a custom font keep printing with it, so no existing document changes. [Issue #747](https://github.com/Portwood-Global-Solutions/Portwood/issues/747)
 
 ### Added
 
@@ -53,57 +15,6 @@ Signer inputs now work on documents with more than one signer. Each input belong
 - The template editor warns when a template has two or more signer roles and inputs are still assigned to Signer 1.
 - New end-to-end script `scripts/e2e-06e-signer-inputs.apex` in the QA sequence. It checks per-signer inputs, hidden unplaced inputs, pre-fill, answers from the right signer, and multi-signer write back.
 - More test coverage for the signing classes. New tests check that the certificate gets the other signers' answers only once everyone else has signed, and that missing or malformed saved answers are skipped.
-
-### Changed
-
-- On multi-signer requests, the signing certificate groups answers by signer. Each signer's answers come only from the inputs assigned to that signer.
-- **Existing templates:** an input with no signer chosen now goes to the first signer only. Before, every signer saw it. Open **Signer Inputs** and choose a signer for any input meant for someone else.
-
-## Unreleased
-
-### Fixed
-
-- **Korean typed signatures render cleanly in signed PDFs (#621).** When embedding typed
-  Korean signatures or initials in the browser-composited signed PDF, the bundled TrueType
-  font subsetter (`DocGenKoreanSigningFont/fontkit.umd.min.js`) could emit `glyf` entries
-  without 4-byte boundary padding, causing strict PDF viewers to reject or misrender the
-  glyphs. Subsetted TrueType glyphs are now padded to 4-byte boundaries so typed Korean
-  signatures and initials display cleanly across PDF viewers.
-  [Issue #621](https://github.com/Portwood-Global-Solutions/Portwood/issues/621)
-
-## Unreleased
-
-### Fixed
-
-- **Signing tags inside a shared snippet now become signing fields (#587).** A template whose
-  signing tags came from a snippet (`{%snippet:key}`) was treated as having no tags, because
-  Portwood looked for them before filling in the snippet. The request got an extra
-  "Signatures" block, its signature and date fields landed on the snippet's first matching
-  tags, and initials and date-picker tags printed as literal text. A signature tag repeated in
-  the template itself also stayed as text. Portwood now fills in snippets, including nested
-  ones, before it looks for signing tags, in HTML and Word templates and in multi-document
-  packets, so each tag becomes a field of its type at its own position. Templates without
-  snippets are unchanged.
-
-## Unreleased
-
-### Changed
-
-- **Merge PDFs in Browser accepts PDFs up to 5.5 MiB each (#541, PR #542).** Each PDF that a
-  **Merge PDFs in Browser** job generates can now be up to 5.5 MiB (5,767,168 bytes), up from
-  1 MiB. Templates with logos, photos or scanned images no longer fail every record with
-  "PDF exceeds the 1 MiB per-source limit for browser downloads." PDFs up to 1 MiB are still
-  downloaded together, up to 16 files and 1 MiB at a time. A larger PDF is downloaded on its
-  own, and the browser holds at most one large PDF in memory at a time. A PDF over 5.5 MiB
-  still fails with a message that names its source number; reduce the template's image sizes
-  or choose another output mode. The Bulk Generation screen and the User Guide show the new
-  limit.
-
-## Unreleased — Manage signature requests from the record page, and correct a signer's email
-
-Portwood Admins can now see and manage a record's signature requests without leaving the record, and fix a mistyped signer email without revoking the whole request. [Issue #404](https://github.com/Portwood-Global-Solutions/Portwood/issues/404)
-
-### Added
 
 - **Signature requests on the record page (#404).** A new **Portwood Signature Requests**
   component for Lightning record pages lists the signature requests sent from that record,
@@ -124,40 +35,6 @@ Portwood Admins can now see and manage a record's signature requests without lea
   Signer Email Change** with the old address, the new address, who made the change and when.
   The Portwood Admin permission set can read these records but not edit or delete them.
 
-## Unreleased — Page numbers in any letter case, styled headers and footers, and page numbers in the body
-
-Page numbers in HTML and Canvas templates now work the way the rest of Portwood's merge tags do. `{pagenumber}` works as well as `{PageNumber}`, a header or footer with a page number keeps its own layout, and a page number in the body prints the real page. [Issue #683](https://github.com/Portwood-Global-Solutions/Portwood/issues/683)
-
-### Fixed
-
-- **Page-number tags in any letter case (#683).** `{pagenumber}`, `{TOTALPAGES}` and
-  `{ PageNumber }` used to print as raw text in the PDF because only the exact spelling
-  `{PageNumber}` / `{TotalPages}` was recognised. They now print the page number like
-  every other merge tag, which has always ignored case.
-- **`{PageTotal}` works (#683).** It's accepted as another name for `{TotalPages}`. Before,
-  `Page {PageNumber} of {PageTotal}` printed "Page 1 of" with nothing after it and no
-  warning. The template designer's **Total pages** button was internally named
-  `pagetotal`, which suggested a tag that didn't exist.
-- **Headers and footers keep their design when they show a page number (#683).** Adding
-  `{PageNumber}` or `{TotalPages}` to a header or footer used to turn the whole band into
-  centred, grey, 9pt plain text, dropping images, tables, colours, bold and alignment. The
-  band now renders as you wrote it, for example a logo on the left and "Page 2 of 5" on
-  the right. A plain-text footer such as `Page {PageNumber} of {TotalPages}` still prints
-  centred, grey and 9pt, so existing footers look the same as before.
-- **Page numbers in the body (#683).** `{PageNumber}` and `{TotalPages}` in the main
-  document used to print as raw tags. They now print the page the text lands on and the
-  total page count. To print the tag text itself, write `&#123;PageNumber&#125;`.
-- **A font tag can share a header or footer with a page number (#683).** This combination
-  used to stop generation with "A font tag cannot share a header with a page-counter
-  token". It now renders.
-- Generated documents with more than 2,000 child rows (the Giant Query path) get the same
-  page-number behaviour. Word templates are unchanged: they keep using Word's own PAGE and
-  NUMPAGES fields.
-
-## Unreleased
-
-### Added
-
 - **Use a saved Salesforce report from Flow.** The **Generate Bulk Documents** Flow action has a
   new **Report ID** input, so a Flow can pick its records from a saved report the same way
   Bulk Generation does. The report must be tabular and include the record ID column of the
@@ -167,39 +44,8 @@ Page numbers in HTML and Canvas templates now work the way the rest of Portwood'
   error unless **Allow Truncated Report** is True. Report-based Print-Ready Packets started from
   Flow retry with a smaller batch when they hit the Salesforce query limit, as they do from
   Bulk Generation.
-
-## Unreleased
-
-### Fixed
-
-- **Word templates inherit paragraph style properties and merge shaded boxes in PDF output
-  (#699).** When a Word (`.docx`) paragraph used a named style (`w:pStyle` and its
-  `w:basedOn` chain in `word/styles.xml`), converting the template to PDF previously ignored
-  style-level alignment, indentation, spacing, shading, borders, and run defaults unless set
-  inline on every paragraph, and split consecutive boxed paragraphs into separate containers.
-  Portwood now resolves the `w:basedOn` paragraph and run style hierarchy while honoring
-  inline overrides (including `auto` fill suppression), and merges consecutive paragraphs with
-  matching box styling into a single continuous shaded and bordered container.
-  [Issue #699](https://github.com/Portwood-Global-Solutions/Portwood/issues/699)
-
-## Unreleased
-
-### Fixed
-
-- **Word templates preserve paragraph content, styling, and flow position alongside text
-  boxes in PDF output (#700).** When a Word (`.docx`) paragraph contained both a floating
-  text box and surrounding text or inline pictures, converting the template to PDF
-  previously dropped the sibling text and inline images, stripped the box's background fill,
-  border, and internal padding, and mispositioned paragraph-relative boxes over preceding
-  headings. Portwood now keeps surrounding runs and inline pictures in the same paragraph,
-  preserves box fill (without reusing border color when no fill is set), border, and padding
-  insets, and anchors paragraph- or line-relative boxes in document flow while keeping
-  page-anchored boxes fixed.
-  [Issue #700](https://github.com/Portwood-Global-Solutions/Portwood/issues/700)
-
-## Unreleased
-
-### Added
+  [Issue #697](https://github.com/Portwood-Global-Solutions/Portwood/issues/697) ·
+  [PR #706](https://github.com/Portwood-Global-Solutions/Portwood/pull/706)
 
 - **Title signature placement type (#704).** Signers can now enter their job title or role
   as plain text using `{@Signature_Role:N:Title}` (or `{@Signature_Role:N:Title:inline}` for
@@ -212,15 +58,6 @@ Page numbers in HTML and Canvas templates now work the way the rest of Portwood'
   PDF, DOCX, and HTML documents. The Authoring Kit tag menu, Canvas block toolbar, PDF Prepare
   panel, and Signature Sender placement counts all include **Title**.
   [Issue #704](https://github.com/Portwood-Global-Solutions/Portwood/issues/704)
-
-## Unreleased — Update the record after its document is made
-
-A template can now update fields on its source record once that record's document has been
-generated and saved, such as **Status = Sent** or **Last Generated = today**. Records whose
-document failed are left unchanged, so they can be found and run again.
-[Issue #705](https://github.com/Portwood-Global-Solutions/Portwood/issues/705)
-
-### Added
 
 - **Post-generation updates on a template (#705).** On the template's **Settings** tab, the new
   **Post-Generation Updates** section lists fields of the base object and the value to set on
@@ -257,74 +94,7 @@ document failed are left unchanged, so they can be found and run again.
   **DocGen_User**, shown on the job page layout). Template export and import carry the
   updates.
 
-### Not yet covered
-
-Post-generation updates don't run yet for **Print-Ready Packet** and merge-only bulk jobs,
-**Merge PDFs in Browser**, very large jobs that switch to Giant Query, the record-page
-**Generate** button action, or merged and packet documents made from the record page. The
-bulk toggle is hidden for those modes.
-
-## Unreleased
-
-### Added
-
 - **Flow Additional Merge Data without replacing record queries (#707).** The **Generate Document** Flow action now accepts **Additional Merge Data (JSON)** alongside **Record ID** (or **JSON Data**). Pass a flat JSON object such as `{"DocHeading":"Quarterly Summary","IncludeDisclaimer":true}` and reference those values in templates and document titles as `{Input.DocHeading}` and `{Input.IncludeDisclaimer}` (or `{~Tag}{Input.DocHeading}{/Tag}` inside loops) while queried fields and child loops stay intact. Invalid JSON, nested objects/arrays, or conflicts with an existing `Input` field or relationship fail with a clear error message.
-
-## Unreleased
-
-### Fixed
-
-- **Signing shows admin validation errors and keeps error logs (#708).** When a
-  Record-Triggered Flow Custom Error or a validation rule blocked signing, signers saw
-  only `"Script-thrown exception"`, and the exception rolled back the diagnostic
-  `DocGen_Error_Log__c` row along with the save. Finalization (`saveSignature`,
-  `savePdfSignature`, `saveCompositedSignedPdf`, `savePreparedSignedPdf`,
-  `saveStagedSignedPdf`) now wraps its DML updates in a `Savepoint`: any DML failure
-  rolls back partial Signer, Audit, ContentVersion, and Request changes, writes the full
-  diagnostic entry to `DocGen_Error_Log__c` after the rollback, and returns a structured
-  failure message. Messages written by admins (`FIELD_CUSTOM_VALIDATION_EXCEPTION`) are
-  shown as `Your signature could not be saved: <message>`, while technical DML failures
-  keep the safe generic message so internal details are never exposed to external signers.
-  `signPlacement` (`requireDmlSuccess`) also sets the message on its `AuraHandledException`
-  so Visualforce Remoting never collapses it to `"Script-thrown exception"`.
-  [Issue #708](https://github.com/Portwood-Global-Solutions/Portwood/issues/708)
-
-## Unreleased
-
-### Fixed
-
-- **Generate Document Flow action validates Record ID when Save to Record is true (#709).**
-  Supplying **JSON Data** with **Save to Record = True** and a blank **Record ID**
-  previously passed validation, rendered the document, and then threw an unhandled
-  `REQUIRED_FIELD_MISSING` (`LinkedEntityId`) exception when inserting the
-  `ContentDocumentLink`, crashing the Flow and failing every request in a bulk batch.
-  `DocGenFlowAction.generateDocument` now validates up front that **Record ID** is provided
-  whenever **Save to Record** is true (even when **JSON Data** is supplied), returning
-  `Success = false` with a readable **Error Message** without stopping other items in a
-  bulk batch, and clarifies the **Record ID** input description in Flow Builder.
-  [Issue #709](https://github.com/Portwood-Global-Solutions/Portwood/issues/709)
-
-## Unreleased
-
-### Fixed
-
-- **Email Templates help text now displays merge token names (#711).** In **Portwood
-  Command Hub → Email Templates**, the help text under **Merge tokens for this email**
-  previously left out `{SignerName}`, `{ActionButton}`, `{DocumentInfo}`, `{SecurityNote}`,
-  `{VerificationCode}`, `{CompanyName}`, and `{BrandColor}` because LWC parsed those literal
-  braces as undefined component property bindings. The braces in `docGenEmailTemplates.html` are
-  now entity-escaped so every token name renders visibly in both **Portwood layout** and
-  **Full custom HTML** modes.
-  [Issue #711](https://github.com/Portwood-Global-Solutions/Portwood/issues/711)
-
-## Unreleased — Download the merged HTML of an HTML or Canvas template
-
-An HTML or Canvas template can now be set to **HTML** output. Portwood Runner then downloads
-the merged `.html` file, with every merge tag filled in, instead of a PDF, so a user can
-correct a field or some wording by hand before turning it into a PDF.
-[Issue #718](https://github.com/Portwood-Global-Solutions/Portwood/issues/718)
-
-### Added
 
 - **HTML output for HTML and Canvas templates (#718).** **Output Format** has a new value,
   **HTML (.html)**, offered only for HTML and Canvas templates in the template editor.
@@ -354,10 +124,6 @@ correct a field or some wording by hand before turning it into a PDF.
 - New picklist value `HTML` on `DocGen_Template__c.Output_Format__c` and
   `DocGen_Template_Version__c.Output_Format__c`.
 
-## Unreleased — Configurable e-signature consent text
-
-### Added
-
 - **Consent text per template, with an organization default (#719).** The sentence a signer
   agrees to before signing is no longer fixed.
     - **Organization default:** Signature Settings has a new **Signer Consent Text** box. It is
@@ -378,119 +144,6 @@ correct a field or some wording by hand before turning it into a PDF.
   saved and locked once recorded. The signing certificate prints it under "Consent captured".
   If the consent text changes while a signer has the page open, the page shows the new text,
   clears the consent box and asks the signer to agree again before it saves.
-
-## Unreleased
-
-### Fixed
-
-- **Save & Download always downloads the document you generated (#664).** When two
-  documents were generated for the same record at about the same time, for example in two
-  browser tabs, both downloads could return whichever document finished last, with no
-  warning. Both documents were saved to the record correctly; only the download was wrong.
-  Each download now returns the file its own generation saved. The same fix applies to
-  **Download Sample** for fillable PDF templates in the template editor. A file saved this way
-  shows "Generated by Portwood" with a job reference in its Version History.
-
-## Unreleased
-
-### Fixed
-
-- **Mapped PDF form fields clear template sample text when Salesforce values are null (#649).**
-  When a fillable PDF template already held sample text or checked boxes, generating a document
-  for a record whose mapped field was `null` previously skipped updating that field — leaving
-  the prefilled sample text visible in both editable PDFs and flattened PDFs. Explicitly mapped
-  fields now clear to empty (or `/Off` for checkboxes/radios) whenever their Salesforce value is
-  `null`, in both server (`DocGenAcroFormService`) and browser (`fillPdfAcroFormBase64`) PDF
-  fillers, while intentionally unmapped fields retain their original PDF text and appearance.
-  [Issue #649](https://github.com/Portwood-Global-Solutions/Portwood/issues/649)
-
-## Unreleased
-
-### Fixed
-
-- **Record runner PDF attachment checkboxes stay in sync with selected files (#666).** Turning
-  **Combine with existing PDFs on this record** off and back on previously left attachments
-  visibly unchecked while keeping their IDs in state, so re-checking a file added duplicates and
-  unchecked boxes could still be appended to generated packets; switching templates also cleared
-  selected IDs while leaving checkboxes checked. `docGenRunner` now binds `checked` state on
-  each attachment checkbox, clears `selectedPdfCvIds` whenever Combine is toggled off or the
-  selected template changes (including via category filters), deduplicates checkbox selection,
-  and re-validates attached PDF IDs on toggle.
-  [Issue #666](https://github.com/Portwood-Global-Solutions/Portwood/issues/666)
-
-## Unreleased
-
-### Fixed
-
-- **Large Excel workbooks in Bulk Generation fail with a clear message (#728).** A
-  workbook in a middle size range passed the background memory check while its rows were
-  filled in, then ran out of memory in one of two later steps: adding the finished rows to
-  the sheet, or renumbering them. The job showed only Salesforce's `Apex heap size too large`
-  error and did not say which record failed, while a larger workbook got the clear message.
-  Portwood now checks the memory each step needs before it starts, so these workbooks fail
-  with _"This workbook exceeds the asynchronous Excel memory budget. Reduce the rows or
-  columns in the workbook and retry."_ and the job's error log names the record.
-  Renumbering also uses less memory, and workbooks that generated before still generate. In
-  a scratch org, 6,000-row workbooks with 30, 40, 60 and 80 columns now get the clear
-  message, and the same rows with 10 or 20 columns still generate.
-  [Issue #728](https://github.com/Portwood-Global-Solutions/Portwood/issues/728)
-- **Bulk Generation names a record that Salesforce stopped (#728).** When Salesforce stops a
-  bulk job's record with a limit error Portwood cannot catch, such as
-  `Apex heap size too large`, the job's error log now lists that record's Id with the error.
-  Before, the log said only that a batch chunk failed.
-  [Issue #728](https://github.com/Portwood-Global-Solutions/Portwood/issues/728)
-
-## Unreleased
-
-### Fixed
-
-- **Large Excel workbooks without a size hint no longer fail (#729).** An Excel worksheet
-  normally records its used range in a `<dimension>` element, but the element is optional
-  and some tools that create spreadsheets leave it out. When a template's worksheet had no
-  `<dimension>` and a loop expanded it past about a million characters (around 700 rows of
-  30 columns), generation stopped with "Regex too complicated" and produced no file. These
-  workbooks now generate normally. Worksheets that have a `<dimension>` are unchanged: its
-  range is still extended to cover the rows the loop adds.
-
-## Unreleased
-
-### Fixed
-
-- **Large nested lists are measured and reported clearly (#730).** A list inside another list,
-  such as each Contact's Cases on an Account, was always counted as empty by the size check
-  that runs before a document is built. A record with thousands of nested rows was treated as
-  small:
-    - **Excel, PowerPoint and Word** ran out of memory partway through and showed "Error
-      generating document parts. Please check the template configuration." The template was
-      fine.
-    - **PDF** switched to large-dataset mode on a list it cannot read. The job failed with
-      "No data to render", or, when it retried on the outer list, saved a PDF with every
-      nested row missing.
-
-    Nested lists are now counted through the list they sit in. Excel and PowerPoint say up
-    front when a nested list is too large to build. Word and PDF still try to build the
-    document. If it does not fit, every format and both **Generate Document** Flow actions
-    explain that the record has too much related data, name the list, and suggest a filter or
-    row limit. A nested list never switches to large-dataset mode, which only works for lists
-    directly on the record.
-
-## Unreleased
-
-### Fixed
-
-- **Excel dates and checkboxes are now real values, not text (#731).** A Date, Datetime or
-  Checkbox field merged into a worksheet cell was written as text, such as `12/10/2026` or
-  `true`. The cell looked right, but formulas that read it depended on the reader's region to
-  re-parse the text: a reader with a day-first region got 12 October instead of 10 December,
-  and lookups and totals built on it went silently wrong. Now a date or datetime that fills a
-  date-formatted cell is written as a real Excel date, so the cell's own date format applies
-  and every reader sees the same date. A checkbox that fills a cell is written as a real
-  TRUE or FALSE. Cells left as General, values with an explicit format such as
-  `{CloseDate:dd/MM/yyyy}`, and values that share a cell with other text keep today's text.
-
-## Unreleased
-
-### Added
 
 - **Large Excel workbooks and PowerPoint decks from the record page (#733).** Portwood
   Runner can now generate an Excel or PowerPoint document whose related list is too large to
@@ -530,10 +183,6 @@ correct a field or some wording by hand before turning it into a PDF.
       12,004 for the 12,000-record workbook.
       [Issue #733](https://github.com/Portwood-Global-Solutions/Portwood/issues/733)
 
-## Unreleased
-
-### Added
-
 - **Browser-merged bulk Word (`.docx`) documents and unified Merge in Browser option (#736).**
   Bulk Generation and the **Generate Bulk Documents** Flow action now rename **Merge PDFs in Browser**
   to **Merge in Browser** across both PDF-output templates and native Word (`.docx`) templates.
@@ -542,26 +191,20 @@ correct a field or some wording by hand before turning it into a PDF.
   download directly in the user's browser with page breaks between records, deduplicated media, and
   remapped relationships — without changing existing PDF merge behavior or package API names.
 
-## Unreleased
-
-### Fixed
-
-- **Bulk Flow refuses Merge PDFs in Browser with Also Keep Individual Files (#740).** The
-  **Generate Bulk Documents** Flow action accepted **Merge PDFs in Browser** and **Also Keep
-  Individual Files** both set to True, then ignored the second one: the job made the merged
-  download but saved no file on any record, and the Flow reported success. The action now
-  returns **Success = False** with the message "Also Keep Individual Files cannot be used with
-  Merge PDFs in Browser. To keep files on records, set Merge PDFs in Browser to False." No job
-  is started. Browser merge with **Combined PDF Only** is unchanged; browser merge still
-  ignores that input. The help text of **Merge PDFs in Browser** in Flow Builder now says so.
-  [Issue #740](https://github.com/Portwood-Global-Solutions/Portwood/issues/740) ·
-  [PR #742](https://github.com/Portwood-Global-Solutions/Portwood/pull/742)
-
-## Unreleased
-
-Custom fonts are retired. Portwood no longer lets you upload, approve or choose a custom font for new work; use the built-in PDF fonts instead. Templates that already use a custom font keep printing with it, so no existing document changes. [Issue #747](https://github.com/Portwood-Global-Solutions/Portwood/issues/747)
-
 ### Changed
+
+- On multi-signer requests, the signing certificate groups answers by signer. Each signer's answers come only from the inputs assigned to that signer.
+- **Existing templates:** an input with no signer chosen now goes to the first signer only. Before, every signer saw it. Open **Signer Inputs** and choose a signer for any input meant for someone else.
+
+- **Merge in Browser accepts files up to 5.5 MiB each (#541, PR #542).** Each PDF or Word file
+  that a **Merge in Browser** job generates can now be up to 5.5 MiB (5,767,168 bytes), up from
+  1 MiB. Templates with logos, photos or scanned images no longer fail every record with
+  "PDF exceeds the 1 MiB per-source limit for browser downloads." PDFs up to 1 MiB are still
+  downloaded together, up to 16 files and 1 MiB at a time. A larger PDF is downloaded on its
+  own, and the browser holds at most one large PDF in memory at a time. A PDF over 5.5 MiB
+  still fails with a message that names its source number; reduce the template's image sizes
+  or choose another output mode. The Bulk Generation screen and the User Guide show the new
+  limit.
 
 - **Custom fonts are hidden everywhere they could be chosen or managed (#747).**
     - **Assets:** the **Custom Fonts** tab is gone.
@@ -579,6 +222,239 @@ Custom fonts are retired. Portwood no longer lets you upload, approve or choose 
     moves font faces between orgs so those templates keep working after a move. The font object,
     its fields and the font permission stay in the package. The feature can be switched back on
     with `CUSTOM_FONTS_ENABLED` in `docGenFontLoader`.
+
+### Fixed
+
+- **A drawn signature no longer turns into the text "Signed (drawn)" after a page reload
+  (#617).** On the guided PDF signing page, a drawn signature is kept in the browser until the
+  signer finishes, and the server only records that the field was drawn. If the signer saved a
+  drawn field and then reloaded the page, the drawing was lost. The field stayed locked, and
+  the signed PDF showed the words "Signed (drawn)" in the signature box with no image and no
+  error. Now a drawn signature or initials field comes back open after a reload, with a
+  message asking the signer to sign it again, and the new signature replaces the old one.
+  Signing can't be finished while a drawn field has no image, so the words are never stamped
+  on the document. This applies only while the signer is still signing. Once they have
+  signed, declined or been cancelled, their fields stay as recorded. If the document is
+  produced on the server, a drawn field reads "Electronically signed on <date>" (or
+  "Initialed") instead of "Electronically signed by Signed (drawn)". The Screen Flow signing
+  component is unchanged: after a reload it still puts the signer's typed name in place of a
+  lost drawing.
+  [Issue #617](https://github.com/Portwood-Global-Solutions/Portwood/issues/617)
+
+- **Combined PDF letters now keep their own name in a numbered footer (#620).** In a combined
+  PDF from an HTML template, a header or footer that contains `{PageNumber}` or `{TotalPages}`
+  showed the last record's values on every letter. A three-account mailing completed with no
+  errors, but two letters named another customer in the footer while the header and body were
+  correct. Now each letter's header and footer show that letter's own record, and page numbers
+  still run through the whole packet. Combined PDFs whose header and footer are the same for
+  every record are unchanged. Individual files, duplex-padded packets and browser-merged PDFs
+  were not affected.
+
+- **Answers no longer overwrite each other (#601).** Each signer input belongs to one signer, chosen by signature role or by position in signing order in the new **Signer** column on **Signer Inputs**. The default is Signer 1, the first signer. Only that signer sees the input, must fill it if it is required, and can save it, and its `{?key}` tag shows that signer's answer. Before, every signer was shown every input. The signed PDF stamped every signer's answer at the same spot, and the last signer's answer replaced the others.
+- **Write Back works on multi-signer requests (#601).** Each mapped field receives the answer of the signer who owns the input. Before, write back was skipped whenever a request had more than one signer.
+- **No highlighted bar under a stamped answer (#601).** The hidden placeholder that marks where an answer goes is now drawn at 1px. At full size it showed as a bar behind the value when the PDF text was selected or searched.
+- **Inputs that aren't placed are no longer shown (#601).** An input whose `{?key}` tag isn't in the document is hidden, whatever its **Required**, **Write Back** and **On Certificate** settings. It is not asked for, not written back and not listed on the certificate. Requests from templates that use only the `{#Signatures}` loop still show every input.
+- Turning on **Write Back** no longer clears a mapped field that can be written to.
+- **The certificate lists every signer's answers (#601).** On a multi-signer request, the Certificate of Completion now shows each signer's **On Certificate** answers under that signer's name and role. Before, it listed only the answers of the last signer, the one whose browser finished the document. A request with one signer shows the same flat list as before.
+- **Answers appear on the document right after Continue (#601).** When a signer fills in **Your information** and selects **Continue**, each answer now shows on the document at once, in its `{?key}` spot. Before, the spot stayed blank until the next signer opened the document or the signed PDF was generated. The answer that is saved and stamped into the PDF is unchanged. This works on the signing page and in **Portwood: Sign in Flow**.
+
+- **Korean typed signatures render cleanly in signed PDFs (#621).** When embedding typed
+  Korean signatures or initials in the browser-composited signed PDF, the bundled TrueType
+  font subsetter (`DocGenKoreanSigningFont/fontkit.umd.min.js`) could emit `glyf` entries
+  without 4-byte boundary padding, causing strict PDF viewers to reject or misrender the
+  glyphs. Subsetted TrueType glyphs are now padded to 4-byte boundaries so typed Korean
+  signatures and initials display cleanly across PDF viewers.
+  [Issue #621](https://github.com/Portwood-Global-Solutions/Portwood/issues/621)
+
+- **Signing tags inside a shared snippet now become signing fields (#587).** A template whose
+  signing tags came from a snippet (`{%snippet:key}`) was treated as having no tags, because
+  Portwood looked for them before filling in the snippet. The request got an extra
+  "Signatures" block, its signature and date fields landed on the snippet's first matching
+  tags, and initials and date-picker tags printed as literal text. A signature tag repeated in
+  the template itself also stayed as text. Portwood now fills in snippets, including nested
+  ones, before it looks for signing tags, in HTML and Word templates and in multi-document
+  packets, so each tag becomes a field of its type at its own position. Templates without
+  snippets are unchanged.
+
+- **Page-number tags in any letter case (#683).** `{pagenumber}`, `{TOTALPAGES}` and
+  `{ PageNumber }` used to print as raw text in the PDF because only the exact spelling
+  `{PageNumber}` / `{TotalPages}` was recognised. They now print the page number like
+  every other merge tag, which has always ignored case.
+- **`{PageTotal}` works (#683).** It's accepted as another name for `{TotalPages}`. Before,
+  `Page {PageNumber} of {PageTotal}` printed "Page 1 of" with nothing after it and no
+  warning. The template designer's **Total pages** button was internally named
+  `pagetotal`, which suggested a tag that didn't exist.
+- **Headers and footers keep their design when they show a page number (#683).** Adding
+  `{PageNumber}` or `{TotalPages}` to a header or footer used to turn the whole band into
+  centred, grey, 9pt plain text, dropping images, tables, colours, bold and alignment. The
+  band now renders as you wrote it, for example a logo on the left and "Page 2 of 5" on
+  the right. A plain-text footer such as `Page {PageNumber} of {TotalPages}` still prints
+  centred, grey and 9pt, so existing footers look the same as before.
+- **Page numbers in the body (#683).** `{PageNumber}` and `{TotalPages}` in the main
+  document used to print as raw tags. They now print the page the text lands on and the
+  total page count. To print the tag text itself, write `&#123;PageNumber&#125;`.
+- **A font tag can share a header or footer with a page number (#683).** This combination
+  used to stop generation with "A font tag cannot share a header with a page-counter
+  token". It now renders.
+- Generated documents with more than 2,000 child rows (the Giant Query path) get the same
+  page-number behaviour. Word templates are unchanged: they keep using Word's own PAGE and
+  NUMPAGES fields.
+
+- **Word templates inherit paragraph style properties and merge shaded boxes in PDF output
+  (#699).** When a Word (`.docx`) paragraph used a named style (`w:pStyle` and its
+  `w:basedOn` chain in `word/styles.xml`), converting the template to PDF previously ignored
+  style-level alignment, indentation, spacing, shading, borders, and run defaults unless set
+  inline on every paragraph, and split consecutive boxed paragraphs into separate containers.
+  Portwood now resolves the `w:basedOn` paragraph and run style hierarchy while honoring
+  inline overrides (including `auto` fill suppression), and merges consecutive paragraphs with
+  matching box styling into a single continuous shaded and bordered container.
+  [Issue #699](https://github.com/Portwood-Global-Solutions/Portwood/issues/699)
+
+- **Word templates preserve paragraph content, styling, and flow position alongside text
+  boxes in PDF output (#700).** When a Word (`.docx`) paragraph contained both a floating
+  text box and surrounding text or inline pictures, converting the template to PDF
+  previously dropped the sibling text and inline images, stripped the box's background fill,
+  border, and internal padding, and mispositioned paragraph-relative boxes over preceding
+  headings. Portwood now keeps surrounding runs and inline pictures in the same paragraph,
+  preserves box fill (without reusing border color when no fill is set), border, and padding
+  insets, and anchors paragraph- or line-relative boxes in document flow while keeping
+  page-anchored boxes fixed.
+  [Issue #700](https://github.com/Portwood-Global-Solutions/Portwood/issues/700)
+
+- **Signing shows admin validation errors and keeps error logs (#708).** When a
+  Record-Triggered Flow Custom Error or a validation rule blocked signing, signers saw
+  only `"Script-thrown exception"`, and the exception rolled back the diagnostic
+  `DocGen_Error_Log__c` row along with the save. Finalization (`saveSignature`,
+  `savePdfSignature`, `saveCompositedSignedPdf`, `savePreparedSignedPdf`,
+  `saveStagedSignedPdf`) now wraps its DML updates in a `Savepoint`: any DML failure
+  rolls back partial Signer, Audit, ContentVersion, and Request changes, writes the full
+  diagnostic entry to `DocGen_Error_Log__c` after the rollback, and returns a structured
+  failure message. Messages written by admins (`FIELD_CUSTOM_VALIDATION_EXCEPTION`) are
+  shown as `Your signature could not be saved: <message>`, while technical DML failures
+  keep the safe generic message so internal details are never exposed to external signers.
+  `signPlacement` (`requireDmlSuccess`) also sets the message on its `AuraHandledException`
+  so Visualforce Remoting never collapses it to `"Script-thrown exception"`.
+  [Issue #708](https://github.com/Portwood-Global-Solutions/Portwood/issues/708)
+
+- **Generate Document Flow action validates Record ID when Save to Record is true (#709).**
+  Supplying **JSON Data** with **Save to Record = True** and a blank **Record ID**
+  previously passed validation, rendered the document, and then threw an unhandled
+  `REQUIRED_FIELD_MISSING` (`LinkedEntityId`) exception when inserting the
+  `ContentDocumentLink`, crashing the Flow and failing every request in a bulk batch.
+  `DocGenFlowAction.generateDocument` now validates up front that **Record ID** is provided
+  whenever **Save to Record** is true (even when **JSON Data** is supplied), returning
+  `Success = false` with a readable **Error Message** without stopping other items in a
+  bulk batch, and clarifies the **Record ID** input description in Flow Builder.
+  [Issue #709](https://github.com/Portwood-Global-Solutions/Portwood/issues/709)
+
+- **Email Templates help text now displays merge token names (#711).** In **Portwood
+  Command Hub → Email Templates**, the help text under **Merge tokens for this email**
+  previously left out `{SignerName}`, `{ActionButton}`, `{DocumentInfo}`, `{SecurityNote}`,
+  `{VerificationCode}`, `{CompanyName}`, and `{BrandColor}` because LWC parsed those literal
+  braces as undefined component property bindings. The braces in `docGenEmailTemplates.html` are
+  now entity-escaped so every token name renders visibly in both **Portwood layout** and
+  **Full custom HTML** modes.
+  [Issue #711](https://github.com/Portwood-Global-Solutions/Portwood/issues/711)
+
+- **Save & Download always downloads the document you generated (#664).** When two
+  documents were generated for the same record at about the same time, for example in two
+  browser tabs, both downloads could return whichever document finished last, with no
+  warning. Both documents were saved to the record correctly; only the download was wrong.
+  Each download now returns the file its own generation saved. The same fix applies to
+  **Download Sample** for fillable PDF templates in the template editor. A file saved this way
+  shows "Generated by Portwood" with a job reference in its Version History.
+
+- **Mapped PDF form fields clear template sample text when Salesforce values are null (#649).**
+  When a fillable PDF template already held sample text or checked boxes, generating a document
+  for a record whose mapped field was `null` previously skipped updating that field — leaving
+  the prefilled sample text visible in both editable PDFs and flattened PDFs. Explicitly mapped
+  fields now clear to empty (or `/Off` for checkboxes/radios) whenever their Salesforce value is
+  `null`, in both server (`DocGenAcroFormService`) and browser (`fillPdfAcroFormBase64`) PDF
+  fillers, while intentionally unmapped fields retain their original PDF text and appearance.
+  [Issue #649](https://github.com/Portwood-Global-Solutions/Portwood/issues/649)
+
+- **Record runner PDF attachment checkboxes stay in sync with selected files (#666).** Turning
+  **Combine with existing PDFs on this record** off and back on previously left attachments
+  visibly unchecked while keeping their IDs in state, so re-checking a file added duplicates and
+  unchecked boxes could still be appended to generated packets; switching templates also cleared
+  selected IDs while leaving checkboxes checked. `docGenRunner` now binds `checked` state on
+  each attachment checkbox, clears `selectedPdfCvIds` whenever Combine is toggled off or the
+  selected template changes (including via category filters), deduplicates checkbox selection,
+  and re-validates attached PDF IDs on toggle.
+  [Issue #666](https://github.com/Portwood-Global-Solutions/Portwood/issues/666)
+
+- **Large Excel workbooks in Bulk Generation fail with a clear message (#728).** A
+  workbook in a middle size range passed the background memory check while its rows were
+  filled in, then ran out of memory in one of two later steps: adding the finished rows to
+  the sheet, or renumbering them. The job showed only Salesforce's `Apex heap size too large`
+  error and did not say which record failed, while a larger workbook got the clear message.
+  Portwood now checks the memory each step needs before it starts, so these workbooks fail
+  with _"This workbook exceeds the asynchronous Excel memory budget. Reduce the rows or
+  columns in the workbook and retry."_ and the job's error log names the record.
+  Renumbering also uses less memory, and workbooks that generated before still generate. In
+  a scratch org, 6,000-row workbooks with 30, 40, 60 and 80 columns now get the clear
+  message, and the same rows with 10 or 20 columns still generate.
+  [Issue #728](https://github.com/Portwood-Global-Solutions/Portwood/issues/728)
+- **Bulk Generation names a record that Salesforce stopped (#728).** When Salesforce stops a
+  bulk job's record with a limit error Portwood cannot catch, such as
+  `Apex heap size too large`, the job's error log now lists that record's Id with the error.
+  Before, the log said only that a batch chunk failed.
+  [Issue #728](https://github.com/Portwood-Global-Solutions/Portwood/issues/728)
+
+- **Large Excel workbooks without a size hint no longer fail (#729).** An Excel worksheet
+  normally records its used range in a `<dimension>` element, but the element is optional
+  and some tools that create spreadsheets leave it out. When a template's worksheet had no
+  `<dimension>` and a loop expanded it past about a million characters (around 700 rows of
+  30 columns), generation stopped with "Regex too complicated" and produced no file. These
+  workbooks now generate normally. Worksheets that have a `<dimension>` are unchanged: its
+  range is still extended to cover the rows the loop adds.
+
+- **Large nested lists are measured and reported clearly (#730).** A list inside another list,
+  such as each Contact's Cases on an Account, was always counted as empty by the size check
+  that runs before a document is built. A record with thousands of nested rows was treated as
+  small:
+    - **Excel, PowerPoint and Word** ran out of memory partway through and showed "Error
+      generating document parts. Please check the template configuration." The template was
+      fine.
+    - **PDF** switched to large-dataset mode on a list it cannot read. The job failed with
+      "No data to render", or, when it retried on the outer list, saved a PDF with every
+      nested row missing.
+
+    Nested lists are now counted through the list they sit in. Excel and PowerPoint say up
+    front when a nested list is too large to build. Word and PDF still try to build the
+    document. If it does not fit, every format and both **Generate Document** Flow actions
+    explain that the record has too much related data, name the list, and suggest a filter or
+    row limit. A nested list never switches to large-dataset mode, which only works for lists
+    directly on the record.
+
+- **Excel dates and checkboxes are now real values, not text (#731).** A Date, Datetime or
+  Checkbox field merged into a worksheet cell was written as text, such as `12/10/2026` or
+  `true`. The cell looked right, but formulas that read it depended on the reader's region to
+  re-parse the text: a reader with a day-first region got 12 October instead of 10 December,
+  and lookups and totals built on it went silently wrong. Now a date or datetime that fills a
+  date-formatted cell is written as a real Excel date, so the cell's own date format applies
+  and every reader sees the same date. A checkbox that fills a cell is written as a real
+  TRUE or FALSE. Cells left as General, values with an explicit format such as
+  `{CloseDate:dd/MM/yyyy}`, and values that share a cell with other text keep today's text.
+
+- **Bulk Flow refuses Merge in Browser with Also Keep Individual Files (#740).** The
+  **Generate Bulk Documents** Flow action accepted **Merge in Browser** (then labelled **Merge
+  PDFs in Browser**) and **Also Keep
+  Individual Files** both set to True, then ignored the second one: the job made the merged
+  download but saved no file on any record, and the Flow reported success. The action now
+  returns **Success = False** with the message "Also Keep Individual Files cannot be used with
+  Merge in Browser. To keep files on records, set Merge in Browser to False." No job
+  is started. Browser merge with **Combined PDF Only** is unchanged; browser merge still
+  ignores that input. The help text of **Merge in Browser** in Flow Builder now says so.
+  [Issue #740](https://github.com/Portwood-Global-Solutions/Portwood/issues/740) ·
+  [PR #742](https://github.com/Portwood-Global-Solutions/Portwood/pull/742)
+
+### Known limitations
+
+Post-generation updates don't run yet for **Print-Ready Packet** and merge-only bulk jobs,
+**Merge in Browser**, very large jobs that switch to Giant Query, the record-page
+**Generate** button action, or merged and packet documents made from the record page. The
+bulk toggle is hidden for those modes.
 
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
