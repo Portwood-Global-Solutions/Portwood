@@ -372,6 +372,11 @@
     </fieldPermissions>
     <fieldPermissions>
         <editable>false</editable>
+        <field>DocGen_Job__c.Batch_Apex_Job_Id__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>false</editable>
         <field>DocGen_Job__c.Browser_Merge__c</field>
         <readable>true</readable>
     </fieldPermissions>

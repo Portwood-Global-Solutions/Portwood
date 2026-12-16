@@ -68,7 +68,8 @@ const LAYOUT_FORBIDDEN = new Set([
     'DocGen_Signer__c.PIN_Hash__c',
     'DocGen_Signer__c.Field_Data_Json__c',
     'DocGen_Job__c.Data_Cache_CV__c',
-    'DocGen_Job__c.Giant_Query_Config__c'
+    'DocGen_Job__c.Giant_Query_Config__c',
+    'DocGen_Job__c.Batch_Apex_Job_Id__c'
 ]);
 
 /** Objects whose records are only ever managed through a purpose-built UI. */

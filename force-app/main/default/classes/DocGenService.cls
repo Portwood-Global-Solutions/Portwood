@@ -407,6 +407,9 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     // Compacted worksheets leave headroom for the current sheet, archive and file save.
     private static final Integer EXPANDED_ASYNC_HEAP_BYTES = 25000000;
     private static final Decimal ASYNC_EXCEL_MEMORY_RATIO = 0.80;
+    // Extra copies of a worksheet renumberExcelRows holds at its peak (#728). Apex
+    // strings cost one heap byte per character.
+    private static final Long ASYNC_EXCEL_RENUMBER_COPIES = 2;
     private static Boolean compactingExcelSheets = false;
     // @TestVisible hook — tests set this to force checkHeapPressure into the pressure branch
     @TestVisible
@@ -990,6 +993,9 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                     xml = processXml(xml, recordDataMap);
                 } finally {
                     compactingExcelSheets = previousCompaction;
+                }
+                if (compactAsyncExcel) {
+                    checkAsyncExcelRenumberMemory(xml);
                 }
                 // Loop expansion clones <row> elements with duplicate indices/refs;
                 // reassign them so Excel doesn't flag the sheet as corrupt.
@@ -4929,6 +4935,9 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                         if (!isTruthy && elseBranch != null) {
                             sectionResult = processXml(elseBranch, data);
                         }
+                        if (compactingExcelSheets && currentTemplateType == 'Excel') {
+                            checkAsyncExcelAppendMemory(output.length(), sectionResult.length());
+                        }
                         output += sectionResult;
                     }
                 } else if (tagContent.startsWith('^')) {
@@ -6484,18 +6493,25 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 );
             }
         }
-        String result = String.join(pieces, '');
+        // #728: the head and tail are rewritten in their own pieces, before the one
+        // join. Rewriting them in the joined sheet copied the whole sheet twice
+        // more, and those copies pushed an async workbook past the heap limit.
+        // pieces[0] is everything before <sheetData>.
 
         // Ranges after </sheetData> (merges, conditional formatting, data
         // validation, autofilter, hyperlinks, row breaks) and the sheet views
         // before it (frozen panes, selection) follow the moved rows.
         if (rowMap.moved) {
-            Integer tailStart = result.indexOf('</sheetData>');
-            if (tailStart != -1) {
-                result = result.substring(0, tailStart) + remapExcelSheetRanges(result.substring(tailStart), rowMap);
+            for (Integer i = 1; i < pieces.size(); i++) {
+                Integer tailStart = pieces[i].indexOf('</sheetData>');
+                if (tailStart != -1) {
+                    pieces[i] =
+                        pieces[i].substring(0, tailStart) +
+                        remapExcelSheetRanges(pieces[i].substring(tailStart), rowMap);
+                    break;
+                }
             }
-            Integer headEnd = result.indexOf('<sheetData');
-            result = remapExcelSheetViews(result.substring(0, headEnd), rowMap) + result.substring(headEnd);
+            pieces[0] = remapExcelSheetViews(pieces[0], rowMap);
             if (rowMapOut != null) {
                 rowMapOut.add(rowMap);
             }
@@ -6504,19 +6520,20 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         // Extend the <dimension> end row to the last assigned row so readers
         // that trust the hint see the expanded extent.
         if (lastAssigned > 0) {
+            String head = pieces[0];
             Pattern dimPattern = Pattern.compile('(<dimension ref="[A-Z]+\\d+:[A-Z]+)(\\d+)(")');
-            Matcher dimMatcher = dimPattern.matcher(result);
+            Matcher dimMatcher = dimPattern.matcher(head);
             if (dimMatcher.find() && Integer.valueOf(dimMatcher.group(2)) < lastAssigned) {
-                result =
-                    result.substring(0, dimMatcher.start()) +
+                pieces[0] =
+                    head.substring(0, dimMatcher.start()) +
                     dimMatcher.group(1) +
                     lastAssigned +
                     dimMatcher.group(3) +
-                    result.substring(dimMatcher.end());
+                    head.substring(dimMatcher.end());
             }
         }
 
-        return result;
+        return String.join(pieces, '');
     }
 
     /**
@@ -8346,8 +8363,42 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     }
 
     private static void checkAsyncExcelMemory() {
+        checkAsyncExcelMemory(0L, ASYNC_EXCEL_MEMORY_RATIO);
+    }
+
+    /**
+     * #728: renumberExcelRows builds the sheet again while the caller still holds
+     * it: once as row pieces, once as the joined sheet. Check that peak before the
+     * copy. Past the heap limit the LimitException can't be caught, so the batch
+     * never logs the record and the user gets the platform's raw heap error.
+     *
+     * The copies are freed when renumbering returns, and the budget is checked
+     * again straight after it, so the peak only has to fit under the heap limit
+     * itself. Measuring it against the budget refused workbooks that succeed.
+     */
+    @TestVisible
+    private static void checkAsyncExcelRenumberMemory(String sheetXml) {
+        checkAsyncExcelMemory(ASYNC_EXCEL_RENUMBER_COPIES * sheetXml.length(), 1);
+    }
+
+    /**
+     * #728: appending a finished loop to the merged output builds a new string the
+     * size of both, while the loop's own copy is still held. The loop's checks run
+     * every HEAP_CHECK_EVERY_N_ITERS rows and never count that copy, so a sheet that
+     * ends the loop under the budget could still cross the heap limit here. Measured
+     * on a 6,000-row, 40-column sheet: 14.5 MB before the append, 27.4 MB after it.
+     * Like the renumber copy, it only has to fit under the heap limit itself.
+     */
+    @TestVisible
+    private static void checkAsyncExcelAppendMemory(Integer outputLength, Integer sectionLength) {
+        checkAsyncExcelMemory((Long) outputLength + sectionLength, 1);
+    }
+
+    // pendingBytes: heap the next step allocates before the budget can be checked again.
+    // ratio: the share of the heap limit that heap plus pendingBytes must stay under.
+    private static void checkAsyncExcelMemory(Long pendingBytes, Decimal ratio) {
         Integer heapLimit = Limits.getLimitHeapSize();
-        if (Limits.getHeapSize() >= (Integer) (heapLimit * ASYNC_EXCEL_MEMORY_RATIO)) {
+        if (Limits.getHeapSize() + pendingBytes >= (Long) (heapLimit * ratio)) {
             throw new DocGenException(
                 'This workbook exceeds the asynchronous Excel memory budget. Reduce the rows or columns in the workbook and retry.'
             );

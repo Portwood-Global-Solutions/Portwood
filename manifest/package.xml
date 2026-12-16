@@ -21,6 +21,7 @@
         <members>DocGenAuthenticatorControllerTest</members>
         <members>DocGenBatch</members>
         <members>DocGenBatchErrorLogTest</members>
+        <members>DocGenBatchFailureLog</members>
         <members>DocGenBrandController</members>
         <members>DocGenBrandControllerTest</members>
         <members>DocGenBrandResolver</members>
@@ -204,6 +205,7 @@
     </types>
     <types>
         <members>DocGenAssetKeyTrigger</members>
+        <members>DocGenBatchErrorTrigger</members>
         <members>DocGenFieldWritebackTrigger</members>
         <members>DocGenFontFaceGuard</members>
         <members>DocGenGuestRenderTrigger</members>
@@ -305,6 +307,7 @@
         <members>DocGen_Guest_Render__e.Job_Id__c</members>
         <members>DocGen_Guest_Render__e.Record_Id__c</members>
         <members>DocGen_Guest_Render__e.Template_Id__c</members>
+        <members>DocGen_Job__c.Batch_Apex_Job_Id__c</members>
         <members>DocGen_Job__c.Browser_Batch_Id__c</members>
         <members>DocGen_Job__c.Browser_Merge__c</members>
         <members>DocGen_Job__c.Browser_Revision__c</members>
