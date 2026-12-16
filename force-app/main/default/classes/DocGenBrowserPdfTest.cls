@@ -265,6 +265,30 @@ private class DocGenBrowserPdfTest {
         Test.stopTest();
     }
 
+    // #740 — the 5.5 MiB cap covers Merge in Browser + Individual Files too: a kept file is
+    // attached to its record (not private), and a 3 MiB one is still served by the single read.
+    @IsTest
+    static void keepIndividualFilesServesARecordFileLargerThanOneMiB() {
+        DocGen_Job__c job = makeJob('Completed', 1, 1);
+        update new DocGen_Job__c(Id = job.Id, Keep_Individual_Files__c = true);
+        Account account = [SELECT Id FROM Account LIMIT 1];
+        Integer size = 3 * 1048576;
+        ContentVersion kept = new ContentVersion(
+            Title = 'Kept record PDF',
+            PathOnClient = 'Kept record PDF.pdf',
+            VersionData = Blob.valueOf('x'.leftPad(size, 'x')),
+            FirstPublishLocationId = account.Id
+        );
+        insert kept;
+        insert block(job.Id, 1, new List<Id>{ account.Id }, new List<Id>{ kept.Id }, 1);
+
+        Test.startTest();
+        System.assertEquals(size, DocGenBrowserPdf.getManifestPage(job.Id, REVISION, 0).sources[0].bytes);
+        List<String> result = DocGenBrowserPdf.getSources(job.Id, REVISION, new List<Integer>{ 1 });
+        Test.stopTest();
+        System.assertEquals(((size + 2) / 3) * 4, result[0].length(), 'The whole 3 MiB record file is returned.');
+    }
+
     @IsTest
     static void rendersOnlyMissingSourceAndSavesAStandalonePrivatePdf() {
         DocGen_Job__c job = makeJob('Processing', 2, 1);
@@ -420,5 +444,161 @@ private class DocGenBrowserPdfTest {
                 'Merged DOCX payload should contain the record name: ' + accounts[i].Name
             );
         }
+    }
+
+    // #740 — Merge in Browser + Individual Files: one job renders each record once, saves
+    // that PDF to the record and the job's Files, and merges those same pinned versions.
+    @IsTest
+    static void keepIndividualFilesAttachesEachPdfToItsRecordAndTheJob() {
+        DocGen_Job__c job = makeJob('Processing', 2, 0);
+        update new DocGen_Job__c(Id = job.Id, Keep_Individual_Files__c = true);
+        List<Account> accounts = [SELECT Id, Name FROM Account ORDER BY Name];
+        insert block(job.Id, 1, new List<Id>{ accounts[0].Id, accounts[1].Id }, new List<Id>{ null, null }, 0);
+
+        Test.startTest();
+        Id batchId = Database.executeBatch(new DocGenBrowserPdfBatch(job.Id), 1);
+        update new DocGen_Job__c(Id = job.Id, Browser_Batch_Id__c = String.valueOf(batchId));
+        Test.stopTest();
+
+        DocGenBrowserPdf.JobDescription result = DocGenBrowserPdf.describe(job.Id);
+        System.assertEquals('Completed', result.status, 'Both records should render.');
+        System.assertEquals(true, result.ready, 'The merged download must still be available.');
+        DocGenBrowserPdf.ManifestPage page = DocGenBrowserPdf.getManifestPage(job.Id, REVISION, 0);
+        System.assertEquals(2, page.sources.size());
+
+        Set<Id> pinned = new Set<Id>{ page.sources[0].versionId, page.sources[1].versionId };
+        Map<Id, ContentVersion> versions = new Map<Id, ContentVersion>(
+            [
+                SELECT Id, Title, FirstPublishLocationId, SharingPrivacy, ContentDocumentId
+                FROM ContentVersion
+                WHERE Id IN :pinned
+            ]
+        );
+        System.assertEquals(2, versions.size(), 'Each record is rendered exactly once.');
+        for (Integer i = 0; i < 2; i++) {
+            ContentVersion cv = versions.get(page.sources[i].versionId);
+            System.assertEquals(
+                accounts[i].Id,
+                cv.FirstPublishLocationId,
+                'The merged source is the file attached to its own record.'
+            );
+            System.assertNotEquals('P', cv.SharingPrivacy, 'A record file follows the record\'s sharing.');
+            System.assert(
+                !cv.Title.startsWith('Portwood bulk PDF'),
+                'A kept file uses the template\'s document title, not the internal source name: ' + cv.Title
+            );
+            System.assertEquals(
+                1,
+                [
+                    SELECT COUNT()
+                    FROM ContentDocumentLink
+                    WHERE ContentDocumentId = :cv.ContentDocumentId AND LinkedEntityId = :job.Id
+                ],
+                'Each individual file is listed under the job\'s Files.'
+            );
+            System.assertEquals(
+                1,
+                [
+                    SELECT COUNT()
+                    FROM ContentDocumentLink
+                    WHERE ContentDocumentId = :cv.ContentDocumentId AND LinkedEntityId = :accounts[i].Id
+                ],
+                'Each individual file is in its record\'s Notes & Attachments.'
+            );
+        }
+    }
+
+    // #740 — objects such as Pricebook2 reject FirstPublishLocationId. The kept file must
+    // still save, be pinned for the merge, and reach the job's Files.
+    @IsTest
+    static void keepIndividualFilesSurvivesAnObjectThatRejectsPublishLocation() {
+        DocGen_Template__c template = new DocGen_Template__c(
+            Name = 'Browser PDF Pricebook',
+            Type__c = 'HTML',
+            Output_Format__c = 'PDF',
+            Base_Object_API__c = 'Pricebook2',
+            Query_Config__c = 'Name',
+            Is_Active__c = true
+        );
+        insert template;
+        ContentVersion html = new ContentVersion(
+            Title = 'Pricebook HTML',
+            PathOnClient = 'pricebook.html',
+            VersionData = Blob.valueOf('<html><body><h1>{Name}</h1></body></html>'),
+            FirstPublishLocationId = template.Id
+        );
+        insert html;
+        insert new DocGen_Template_Version__c(
+            Template__c = template.Id,
+            Content_Version_Id__c = html.Id,
+            Is_Active__c = true
+        );
+        Pricebook2 book = new Pricebook2(Name = 'Browser PDF Book', IsActive = true);
+        insert book;
+        DocGen_Job__c job = new DocGen_Job__c(
+            Template__c = template.Id,
+            Label__c = 'Pricebooks',
+            Status__c = 'Processing',
+            Browser_Merge__c = true,
+            Keep_Individual_Files__c = true,
+            Browser_Revision__c = REVISION,
+            Total_Records__c = 1,
+            Success_Count__c = 0,
+            Error_Count__c = 0
+        );
+        insert job;
+        insert block(job.Id, 1, new List<Id>{ book.Id }, new List<Id>{ null }, 0);
+
+        Test.startTest();
+        Id batchId = Database.executeBatch(new DocGenBrowserPdfBatch(job.Id), 1);
+        update new DocGen_Job__c(Id = job.Id, Browser_Batch_Id__c = String.valueOf(batchId));
+        Test.stopTest();
+
+        DocGenBrowserPdf.JobDescription result = DocGenBrowserPdf.describe(job.Id);
+        System.assertEquals('Completed', result.status, 'The kept file must save even without a publish location.');
+        Id pinned = DocGenBrowserPdf.getManifestPage(job.Id, REVISION, 0).sources[0].versionId;
+        Id documentId = [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :pinned].ContentDocumentId;
+        System.assertEquals(
+            1,
+            [
+                SELECT COUNT()
+                FROM ContentDocumentLink
+                WHERE ContentDocumentId = :documentId AND LinkedEntityId = :job.Id
+            ],
+            'The kept file is listed under the job\'s Files.'
+        );
+    }
+
+    @IsTest
+    static void submitPersistsKeepIndividualFilesOnTheSingleBrowserJob() {
+        Id templateId = [SELECT Id FROM DocGen_Template__c LIMIT 1].Id;
+        Test.startTest();
+        Id withFiles = DocGenBulkController.submitBrowserMergeJobWithIndividualFiles(
+            templateId,
+            'Name = \'Alpha\'',
+            'With files',
+            1,
+            null,
+            false,
+            true
+        );
+        Id withoutFiles = DocGenBulkController.submitBrowserMergeJobWithPadding(
+            templateId,
+            'Name = \'Zulu\'',
+            'Without files',
+            1,
+            null,
+            false
+        );
+        Test.stopTest();
+        System.assertEquals(
+            true,
+            [SELECT Keep_Individual_Files__c FROM DocGen_Job__c WHERE Id = :withFiles].Keep_Individual_Files__c
+        );
+        System.assertEquals(
+            false,
+            [SELECT Keep_Individual_Files__c FROM DocGen_Job__c WHERE Id = :withoutFiles].Keep_Individual_Files__c,
+            'The existing browser merge entry point is unchanged.'
+        );
     }
 }

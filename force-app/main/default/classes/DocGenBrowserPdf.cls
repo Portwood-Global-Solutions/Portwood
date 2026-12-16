@@ -52,6 +52,24 @@ public with sharing class DocGenBrowserPdf {
         String sortOrder,
         Boolean duplexPadding
     ) {
+        return submit(templateId, condition, jobLabel, batchSize, sortOrder, duplexPadding, false);
+    }
+
+    /**
+     * #740 — keepIndividualFiles = true makes the one job ALSO the per-record delivery:
+     * each rendered PDF is saved under the template's document title, attached to its
+     * source record and linked to the job's Files. That same version is the pinned
+     * source the browser merges, so a record is rendered once and nothing is duplicated.
+     */
+    public static Id submit(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean keepIndividualFiles
+    ) {
         if (templateId == null) {
             throw new DocGenException('Select an active PDF template.');
         }
@@ -113,6 +131,7 @@ public with sharing class DocGenBrowserPdf {
             Sort_Order__c = safeSort,
             Status__c = 'Queued',
             Browser_Merge__c = true,
+            Keep_Individual_Files__c = keepIndividualFiles == true,
             Duplex_Padding__c = !isWord && duplexPadding == true,
             Browser_Revision__c = newRevision()
         );
@@ -363,7 +382,8 @@ public with sharing class DocGenBrowserPdf {
         return jobs[0];
     }
 
-    private static Boolean isAdministrator() {
+    /** A Portwood administrator: DocGen_Admin_Access, or Modify All Data on the profile. */
+    public static Boolean isAdministrator() {
         if (FeatureManagement.checkPermission('DocGen_Admin_Access')) {
             return true;
         }
@@ -385,6 +405,7 @@ public with sharing class DocGenBrowserPdf {
         if (
             String.isBlank(job.Browser_Batch_Id__c) ||
             job.Status__c == 'Completed' ||
+            job.Status__c == DocGenJobCancel.CANCELLED ||
             count(job.Total_Records__c) == 0
         ) {
             return false;

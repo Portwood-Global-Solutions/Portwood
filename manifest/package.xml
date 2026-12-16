@@ -111,6 +111,9 @@
         <members>DocGenHtmlTemplateTest</members>
         <members>DocGenImageTagTests</members>
         <members>DocGenInlineImageTest</members>
+        <members>DocGenJobCancel</members>
+        <members>DocGenJobCancelTest</members>
+        <members>DocGenJobCleanup</members>
         <members>DocGenLargeSigningPdfTest</members>
         <members>DocGenMergeJob</members>
         <members>DocGenMigrationRest</members>
@@ -318,6 +321,7 @@
         <members>DocGen_Job__c.Error_Count__c</members>
         <members>DocGen_Job__c.Error_Log__c</members>
         <members>DocGen_Job__c.Giant_Query_Config__c</members>
+        <members>DocGen_Job__c.Keep_Individual_Files__c</members>
         <members>DocGen_Job__c.Label__c</members>
         <members>DocGen_Job__c.Merge_Only__c</members>
         <members>DocGen_Job__c.Merged_PDF_CV__c</members>
@@ -608,6 +612,7 @@
         <members>docGenFontLoader</members>
         <members>docGenFontPicker</members>
         <members>docGenImageDatatable</members>
+        <members>docGenJobActions</members>
         <members>docGenParentRel</members>
         <members>docGenPreviewButton</members>
         <members>docGenQueryBuilder</members>

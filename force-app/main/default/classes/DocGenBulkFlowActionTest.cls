@@ -64,6 +64,49 @@ private class DocGenBulkFlowActionTest {
         System.assertEquals(null, job.Merged_PDF_CV__c);
     }
 
+    // #740 — Merge PDFs in Browser + Also Keep Individual Files used to drop the second
+    // flag. Both must now land on ONE browser-merge job.
+    @IsTest
+    static void browserMergeWithKeepIndividualFilesCreatesOneJobThatKeepsFiles() {
+        DocGen_Template__c template = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        template.Type__c = 'HTML';
+        template.Output_Format__c = 'PDF';
+        template.Is_Active__c = true;
+        update template;
+
+        DocGenBulkFlowAction.Request both = new DocGenBulkFlowAction.Request();
+        both.templateId = template.Id;
+        both.queryCondition = 'Name = \'Test Account 1\'';
+        both.browserMerge = true;
+        both.keepIndividualFiles = true;
+
+        DocGenBulkFlowAction.Request mergeOnly = new DocGenBulkFlowAction.Request();
+        mergeOnly.templateId = template.Id;
+        mergeOnly.queryCondition = 'Name = \'Test Account 2\'';
+        mergeOnly.browserMerge = true;
+
+        List<DocGenBulkFlowAction.Response> responses = DocGenBulkFlowAction.generateBulkDocuments(
+            new List<DocGenBulkFlowAction.Request>{ both, mergeOnly }
+        );
+
+        System.assertEquals(true, responses[0].success, 'Both flags together must start: ' + responses[0].errorMessage);
+        System.assertEquals(true, responses[1].success, 'Browser merge alone must start: ' + responses[1].errorMessage);
+        System.assertEquals(2, [SELECT COUNT() FROM DocGen_Job__c], 'One job per request — never a second job.');
+        DocGen_Job__c bothJob = [
+            SELECT Browser_Merge__c, Keep_Individual_Files__c
+            FROM DocGen_Job__c
+            WHERE Id = :responses[0].jobId
+        ];
+        System.assertEquals(true, bothJob.Browser_Merge__c);
+        System.assertEquals(true, bothJob.Keep_Individual_Files__c, 'Keep Individual Files must reach the job.');
+        System.assertEquals(
+            false,
+            [SELECT Keep_Individual_Files__c FROM DocGen_Job__c WHERE Id = :responses[1].jobId]
+            .Keep_Individual_Files__c,
+            'Browser merge alone keeps its private-source behaviour.'
+        );
+    }
+
     @IsTest
     static void duplexPaddingInputReachesTheJob() {
         User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];

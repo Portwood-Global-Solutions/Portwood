@@ -89,10 +89,12 @@
     box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
 }
 
+/* Fixed colours: the surface hook resolves to white in orgs with styling hooks,
+   which made the label white on white (an empty white box on the blue card). */
 .transparent-btn {
-    background: var(--slds-g-color-surface-1, rgba(255, 255, 255, 0.2));
+    background: rgba(255, 255, 255, 0.2);
     border: none;
-    color: var(--slds-g-color-surface-1, white);
+    color: #fff;
     padding: var(--slds-g-spacing-1, 4px) var(--slds-g-spacing-3, 12px);
     border-radius: var(--slds-g-radius-border-1, 4px);
     font-size: var(--slds-g-font-scale-neg-1, 0.8rem);
@@ -101,7 +103,7 @@
 }
 
 .transparent-btn:hover {
-    background: var(--slds-g-color-surface-1, rgba(255, 255, 255, 0.3));
+    background: rgba(255, 255, 255, 0.3);
 }
 
 /* Filter Area */
@@ -194,6 +196,17 @@
     padding: var(--slds-g-spacing-3, 0.75rem) var(--slds-g-spacing-4, 1rem);
     border-bottom: var(--slds-g-sizing-border-1, 1px) solid var(--slds-g-color-surface-2, #f3f4f6);
     background: var(--docgen-color-neutral-base-1, #ffffff);
+}
+
+/* The running spinner's own positioning box. Without it the spinner's overlay
+   fills the whole row and covers the row's buttons, so Cancel could not be
+   clicked on a running job. The overlay now covers only this small box. */
+.row-spinner {
+    position: relative;
+    display: inline-block;
+    width: 1.25rem;
+    height: 1rem;
+    vertical-align: middle;
 }
 
 .history-row:last-child {

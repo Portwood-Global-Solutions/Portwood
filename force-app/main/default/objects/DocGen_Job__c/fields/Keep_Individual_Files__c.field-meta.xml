@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Keep_Individual_Files__c</fullName>
+    <description
+    >Browser PDF Download jobs only. When true, each record's PDF is also saved to that record (Notes &amp; Attachments) and to this job's Files, and that same file is the source merged in the browser.</description>
+    <label>Keep Individual Files</label>
+    <defaultValue>false</defaultValue>
+    <type>Checkbox</type>
+</CustomField>

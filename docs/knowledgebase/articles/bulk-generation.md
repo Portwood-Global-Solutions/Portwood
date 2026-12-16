@@ -38,14 +38,15 @@ Filters can traverse supported standard lookups as well as custom relationships.
 
 #### Choose the right output
 
-| Mode                      | Use it when…                                                                   |
-| ------------------------- | ------------------------------------------------------------------------------ |
-| **Individual Files**      | Each record needs its own file                                                 |
-| **Print-Ready Packet**    | You want one PDF covering the selected records                                 |
-| **Combined + Individual** | You need the individual files and a combined PDF                               |
-| **Merge in Browser**      | You want one download from a large set of private PDFs or Word (`.docx`) files |
+| Mode                                    | Use it when…                                                                   |
+| --------------------------------------- | ------------------------------------------------------------------------------ |
+| **Individual Files**                    | Each record needs its own file                                                 |
+| **Print-Ready Packet**                  | You want one PDF covering the selected records                                 |
+| **Combined + Individual**               | You need the individual files and a combined PDF                               |
+| **Merge in Browser**                    | You want one download from a large set of private PDFs or Word (`.docx`) files |
+| **Merge in Browser + Individual Files** | You want one large download and each record's document saved to that record    |
 
-Word (with PDF or Word output), HTML, and supported Canvas workflows can be used with **Merge in Browser**. Server-side **Print-Ready Packet** and **Combined + Individual** produce PDF packets; native Excel and PowerPoint output and fillable PDF forms require **Individual Files**. Follow any compatibility message shown for the selected template.
+Word (with PDF or Word output), HTML, and supported Canvas workflows can be used with both browser-merge modes. Server-side **Print-Ready Packet** and **Combined + Individual** produce PDF packets; native Excel and PowerPoint output and fillable PDF forms require **Individual Files**. Follow any compatibility message shown for the selected template.
 
 When the template has [post-generation updates](#update-record-after-generation), **Individual Files** and **Combined + Individual** show **Update records after generating**. Leave it on to stamp each record whose file is saved; records that fail stay unchanged, so you can filter for them and run them again.
 
@@ -59,6 +60,19 @@ When the template has [post-generation updates](#update-record-after-generation)
 Use a current desktop browser that supports browser-managed file storage. The mode supports up to 100,000 source records and up to 5.5 MiB (5,767,168 bytes) per generated PDF. Each source PDF uses Salesforce File storage. The browser needs space for the merged PDF on the device. If some statements fail, review the job and choose **Retry missing PDFs** when available before downloading.
 
 Large images are the usual reason a generated PDF is big. PDFs up to 1 MiB download in small groups. A larger PDF downloads on its own, so a run with many large PDFs takes longer to assemble. A record whose PDF is over 5.5 MiB fails, and the job lists it as `Source N: PDF exceeds the 5.5 MiB per-source limit for browser downloads.` Make the template's images smaller, then choose **Retry missing PDFs**. You can also run those records with **Individual Files** instead.
+
+To keep each record's document as well, choose **Merge in Browser + Individual Files**. It runs as one job. Each record's document is saved to that record's **Notes & Attachments** and listed in the job's **Files**, and the job still offers the merged download. The same 5.5 MiB limit applies. Anyone who can see the job can open the files listed on it, as with the other Individual Files modes.
+
+You can also download the merged file from the job record when your administrator has added **Portwood Job Actions** to the job page. See [Read job status and recover failures](#job-history).
+
+#### Cancel a running job
+
+1. Choose **Cancel Job** on the job status card, or **Cancel** next to the job in **Recent Jobs**.
+2. Confirm.
+
+The job's status changes to **Cancelled**. A record that is already rendering finishes, and no new records start. Portwood then deletes every document the job generated, including documents already saved to records and listed in the job's **Files**. Files the job did not create stay. Large jobs take a few moments to clean up.
+
+A cancelled job cannot be restarted or retried. Start a new job with a narrower filter instead. Cancel appears while a job is **Queued**, **Processing**, or **Recovering**, for the person who started it and for Portwood administrators. It does not appear during the final **Merging** step.
 
 #### Put the documents in order
 

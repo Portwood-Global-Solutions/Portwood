@@ -767,7 +767,10 @@
             "summary": "Follow background work and avoid rerunning successes.",
             "sources": [
                 "force-app/main/default/lwc/docGenBulkRunner",
-                "force-app/main/default/classes/DocGenBulkController.cls"
+                "force-app/main/default/lwc/docGenJobActions",
+                "force-app/main/default/classes/DocGenBulkController.cls",
+                "force-app/main/default/classes/DocGenJobCancel.cls",
+                "force-app/main/default/classes/DocGenJobCleanup.cls"
             ],
             "related": ["troubleshooting", "limits"],
             "aliases": [

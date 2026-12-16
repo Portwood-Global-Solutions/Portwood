@@ -444,6 +444,64 @@ Post-generation updates don't run yet for **Print-Ready Packet** and merge-only 
 **Generate** button action, or merged and packet documents made from the record page. The
 bulk toggle is hidden for those modes.
 
+## Unreleased — Keep individual files with a browser-merged PDF, cancel bulk jobs, and larger merged sources
+
+### Added
+
+- **Cancel a running bulk job.** Bulk Generation now has a **Cancel Job** button on the job
+  status card and a **Cancel** button on each running job in **Recent Jobs**. Both ask for
+  confirmation first. The job's status becomes **Cancelled**: no new records start, and a
+  record already rendering finishes and then stops. A cancelled job keeps no output.
+  Portwood deletes every document it generated, including those already saved to records'
+  **Notes & Attachments** and listed in the job's **Files**, the private PDFs of a browser
+  merge, and temporary merge files. Large jobs are cleaned up in groups of 2,000 files in
+  the background. Files the job did not generate are not touched. A cancelled job cannot be
+  restarted or retried. Cancel is available while a job is **Queued**, **Processing** or
+  **Recovering**, to the person who started it and to Portwood administrators. The final
+  **Merging** step and single-record large-data jobs cannot be cancelled.
+    - New `DocGen_Job__c.Status__c` value **Cancelled**.
+    - New classes `DocGenJobCancel` and `DocGenJobCleanup`, and new `@AuraEnabled` methods
+      `DocGenBulkController.cancelJob`, `canCancelAnyJob` and `getJobActions`.
+- **Portwood Job Actions on the job record page.** A new **Portwood Job Actions** component
+  for the Portwood Job record page offers **Download merged PDF** once a browser-merged PDF
+  is ready, **Retry missing PDFs** when some PDFs failed, and **Cancel Job** while the job
+  runs. It shows only the actions that apply and refreshes itself while the job runs. Add
+  it to the page in Lightning App Builder. Download and retry stay with the person who
+  started the job, as on the Bulk Generation screen.
+
+- **Merge PDFs in Browser + Individual Files (#740).** Bulk Generation has a new output
+  mode for HTML, Canvas, and Word templates with PDF output. One job saves each record's PDF
+  to that record's **Notes & Attachments**, lists it in the job's **Files**, and still offers
+  **Download merged PDF**. Anyone who can see the job can open the files listed on it, as
+  with the other Individual Files modes. If an object does not accept a file as its first
+  location, such as Price Book, the PDF is still saved and linked to the record and the job.
+  The mode is not offered for Excel or PowerPoint templates, which cannot produce PDFs, or
+  for Word templates with Word output.
+    - New field `DocGen_Job__c.Keep_Individual_Files__c` (checkbox), read-only in
+      **DocGen_Admin** and **DocGen_User**.
+    - New `@AuraEnabled` methods `DocGenBulkController.submitBrowserMergeJobWithIndividualFiles`
+      and `submitBrowserReportJobWithIndividualFiles`, so the existing methods keep their
+      signatures.
+      [Issue #740](https://github.com/Portwood-Global-Solutions/Portwood/issues/740)
+
+### Fixed
+
+- **Generate Bulk Documents no longer ignores Also Keep Individual Files (#740).** When a
+  Flow set both **Merge PDFs in Browser** and **Also Keep Individual Files** to True, the
+  action made the merged download only and silently dropped the individual files. It now
+  creates one job that does both.
+  [Issue #740](https://github.com/Portwood-Global-Solutions/Portwood/issues/740)
+- **Refresh Now is readable on the job status card.** In orgs with styling hooks, the
+  button's text and background both resolved to white, so it showed as an empty white box.
+
+### Changed
+
+- **Browser-merged PDFs can be up to 5.5 MiB each.** Each generated PDF in **Merge PDFs in
+  Browser** (and the new mode above) can now be up to 5.5 MiB (5,767,168 bytes), up from 1
+  MiB. Portwood downloads a PDF over 1 MiB on its own, and smaller PDFs together in groups of
+  up to 1 MiB. A PDF over the limit fails for its record with a message that names the
+  limit.
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage
