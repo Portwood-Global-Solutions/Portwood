@@ -20,7 +20,10 @@
       in that row. A worksheet holds at most 1,048,576 rows, and a larger list is refused
       before generation starts.
     - **PowerPoint:** a loop in a slide table repeats the table row once per record. A loop
-      inside a text box repeats the text between its tags.
+      inside a text box repeats the text between its tags. When the records don't fit on one
+      slide, the slide is repeated until they do. Each copy keeps the title, pictures and
+      the table's heading rows, and rows below the loop, such as a total, go on the last one.
+      (A single table of about 1,000 rows or more opens as a blank slide in PowerPoint.)
     - **Tags outside the loop still work.** `{Opportunities.totalSize}` and
       `{COUNT:Opportunities}` give the number of records, and
       `{SUM/AVG/MIN/MAX:Opportunities.Amount}` read that one field with the list's own filter

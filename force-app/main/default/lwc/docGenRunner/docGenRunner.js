@@ -48,6 +48,7 @@ import {
     finalizeExcelNumericCells,
     stripInvalidXmlChars
 } from './docGenGiantOfficeRows';
+import { spreadRowsAcrossSlides } from './docGenGiantSlides';
 import renderImageAsPdfBase64 from '@salesforce/apex/DocGenController.renderImageAsPdfBase64';
 import OUT_FMT_FIELD from '@salesforce/schema/DocGen_Template__c.Output_Format__c';
 import TYPE_FIELD from '@salesforce/schema/DocGen_Template__c.Type__c';
@@ -2034,9 +2035,22 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             this.progressPercent = 85;
 
             // 4. Inject at the placeholder. Function replacer: '$' in data stays literal.
-            const renderedXml = rows.join('');
+            // PowerPoint: a slide can't grow, so its slide repeats until every record fits.
+            let slideCount = 0;
+            if (isExcel) {
+                const renderedXml = rows.join('');
+                parts.allXmlParts[entryName] = parts.allXmlParts[entryName].replace(placeholder, () => renderedXml);
+            } else {
+                parts.imageBase64Map = parts.imageBase64Map || {};
+                slideCount = spreadRowsAcrossSlides(
+                    parts.allXmlParts,
+                    entryName,
+                    placeholder,
+                    rows,
+                    parts.imageBase64Map
+                );
+            }
             rows.length = 0;
-            parts.allXmlParts[entryName] = parts.allXmlParts[entryName].replace(placeholder, () => renderedXml);
 
             // 5. Media, then the package.
             this.loadingMessage = 'Fetching images...';
@@ -2062,7 +2076,9 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
                 extension: resolvedExtension,
                 mimeType: resolvedMimeType,
                 byteLength: fileBytes.length,
-                label: `${resolvedExtension.toUpperCase()} (${fetched.toLocaleString()} ${giantRelationship} rows)`
+                label:
+                    `${resolvedExtension.toUpperCase()} (${fetched.toLocaleString()} ${giantRelationship} rows` +
+                    (slideCount > 1 ? ` on ${slideCount.toLocaleString()} slides)` : ')')
             });
         } catch (e) {
             this.error = 'Giant Query Error: ' + (e.body ? e.body.message : e.message || 'Unknown error');
