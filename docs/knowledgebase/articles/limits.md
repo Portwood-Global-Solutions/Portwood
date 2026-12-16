@@ -14,7 +14,7 @@ Choose a format and run size that fit the document. Test representative data bef
 | Large native Office save                   | May require downloading and then using the shown drag-to-attach uploader                                 |
 | Excel / PowerPoint with a very large list  | Runner builds it in the browser; up to **1,048,576** worksheet rows; not from Flow or Apex               |
 | Duplex combined packet                     | Size-dependent estimate; split the run or use Individual Files if it exceeds the available budget        |
-| Custom fonts per document                  | Up to **16 distinct approved faces**                                                                     |
+| Custom fonts per document                  | Retired; templates that already use them keep up to **16 distinct faces**                                |
 
 #### Large data is not the same as a large file
 
@@ -28,7 +28,7 @@ Portwood has background paths and browser assembly for supported scenarios, but 
 - Fillable PDF templates are **in testing**.
 - Excel and PowerPoint templates are **Alpha**.
 - Modern web CSS and inline SVG do not have the same support in Salesforce's PDF renderer as in a browser.
-- Built-in PDF fonts do not cover every character. Use a supported, approved face and test the actual text.
+- Built-in PDF fonts do not cover every character. Use the **Unicode** font for international text and test the actual text.
 
 Start with a small run and increase it only after inspecting output and job results. Use [job history](#job-history) and [document troubleshooting](#fix-document) when a size-related error appears.
 

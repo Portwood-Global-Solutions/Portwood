@@ -35,7 +35,7 @@ Choose a task to get started. You can make your first document, set up Portwood 
     - [Add logos and pictures](#images-and-assets)
     - [Set paper, headers, and page backgrounds](#page-layout)
     - [Add charts, QR codes, and barcodes](#charts-and-codes)
-    - [Use custom PDF fonts](#custom-fonts)
+    - [Custom PDF fonts (retired)](#custom-fonts)
 
 - **Make and share documents**
     - [Add Portwood to a record page](#add-to-record-page)
@@ -957,7 +957,7 @@ Check field names, opening and closing tags, page size, images, long text, and p
 
 #### Give your assistant the right fields and examples
 
-Download the [Portwood authoring and automation context](https://portwood.dev/demos/studio/portwood-authoring-context.md) and attach it to your assistant along with **Copy AI Prompt** from the actual template. The download combines tag syntax, CSS, complete example HTML, Flow contracts and signing recipes. The copied prompt supplies your template's data shape. Add the approved snippet keys, font tags, signer roles, output format and generation entry point you intend to use.
+Download the [Portwood authoring and automation context](https://portwood.dev/demos/studio/portwood-authoring-context.md) and attach it to your assistant along with **Copy AI Prompt** from the actual template. The download combines tag syntax, CSS, complete example HTML, Flow contracts and signing recipes. The copied prompt supplies your template's data shape. Add the approved snippet keys, signer roles, output format and generation entry point you intend to use.
 
 Try this request: “Build a two-page service review. Use the Account and Opportunities fields in my query. Keep the totals together, use our approved handoff snippet, and give me the body and footer separately. Then show how to pass the single signer's returned URL to a Screen Flow.” Check the PDF with zero rows and again with enough rows to cross a page. Test the Flow separately with an authorized practice signer.
 
@@ -1319,9 +1319,9 @@ Use **Revision history** to inspect an earlier version. **Restore as new revisio
 
 Use HTML body fragments with paragraphs, headings, lists, tables, links, alignment, page breaks, and inline styles. The editor keeps the content inside its frame when switching between Write, HTML source, and Preview. Pasted text keeps its meaningful spacing and paragraph breaks.
 
-Approved custom font tags can be used inside the fragment. PDF preview and generated PDF output use the approved embedded font. Native Word, Excel, and PowerPoint output carries the font family and formatting; recipients need the font installed in their Office application for the same typeface to display.
+Custom fonts are retired, so don't add font tags to a fragment. A fragment that already contains one keeps printing with that face in PDF output. Native Word, Excel, and PowerPoint output carries the font family and formatting; recipients need the font installed in their Office application for the same typeface to display.
 
-Images and other reusable assets can be referenced with their normal asset tags. Copy the real image or font tag from Assets rather than typing an unapproved key.
+Images and other reusable assets can be referenced with their normal asset tags. Copy the real image tag from Assets rather than typing an unapproved key.
 
 #### Supported templates and output
 
@@ -1341,7 +1341,7 @@ A snippet can contain another snippet. Portwood detects cycles and stops on a mi
 
 _Template builders · 6 min read_
 
-**Next:** [Add logos and pictures](#images-and-assets) · [Use custom PDF fonts](#custom-fonts) · [Save changes and return to an earlier version](#template-versions)
+**Next:** [Add logos and pictures](#images-and-assets) · [Custom PDF fonts (retired)](#custom-fonts) · [Save changes and return to an earlier version](#template-versions)
 
 ---
 
@@ -1395,7 +1395,7 @@ For images embedded in a Salesforce rich-text value, download and save-to-record
 
 _Template builders · 5 min read_
 
-**Next:** [Set paper, headers, and page backgrounds](#page-layout) · [Use custom PDF fonts](#custom-fonts) · [Brand the signing experience](#brands-and-emails)
+**Next:** [Set paper, headers, and page backgrounds](#page-layout) · [Custom PDF fonts (retired)](#custom-fonts) · [Brand the signing experience](#brands-and-emails)
 
 ---
 
@@ -1451,7 +1451,7 @@ For troubleshooting widths, AutoFit, and HTML styling, use the [layout reference
 
 _Template builders · 6 min read_
 
-**Next:** [Use custom PDF fonts](#custom-fonts) · [Fix a document](#fix-document)
+**Next:** [Custom PDF fonts (retired)](#custom-fonts) · [Fix a document](#fix-document)
 
 ---
 
@@ -1510,33 +1510,39 @@ _Template builders · 5 min read_
 <a id="142-pdf-font-limitations"></a>
 <a id="157-custom-font-doesnt-render-in-pdf"></a>
 
-### Use custom PDF fonts
+### Custom PDF fonts (retired)
 
-Use your organization's approved font in generated PDFs.
+Custom fonts are retired. Portwood no longer lets you upload, approve, or choose a custom font for new work. Use the built-in PDF fonts instead.
 
-**Before you start:** You need Portwood Admin access or **Manage Portwood Fonts**. You also need a static `.ttf` font and permission to host and embed it.
+#### What changed
 
-#### Upload and approve
+- **Assets** no longer has a **Custom Fonts** tab. Where the **Portwood Font Library** component was already placed on a Lightning page, it now shows a notice instead of the font library.
+- The font pickers in **Canvas** and the **HTML designer** list only the built-in fonts.
+- Text pasted in a custom font's family no longer picks up that font.
+- The AI prompt from **Copy AI Prompt** and **Generate with Agentforce** no longer suggests font tags.
 
-1. Open **Portwood → Assets → Custom Fonts**.
-2. Choose **Upload font** for one face, or **Bulk upload fonts** for several.
-3. Upload the static TrueType file and confirm its usage rights.
-4. Set a clear font key using lowercase letters, numbers, and hyphens.
-5. Set a unique **font tag API name** for this face, such as `poppins-bold`. Reuse this API name when moving the same face to another environment.
-6. Open the face and generate its **native PDF specimen**.
-7. Check the letters, numbers, accents, symbols, weight, and spacing your documents need.
-8. Confirm you reviewed the specimen, then **Approve** the face.
+#### Templates that already use a custom font
 
-Only approved faces become available for new selections. Upload regular, bold, and italic faces separately when your documents need them.
+They keep working. A template that already uses an approved face, through the font picker or a `{%font:…}` tag in its HTML, keeps printing with that face. While you edit it, the font picker still shows that face for the text that uses it.
 
-![The Custom Fonts workspace explains upload, specimen review, and approval before use](docs/images/userguide/v3.60/custom-fonts.png)
+To move a template to a built-in font:
 
-#### Use the font
+1. Open the template in the designer.
+2. Select the text that uses the custom font and choose a built-in font. In HTML source, remove the `{%font:…}` tag from the element's `style` attribute instead.
+3. Save the template and generate a test document.
 
-- **Canvas:** Select the text box and choose the face in **PDF font**.
-- **HTML designer:** Select the face in the font picker.
-- **HTML source:** Copy the face's verified font tag from its detail panel and use it in a quoted inline `style` attribute. API-name tags such as `{%font:poppins-bold}` remain portable across environments.
-- **Imported Word/HTML:** Portwood can match an approved face to the declared family, weight, and style. Check the generated PDF to confirm the match.
+You are done when the generated PDF shows the built-in font. Don't delete a face's font records while any template still uses it.
+
+#### Choose a built-in font
+
+| Font      | Use it for                                                         |
+| --------- | ------------------------------------------------------------------ |
+| Helvetica | The default. Clean sans-serif body text                            |
+| Times     | Formal documents                                                   |
+| Courier   | Codes, reference numbers, and aligned figures                      |
+| Unicode   | International text, symbols, and CJK characters (Arial Unicode MS) |
+
+Built-in fonts don't cover every character. Use **Unicode** for text outside Western European languages, and test the actual text in a generated PDF.
 
 #### Fonts from a Static Resource in the Designer preview
 
@@ -1546,23 +1552,15 @@ An imported HTML template can load a font from your org's Static Resources with 
 - The preview does not load font addresses that point at another org or an outside website. It shows a fallback font for those instead.
 - Embedded `data:` fonts and relative `/resource/...` addresses load as before.
 
-The preview only shows how the page looks. Check the generated PDF too, and use an approved face when the PDF must use the font.
+The preview only shows how the page looks. Check the generated PDF too, because it can use a fallback font.
 
-#### Replace or stop using a face
+#### If a template with a custom font stops generating
 
-Retire a face to remove it from new selections while preserving existing template revisions. Retired faces can be deleted when they are no longer needed. Do not delete one until you have checked the templates that depend on it.
+A template can fail if the face it uses was deleted or its `{%font:…}` tag is malformed. The error names the problem. Remove the font tag, or choose a built-in font for that text, and generate again.
 
-#### If the upload is rejected or the PDF uses another font
+Custom fonts controlled native PDF output only. They never installed fonts on a recipient's computer or embedded fonts into native Word, Excel, or PowerPoint files.
 
-Use a static TrueType face. Variable fonts, color fonts, font collections, unsupported Unicode coverage, or malformed files may be rejected. The supported font character map is limited to the Unicode Basic Multilingual Plane.
-
-A font also needs the glyphs your text uses. Preview a document containing those actual characters. If an approved face cannot be loaded, Portwood can continue using a fallback instead of stopping the whole document.
-
-Bulk upload accepts up to **25 individual files** or a ZIP of up to **200 TTF files / 25 MB**. A document can use up to **16 distinct approved faces**.
-
-This feature controls native PDF output and previews. It does not install fonts on a recipient's computer or embed this font registry into native Excel or PowerPoint files.
-
-_Template administrators · 6 min read_
+_Template administrators · 3 min read_
 
 **Next:** [Set paper, headers, and page backgrounds](#page-layout) · [Fix a document](#fix-document)
 
@@ -3779,7 +3777,7 @@ Files over 10,000,000 bytes (fonts over 9,000,000 bytes) are not copied. HTML an
 
 _Salesforce administrators · 9 min read_
 
-**Next:** [Move a template between orgs](#move-templates) · [Use custom PDF fonts](#custom-fonts) · [Brand the signing experience](#brands-and-emails) · [Give people the right access](#manage-access)
+**Next:** [Move a template between orgs](#move-templates) · [Custom PDF fonts (retired)](#custom-fonts) · [Brand the signing experience](#brands-and-emails) · [Give people the right access](#manage-access)
 
 ---
 
@@ -3923,7 +3921,7 @@ Choose a format and run size that fit the document. Test representative data bef
 | Large native Office save                   | May require downloading and then using the shown drag-to-attach uploader                                 |
 | Excel / PowerPoint with a very large list  | Runner builds it in the browser; up to **1,048,576** worksheet rows; not from Flow or Apex               |
 | Duplex combined packet                     | Size-dependent estimate; split the run or use Individual Files if it exceeds the available budget        |
-| Custom fonts per document                  | Up to **16 distinct approved faces**                                                                     |
+| Custom fonts per document                  | Retired; templates that already use them keep up to **16 distinct faces**                                |
 
 #### Large data is not the same as a large file
 
@@ -3937,7 +3935,7 @@ Portwood has background paths and browser assembly for supported scenarios, but 
 - Fillable PDF templates are **in testing**.
 - Excel and PowerPoint templates are **Alpha**.
 - Modern web CSS and inline SVG do not have the same support in Salesforce's PDF renderer as in a browser.
-- Built-in PDF fonts do not cover every character. Use a supported, approved face and test the actual text.
+- Built-in PDF fonts do not cover every character. Use the **Unicode** font for international text and test the actual text.
 
 Start with a small run and increase it only after inspecting output and job results. Use [job history](#job-history) and [document troubleshooting](#fix-document) when a size-related error appears.
 
@@ -4046,7 +4044,7 @@ Ask your Salesforce administrator to open **Setup → Installed Packages** and f
 | A signing link, PDF preview, or email does not work       | [Fix a signing problem](#fix-signing)                                |
 | A large job failed or stopped moving                      | [Read job status](#job-history)                                      |
 | Canvas, HTML, or Excel is missing from Type               | [Upgrade checklist and picklist repair](#upgrade-portwood)           |
-| A font looks wrong                                        | [Use custom PDF fonts](#custom-fonts)                                |
+| A font looks wrong                                        | [Choose a built-in PDF font](#custom-fonts)                          |
 
 #### Check these first
 
@@ -4227,7 +4225,7 @@ _Senders and administrators · 6 min read_
 | **Active template**                 | A template offered for use, subject to its visibility rules                    |
 | **Active version**                  | The saved document body used for generation                                    |
 | **API Name**                        | A stable template key for buttons and automations, such as `Account_Brief`     |
-| **Asset**                           | A reusable image or approved font managed in Portwood                          |
+| **Asset**                           | A reusable image or snippet managed in Portwood                                |
 | **Base object**                     | The type of record a template starts from                                      |
 | **Brand**                           | A reusable company identity for signing, including sender, logo, and color     |
 | **Bulk job**                        | A run that makes documents for many records                                    |
@@ -4468,7 +4466,7 @@ This recipe adapts Dave's [two-line footer answer in Portwood Community](https:/
 
 _Advanced template builders · 7 min read_
 
-**Next:** [Set paper, headers, and page backgrounds](#page-layout) · [Repeat table headers across PDF pages](#repeat-table-headers) · [Use custom PDF fonts](#custom-fonts)
+**Next:** [Set paper, headers, and page backgrounds](#page-layout) · [Repeat table headers across PDF pages](#repeat-table-headers) · [Custom PDF fonts (retired)](#custom-fonts)
 
 ---
 
@@ -4988,7 +4986,7 @@ The main stylesheet supplies `content: counter(page)` and `counter(pages)` on th
 | Design request                       | Technique to try                                                                                                                                 | Inspect in the PDF                                                                             |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
 | Full-page stationery                 | Upload page-sized artwork in **Watermark / Background**. Choose **Original** for opaque artwork. Use a 816 × 1056 px image for Letter at 96 DPI. | Artwork reaches the edges while the body stays inside its margins. [Page layout](#page-layout) |
-| Branded headings                     | Apply the approved face's copied font tag inside a quoted inline style. Test each weight and script with real text.                              | Compare the glyphs and line breaks. [Custom fonts](#custom-fonts)                              |
+| Branded headings                     | Use a built-in font with size, weight, and color in an inline style. Custom fonts are retired. Test each weight and script with real text.       | Compare the glyphs and line breaks. [Built-in fonts](#custom-fonts)                            |
 | Side-by-side summary cards           | Build one table row with separately colored cells. Use solid hex fills, cell padding and a narrow gutter cell.                                   | Both cards fit at their longest values.                                                        |
 | Rounded badges, a gradient or a seal | Put that artwork in a sized image asset. Keep changing text in adjacent HTML.                                                                    | Edges stay crisp at actual print size. [Images and assets](#images-and-assets)                 |
 | A very long unbroken reference       | Insert break opportunities in the source value or give the identifier its own line.                                                              | Long strings fit without overwriting the next cell.                                            |
@@ -5063,7 +5061,7 @@ There is no single fixed list of every Salesforce field tag. Your org supplies s
 | Number PDF pages                                                           | `{PageNumber}`, `{TotalPages}` in Header/Footer HTML                 | [Page headers and footers](#running-headers-footers)       |
 | Collect an answer from the signer                                          | `{?poNumber}`, `{?poNumber\|N/A}`                                    | [Signer inputs and writeback](#signer-inputs)              |
 | Customize a signing email                                                  | `{SignerName}`, `{SignatureUrl}`, `{VerificationCode}`               | [Email tokens by type](#email-tokens)                      |
-| Use an approved custom PDF font                                            | `{%font:api-name}` or `{%font:asset-key:revision}` inside `style`    | [Font tags](#tag-media) and [font approval](#custom-fonts) |
+| Keep an existing custom PDF font (retired; no new use)                     | `{%font:api-name}` or `{%font:asset-key:revision}` inside `style`    | [Font tags](#tag-media) and [retired fonts](#custom-fonts) |
 
 #### Check the output path
 
@@ -5302,7 +5300,7 @@ Works in sync generation, bulk runs, giant-query PDFs (headers/footers/title blo
 
 #### Checkmarks & symbols (PDF-safe)
 
-Salesforce's PDF engine (Flying Saucer) only ships with four fonts (Helvetica, Times, Courier, Arial Unicode MS) and does not render arbitrary Wingdings or Symbol glyphs. Approved custom static TrueType faces are supported through **Assets → Custom Fonts**. Most "decorative" Word symbols (Wingdings checkboxes, custom dingbats) silently render as a blank box.
+Salesforce's PDF engine (Flying Saucer) only ships with four fonts (Helvetica, Times, Courier, Arial Unicode MS) and does not render arbitrary Wingdings or Symbol glyphs. Custom fonts are retired, so use one of those four. Most "decorative" Word symbols (Wingdings checkboxes, custom dingbats) silently render as a blank box.
 
 Portwood handles this for you in two ways:
 
@@ -5388,7 +5386,7 @@ Or in tabular form for surveys / inspection forms (the inverse section `{^Field}
 
 - **Wingdings / Webdings glyphs** other than checkboxes — Flying Saucer can't render them at all. Portwood translates the common checkbox/check codepoints (Wingdings F0A8, F0FE, F0FD, F0FB, F0FC, F0A2; Wingdings 2 F050–F053, F0A3, F0A4); anything else falls back to a neutral □ placeholder.
 - **Emoji** (😀 🎉 etc.) — out of Arial Unicode MS coverage, render as tofu in PDF. Use the Unicode symbols above instead.
-- **Unapproved or unsupported fonts** — use an approved static TrueType face for PDF, or native DOCX output where the recipient has the font installed. See [custom fonts](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/UserGuide.md#custom-fonts).
+- **Unsupported fonts** — use a built-in PDF font, or native DOCX output where the recipient has the font installed. See [custom fonts](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/UserGuide.md#custom-fonts).
 
 _Template builders · 8 min read_
 
@@ -6150,7 +6148,7 @@ A size token must contain an `x` (the width × height separator); a bare number 
 
 **Permissions:** administrators (Portwood Admin) create and manage assets; standard Portwood users get read-only access, which is all that is needed to generate documents that reference them.
 
-This article covers shared **image** assets. Shared fonts and reusable HTML sections have their own workflows: [Upload and approve a custom font](#custom-fonts) and [Reuse terms and HTML snippets](#shared-content). A snippet is a versioned body fragment, not an image asset.
+This article covers shared **image** assets. Reusable HTML sections have their own workflow: [Reuse terms and HTML snippets](#shared-content). A snippet is a versioned body fragment, not an image asset. Custom fonts are retired; see [Custom PDF fonts (retired)](#custom-fonts).
 
 #### Sizing images in HTML → PDF
 
@@ -6246,20 +6244,20 @@ Other limitations (apply to both options):
 - **Text watermarks** ("DRAFT", "CONFIDENTIAL" via Word's text watermark option) are not supported. Use a picture watermark with the text rendered into a PNG.
 - **DOCX output preserves whatever Word would render natively** — these constraints only apply to PDF output.
 
-#### Approved PDF font tags
+#### Existing PDF font tags (retired)
 
-Use the stable `{%font:api-name}` form for portable templates. Set the API name on the approved face and reuse it when importing that face into another environment. Existing `{%font:asset-key:revision}` tags remain supported for backward compatibility.
+Custom fonts are retired, so don't add new font tags. A template that already contains one keeps printing with that face. These rules still apply when you edit such a template.
 
-Use `{%font:asset-key:revision}` only inside a quoted inline `style` attribute, as a complete style declaration. Copy the real tag from the approved face in **Assets → Custom Fonts**; the revision pins the exact face instead of choosing a mutable latest font.
+A font tag takes one of two forms: the portable `{%font:api-name}` or the older revision-pinned `{%font:asset-key:revision}`. Either form goes only inside a quoted inline `style` attribute, as a complete style declaration.
 
 ```html
-<!-- Illustrative key/revision only: replace with the tag copied from your approved face. -->
+<!-- Illustrative key/revision only: an existing template carries its own tag. -->
 <p style="{%font:brand-body:0123456789abcdef};font-size:12pt;color:#193b57;">Prepared for {Name}</p>
 ```
 
-Use one font tag per element. Do not write `font-family:{%font:…}` or combine it with another font-family/weight/style override; the tag supplies those declarations. You can add font size, color, and other non-font-face styling. The face must have passed native PDF review; a missing, ambiguous, or unapproved revision can fail validation. Test retired/deleted font dependencies before changing them.
+Use one font tag per element. Do not write `font-family:{%font:…}` or combine it with another font-family/weight/style override; the tag supplies those declarations. You can add font size, color, and other non-font-face styling. A missing, ambiguous, or unapproved revision can fail validation; remove the tag to fall back to a built-in font.
 
-For page furniture, use [CSS page-counter spans](#running-headers-footers) rather than putting a font tag and literal page-number tokens in the same header/footer. This registry controls native PDF rendering, not a recipient's Office font installation. See [Upload and approve a custom font](#custom-fonts).
+For page furniture, use [CSS page-counter spans](#running-headers-footers) rather than putting a font tag and literal page-number tokens in the same header/footer. Font tags controlled native PDF rendering, not a recipient's Office font installation. See [Custom PDF fonts (retired)](#custom-fonts).
 
 _Template builders · 8 min read_
 

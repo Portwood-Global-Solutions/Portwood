@@ -44,7 +44,7 @@ There is no single fixed list of every Salesforce field tag. Your org supplies s
 | Number PDF pages                                                           | `{PageNumber}`, `{TotalPages}` in Header/Footer HTML                 | [Page headers and footers](#running-headers-footers)       |
 | Collect an answer from the signer                                          | `{?poNumber}`, `{?poNumber\|N/A}`                                    | [Signer inputs and writeback](#signer-inputs)              |
 | Customize a signing email                                                  | `{SignerName}`, `{SignatureUrl}`, `{VerificationCode}`               | [Email tokens by type](#email-tokens)                      |
-| Use an approved custom PDF font                                            | `{%font:api-name}` or `{%font:asset-key:revision}` inside `style`    | [Font tags](#tag-media) and [font approval](#custom-fonts) |
+| Keep an existing custom PDF font (retired; no new use)                     | `{%font:api-name}` or `{%font:asset-key:revision}` inside `style`    | [Font tags](#tag-media) and [retired fonts](#custom-fonts) |
 
 #### Check the output path
 

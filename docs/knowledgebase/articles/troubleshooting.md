@@ -13,7 +13,7 @@ Ask your Salesforce administrator to open **Setup → Installed Packages** and f
 | A signing link, PDF preview, or email does not work       | [Fix a signing problem](#fix-signing)                                |
 | A large job failed or stopped moving                      | [Read job status](#job-history)                                      |
 | Canvas, HTML, or Excel is missing from Type               | [Upgrade checklist and picklist repair](#upgrade-portwood)           |
-| A font looks wrong                                        | [Use custom PDF fonts](#custom-fonts)                                |
+| A font looks wrong                                        | [Choose a built-in PDF font](#custom-fonts)                          |
 
 #### Check these first
 
