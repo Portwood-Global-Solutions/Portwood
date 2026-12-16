@@ -46,6 +46,7 @@ export const E2E_SEQUENCE = [
     // listed them — npm run qa silently never ran them. Fixed alongside #439.
     ['e2e-07-syntax5.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
     ['e2e-07-syntax6.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
+    ['e2e-07-syntax7.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
     ['e2e-09-images.apex', 'Images', SEVERITY.MAJOR],
     ['e2e-10-custom-fonts.apex', 'Custom fonts', SEVERITY.BLOCKER],
     // #728: Excel renumbering through a real generation, and naming a record in a

@@ -435,22 +435,26 @@ try {
 }
 
 // ===== #620 — combined PDF keeps each record's numbered footer =====
-// A {PageNumber} footer lives in the @page rule; each record needs its own named page.
+// Since #683 a {PageNumber} footer is a running element inside each record's body, so
+// each record's footer must sit in its own section, never in the shared <style>.
 try {
     List<String> raws = new List<String>();
     for (String n : new List<String>{ 'E2E Alpha', 'E2E Beta' }) {
         raws.add(DocGenService.wrapHtmlForPdf('<p>' + n + '</p>', null, null, '<div>To ' + n + ' {PageNumber}</div>'));
     }
     String merged = DocGenMergeJob.assembleHtmlSnippets(raws);
-    Integer a = merged.indexOf('@page dgr0 {');
-    Integer b = merged.indexOf('@page dgr1 {');
+    Integer bodyStart = merged.indexOf('<body>');
+    Integer alphaFoot = merged.indexOf('To E2E Alpha');
+    Integer alphaBody = merged.indexOf('<p>E2E Alpha</p>');
+    Integer betaFoot = merged.indexOf('To E2E Beta');
+    Integer betaBody = merged.indexOf('<p>E2E Beta</p>');
     Boolean ok =
-        a != -1 &&
-        b > a &&
-        merged.substring(a, b).contains('To E2E Alpha') &&
-        merged.substring(b).contains('To E2E Beta') &&
-        !merged.substring(b).contains('To E2E Alpha') &&
-        merged.contains('<div style="page: dgr1">');
+        bodyStart != -1 &&
+        bodyStart < alphaFoot &&
+        alphaFoot < alphaBody &&
+        alphaBody < betaFoot &&
+        betaFoot < betaBody &&
+        merged.lastIndexOf('To E2E Alpha') == alphaFoot;
     if (ok) {
         pass++;
         System.debug('MERGED FOOTER PER RECORD: PASS');
