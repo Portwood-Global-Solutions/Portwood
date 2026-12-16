@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
     <fullName>Corrected_Email__c</fullName>
+    <description
+    >The address the signing request was moved to. A new link and PIN were sent here, and the previous link stopped working.</description>
     <label>Corrected Email</label>
     <type>Email</type>
 </CustomField>

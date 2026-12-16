@@ -581,6 +581,7 @@
         <members>DocGen_Signature_Audit__c-DocGen Signature Audit Layout</members>
         <members>DocGen_Signature_Placement__c-DocGen Signature Placement Layout</members>
         <members>DocGen_Signature_Request__c-DocGen Signature Request Layout</members>
+        <members>DocGen_Signer_Email_Change__c-DocGen Signer Email Change Layout</members>
         <members>DocGen_Signer__c-DocGen Signer Layout</members>
         <members>DocGen_Template_Version__c-DocGen Template Version Layout</members>
         <members>DocGen_Template__c-DocGen Template Layout</members>

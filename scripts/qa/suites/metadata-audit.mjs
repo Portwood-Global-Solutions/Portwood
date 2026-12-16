@@ -51,7 +51,8 @@ const LAYOUT_WAIVERS = {
     DocGen_Guest_Render__e: 'platform event',
     DocGen_Field_Writeback__e: 'platform event',
     // Custom metadata type — laid out by its own MDT UI.
-    DocGen_Button__mdt: 'custom metadata type'
+    DocGen_Button__mdt: 'custom metadata type',
+    DocGen_Signature_Consent__mdt: 'custom metadata type'
 };
 
 /**
@@ -78,6 +79,7 @@ const NO_LAYOUT_EXPECTED = new Set([
     'DocGen_Guest_Render__e',
     'DocGen_Field_Writeback__e',
     'DocGen_Button__mdt',
+    'DocGen_Signature_Consent__mdt',
     'DocGen_Settings__c', // hierarchy custom setting — no page layout
     'DocGen_Browser_Pdf_Block__c', // private ordered manifest addressed only through the download service
     'Product2' // standard object we only extend

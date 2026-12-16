@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
     <fullName>Signer__c</fullName>
+    <description>The signer whose email was corrected. Blank if that signer was later deleted.</description>
     <deleteConstraint>SetNull</deleteConstraint>
     <label>Signer</label>
     <referenceTo>DocGen_Signer__c</referenceTo>
