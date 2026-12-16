@@ -163,6 +163,7 @@ public with sharing class DocGenSignatureManagementController {
         );
         // Audit creation and token invalidation commit together. Use system DML behind the
         // explicit admin and record gates because audit create access is reserved to this action.
+        /* code-analyzer-suppress ApexCRUDViolation */
         insert audit;
         selected.Signer_Email__c = email;
         // A Contact link routes email to Contact.Email, including later sequential sends.
@@ -212,6 +213,9 @@ public with sharing class DocGenSignatureManagementController {
         );
         DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Name' });
         Id userId = UserInfo.getUserId();
+        // UserRecordAccess has no field-level security of its own; it reports the
+        // running user's sharing on the record, which is exactly the question.
+        /* code-analyzer-suppress ApexCRUDViolation */
         List<UserRecordAccess> access = [
             SELECT RecordId, HasEditAccess
             FROM UserRecordAccess

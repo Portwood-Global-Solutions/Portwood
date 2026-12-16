@@ -221,8 +221,9 @@ public with sharing class DocGenDataRetriever {
         }
 
         List<Object> rows = new List<Object>();
-        for (SObject rec : Database.query(soql, AccessLevel.USER_MODE)) {
-            // NOPMD ApexSOQLInjection - object, lookup and fields allowlisted by Schema describe; clauses via sanitizeClause; USER_MODE
+        // Object and fields allowlisted by Schema describe, lookup escaped, clauses via sanitizeClause, USER_MODE.
+        List<SObject> deferredRows = Database.query(soql, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection
+        for (SObject rec : deferredRows) {
             Map<String, Object> row = new Map<String, Object>();
             for (String f : selectFields) {
                 putFieldPath(row, rec, f);
