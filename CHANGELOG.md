@@ -459,11 +459,6 @@
   Documents with no default, a theme-font default, or right-to-left text keep Arial (or Arial
   Unicode MS for right-to-left) as before.
   [Issue #751](https://github.com/Portwood-Global-Solutions/Portwood/issues/751)
-
-## Unreleased
-
-### Fixed
-
 - **A PDF with no fillable fields is now rejected at upload, with a clear reason (#752).** A
   PDF template accepted a PDF with only typed text or merge tags and no form fields, then
   failed at every later step. The upload showed "Fillable field scan skipped. PDF AcroForm
