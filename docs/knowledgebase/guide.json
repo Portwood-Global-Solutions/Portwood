@@ -741,7 +741,7 @@
                 "force-app/main/default/lwc/docGenBulkRunner",
                 "force-app/main/default/classes/DocGenBulkController.cls"
             ],
-            "related": ["job-history", "flow-bulk", "update-record-after-generation"],
+            "related": ["job-history", "flow-bulk"],
             "aliases": [
                 "9-bulk-generation",
                 "91-running-a-bulk-job",
@@ -951,7 +951,7 @@
                 "force-app/main/default/classes/DocGenFlowAction.cls",
                 "force-app/main/default/classes/DocGenGiantQueryFlowAction.cls"
             ],
-            "related": ["flow-bulk", "custom-data", "developer-reference", "update-record-after-generation"],
+            "related": ["flow-bulk", "custom-data", "developer-reference"],
             "aliases": [
                 "11-flow-automation-cookbook",
                 "111-picking-the-right-action",
@@ -977,7 +977,7 @@
             "minutes": 6,
             "summary": "Launch one intended batch and track the returned job.",
             "sources": ["force-app/main/default/classes/DocGenBulkFlowAction.cls"],
-            "related": ["bulk-generation", "job-history", "update-record-after-generation"],
+            "related": ["bulk-generation", "job-history"],
             "aliases": [
                 "114-recipe--mass-generate-quarterly-statements",
                 "114-recipe-mass-generate-quarterly-statements"
@@ -986,28 +986,6 @@
                 "version": "3.60.0",
                 "date": "2026-10-24",
                 "method": "source"
-            }
-        },
-        {
-            "slug": "update-record-after-generation",
-            "title": "Update the record after its document is made",
-            "group": "automate",
-            "audience": "Administrators",
-            "minutes": 5,
-            "summary": "Set fields such as Status or Last Generated Date only on records whose document was saved.",
-            "sources": [
-                "force-app/main/default/classes/DocGenPostGenerationUpdates.cls",
-                "force-app/main/default/classes/DocGenBatch.cls",
-                "force-app/main/default/classes/DocGenFlowAction.cls",
-                "force-app/main/default/classes/DocGenBulkFlowAction.cls",
-                "force-app/main/default/lwc/docGenAdmin",
-                "force-app/main/default/lwc/docGenBulkRunner"
-            ],
-            "related": ["flow-generate", "bulk-generation", "job-history"],
-            "review": {
-                "version": "3.66.0",
-                "date": "2026-12-10",
-                "method": "org-and-source"
             }
         },
         {

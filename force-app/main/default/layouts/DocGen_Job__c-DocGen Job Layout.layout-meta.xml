@@ -42,10 +42,6 @@
             </layoutItems>
             <layoutItems>
                 <behavior>Readonly</behavior>
-                <field>Skip_Post_Generation_Updates__c</field>
-            </layoutItems>
-            <layoutItems>
-                <behavior>Readonly</behavior>
                 <field>Keep_Individual_Files__c</field>
             </layoutItems>
         </layoutColumns>

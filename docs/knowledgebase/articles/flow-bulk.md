@@ -30,8 +30,6 @@ Set **Report ID** to the ID of a saved tabular report, the same report you would
 
 The report runs as the Flow user when the action starts, so the job uses the report's current results. Records the user cannot access and records outside the template's filter are skipped. Salesforce returns at most 2,000 report rows. If the report has more, the action returns an error unless **Allow Truncated Report** is **True**, in which case it generates from the first 2,000 rows. A report works with every output, including **Merge in Browser**.
 
-If the template has [post-generation updates](#update-record-after-generation), records whose own file is saved are updated. Set **Apply Post-Generation Updates** to `False` to skip them for this job.
-
 #### Avoid launching the same run repeatedly
 
 If a scheduled Flow starts once per matching record, adding a bulk action that already queries all records can launch the entire run many times. Design one launch per intended batch, or pass the intended record IDs with a deliberate batching strategy.

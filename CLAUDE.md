@@ -171,7 +171,6 @@ sf apex run --target-org <org> -f scripts/e2e-03b-page-setup.apex
 sf apex run --target-org <org> -f scripts/e2e-03d-html-output.apex
 sf apex run --target-org <org> -f scripts/e2e-04-generate-docx.apex
 sf apex run --target-org <org> -f scripts/e2e-05-generate-bulk.apex
-sf apex run --target-org <org> -f scripts/e2e-05b-post-generation.apex
 sf apex run --target-org <org> -f scripts/e2e-06-signatures.apex
 sf apex run --target-org <org> -f scripts/e2e-06b-signature-lifecycle.apex
 sf apex run --target-org <org> -f scripts/e2e-06e-signer-inputs.apex

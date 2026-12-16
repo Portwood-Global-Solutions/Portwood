@@ -48,8 +48,6 @@ Filters can traverse supported standard lookups as well as custom relationships.
 
 Word (with PDF or Word output), HTML, and supported Canvas workflows can be used with both browser-merge modes. Server-side **Print-Ready Packet** and **Combined + Individual** produce PDF packets; native Excel and PowerPoint output and fillable PDF forms require **Individual Files**. Follow any compatibility message shown for the selected template.
 
-When the template has [post-generation updates](#update-record-after-generation), **Individual Files** and **Combined + Individual** show **Update records after generating**. Leave it on to stamp each record whose file is saved; records that fail stay unchanged, so you can filter for them and run them again.
-
 #### Download a large merged PDF or Word file
 
 1. Select a supported PDF or native Word template and choose **Merge in Browser**.

@@ -31,8 +31,6 @@ If your data comes from a JSON file or another Flow, [build the illustrated Gene
 
 **You are done when:** One qualifying change creates the intended file, and an unrelated later edit does not create another copy.
 
-To stamp the record afterwards, such as **Status = Generated**, add [post-generation updates](#update-record-after-generation) to the template instead of an **Update Records** step. They run when **Save to Record** is `True`; set **Apply Post-Generation Updates** to `False` to skip them for one call.
-
 #### Pass extra Flow values without replacing record data
 
 Fill in **Additional Merge Data (JSON)** when a Flow needs to supply runtime values — such as a custom heading, approver note, or run flag — while still letting the template query Salesforce fields and child loops from **Record ID** (or combine them with **JSON Data**). Pass a flat JSON object whose values are strings, numbers, booleans, or `null` (for example `{"DocHeading":"Executive Brief","Rush":true}`). Reference those keys in your template or **Document Title** format as `{Input.DocHeading}` and `{Input.Rush}`. Inside a child loop, wrap the tag with a root anchor (`{~Root}{Input.DocHeading}{/Root}`) to read `{Input.*}` from the parent context. Nested objects/arrays or records that already have an `Input` field or relationship return a clear **Error Message**.
