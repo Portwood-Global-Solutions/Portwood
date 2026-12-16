@@ -621,10 +621,110 @@ public with sharing class DocGenDataRetriever {
         }
     }
 
-    /** Whether the node can be harvested as a Giant Query collection of this record. */
+    /**
+     * Whether the node's own shape suits a Giant Query collection: joined by its parent's
+     * Id and not a single record. Says nothing about where the node sits in the tree; to
+     * pick a node for the Giant Query path use isGiantQueryCandidate, which also rules out
+     * nested lists.
+     */
     public static Boolean supportsGiantQueryCollection(Map<String, Object> node) {
         Object parentKey = node.get('parentKeyField');
         return (parentKey == null || String.isBlank(String.valueOf(parentKey))) && node.get('single') != true;
+    }
+
+    /**
+     * Whether the Giant Query path can harvest this V3 node: a plain collection directly
+     * under the root. The batch fetches rows WHERE lookupField = the record's Id, so it can
+     * only follow a node whose lookup points at the base record (#730).
+     */
+    public static Boolean isGiantQueryCandidate(Map<String, Object> node, List<Object> nodes) {
+        return supportsGiantQueryCollection(node) && !isNestedNode(node, nodes);
+    }
+
+    /**
+     * Whether a V3 node is a list inside another list, such as Cases under Contacts in
+     * {#Contacts}{#Cases}...{/Cases}{/Contacts}. Its lookup points at its parent node's
+     * records, not at the base record.
+     */
+    public static Boolean isNestedNode(Map<String, Object> node, List<Object> nodes) {
+        Object parent = node.get('parentNode');
+        String rootId = rootNodeId(nodes);
+        return parent != null && rootId != null && !rootId.equals(String.valueOf(parent));
+    }
+
+    /**
+     * #730: the nested lists of a V3 config, each data-map key mapped to the key of the
+     * list it sits inside. Empty for V1/V2 configs. A key that a direct child also uses
+     * belongs to the direct child and is left out, so callers that skip nested keys never
+     * skip a direct child by accident.
+     */
+    public static Map<String, String> nestedListParents(String queryConfigJson) {
+        Map<String, String> result = new Map<String, String>();
+        List<Object> nodes = v3Nodes(queryConfigJson);
+        if (nodes == null) {
+            return result;
+        }
+        Map<String, Map<String, Object>> byId = new Map<String, Map<String, Object>>();
+        for (Object o : nodes) {
+            Map<String, Object> n = (Map<String, Object>) o;
+            byId.put(String.valueOf(n.get('id')), n);
+        }
+        Set<String> directKeys = directChildKeys(nodes);
+        for (Object o : nodes) {
+            Map<String, Object> n = (Map<String, Object>) o;
+            String key = nodeKey(n);
+            if (!isNestedNode(n, nodes) || String.isBlank(key) || directKeys.contains(key)) {
+                continue;
+            }
+            Map<String, Object> parent = byId.get(String.valueOf(n.get('parentNode')));
+            result.put(key, parent == null ? '' : nodeKey(parent));
+        }
+        return result;
+    }
+
+    /** The nodes array of a V3 JSON config, or null for V1/V2 or unparseable config. */
+    private static List<Object> v3Nodes(String queryConfigJson) {
+        if (String.isBlank(queryConfigJson) || !queryConfigJson.trim().startsWith('{')) {
+            return null;
+        }
+        try {
+            Map<String, Object> config = (Map<String, Object>) JSON.deserializeUntyped(queryConfigJson.trim());
+            return (List<Object>) config.get('nodes');
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Id of the V3 root node (the one without a parentNode), or null. */
+    private static String rootNodeId(List<Object> nodes) {
+        if (nodes == null) {
+            return null;
+        }
+        for (Object o : nodes) {
+            Map<String, Object> n = (Map<String, Object>) o;
+            if (n.get('parentNode') == null) {
+                return String.valueOf(n.get('id'));
+            }
+        }
+        return null;
+    }
+
+    /** Data-map key of a V3 node: its alias when present, else its relationship name. */
+    private static String nodeKey(Map<String, Object> n) {
+        String alias = (String) n.get('alias');
+        return String.isNotBlank(alias) ? alias : (String) n.get('relationshipName');
+    }
+
+    /** Data-map keys of the nodes directly under the root. */
+    private static Set<String> directChildKeys(List<Object> nodes) {
+        Set<String> keys = new Set<String>();
+        for (Object o : nodes) {
+            Map<String, Object> n = (Map<String, Object>) o;
+            if (n.get('parentNode') != null && !isNestedNode(n, nodes)) {
+                keys.add(nodeKey(n));
+            }
+        }
+        return keys;
     }
 
     /**
@@ -2523,12 +2623,31 @@ public with sharing class DocGenDataRetriever {
         }
 
         Map<String, Schema.SObjectType> globalDescribe = Schema.getGlobalDescribe();
+        Map<String, Map<String, Object>> nodesById = new Map<String, Map<String, Object>>();
+        for (Object nodeObj : nodesJson) {
+            Map<String, Object> n = (Map<String, Object>) nodeObj;
+            nodesById.put(String.valueOf(n.get('id')), n);
+        }
+        Set<String> directKeys = directChildKeys(nodesJson);
         for (Object nodeObj : nodesJson) {
             Map<String, Object> n = (Map<String, Object>) nodeObj;
             String parentNodeId = (String) n.get('parentNode');
 
             if (parentNodeId == null) {
                 continue;
+            }
+
+            // #730: a nested list (Cases under Contacts) has a lookup that points at its
+            // parent list's records, so "lookup = recordId" always counted 0 and a large
+            // nested list never tripped the size check. Count it through its parent with a
+            // semi-join instead. Only one level down: SOQL cannot nest a semi-join inside
+            // another, so deeper lists stay uncounted, as they were.
+            String parentRecordsQuery = null;
+            if (isNestedNode(n, nodesJson)) {
+                parentRecordsQuery = parentRecordsSubquery(nodesById.get(parentNodeId), nodesJson, globalDescribe);
+                if (parentRecordsQuery == null || directKeys.contains(nodeKey(n))) {
+                    continue;
+                }
             }
 
             String childObject = (String) n.get('object');
@@ -2568,8 +2687,11 @@ public with sharing class DocGenDataRetriever {
             Map<String, Schema.SObjectField> childFieldMap = childType.getDescribe().fields.getMap();
             String validatedLookupField = validateField(lookupField, childFieldMap);
             if (validatedLookupField == null) {
-                // Unknown field — skip this node rather than concatenating untrusted input
-                counts.put(countsKey, 0);
+                // Unknown field — skip this node rather than concatenating untrusted input.
+                // A nested list is left out entirely rather than reported as an empty one.
+                if (parentRecordsQuery == null) {
+                    counts.put(countsKey, 0);
+                }
                 continue;
             }
 
@@ -2581,16 +2703,74 @@ public with sharing class DocGenDataRetriever {
                     String.escapeSingleQuotes(childObject) +
                     ' WHERE ' +
                     validatedLookupField +
-                    ' = :recordId';
+                    (parentRecordsQuery == null ? ' = :recordId' : ' IN (' + parentRecordsQuery + ')');
                 if (String.isNotBlank(whereClause)) {
                     countQuery += ' AND ' + sanitizeClause(whereClause, 'WHERE');
                 }
-                Integer cnt = Database.countQuery(countQuery, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection — childObject + lookupField allowlist-validated; whereClause sanitized; USER_MODE enforced
+                Integer cnt = Database.countQuery(countQuery, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection — childObject + lookupField (and the parent subquery's object + lookupField) allowlist-validated; whereClauses sanitized; USER_MODE enforced
                 counts.put(countsKey, cnt);
             } catch (Exception e) {
-                // Intentionally swallowed — skip relationships that fail to count
-                counts.put(countsKey, 0);
+                // Intentionally swallowed — skip relationships that fail to count. A nested
+                // list is left out rather than reported as empty (a semi-join can fail where
+                // a plain count would not, e.g. a list of the same object as its parent).
+                if (parentRecordsQuery == null) {
+                    counts.put(countsKey, 0);
+                }
             }
         }
+    }
+
+    /**
+     * #730: the semi-join subquery that selects a nested list's parent records for the
+     * scout, "SELECT Id FROM <parent object> WHERE <parent lookup> = :recordId [AND
+     * <parent where>]". Binds :recordId, so it only runs inside scoutFromJsonConfig.
+     *
+     * Null when the parent cannot be expressed that way, which leaves the nested list
+     * uncounted: a parent that is itself nested (SOQL cannot nest semi-joins), one joined
+     * through parentKeyField or merged as a single record, and one with a row limit, since
+     * a semi-join cannot carry LIMIT and counting every parent would overstate the list.
+     */
+    private static String parentRecordsSubquery(
+        Map<String, Object> parent,
+        List<Object> nodes,
+        Map<String, Schema.SObjectType> globalDescribe
+    ) {
+        if (parent == null || parent.get('parentNode') == null || isNestedNode(parent, nodes)) {
+            return null;
+        }
+        if (!supportsGiantQueryCollection(parent)) {
+            return null;
+        }
+        Object parentLimit = parent.get('limit');
+        if (parentLimit != null && String.isNotBlank(String.valueOf(parentLimit))) {
+            return null;
+        }
+        String parentObject = (String) parent.get('object');
+        Schema.SObjectType parentType = String.isBlank(parentObject) ? null : globalDescribe.get(parentObject);
+        if (parentType == null) {
+            return null;
+        }
+        String parentLookup = validateField(
+            (String) parent.get('lookupField'),
+            parentType.getDescribe().fields.getMap()
+        );
+        if (parentLookup == null) {
+            return null;
+        }
+        String query =
+            'SELECT Id FROM ' +
+            String.escapeSingleQuotes(parentObject) +
+            ' WHERE ' +
+            parentLookup +
+            ' = :recordId';
+        String parentWhere = (String) parent.get('where');
+        if (String.isNotBlank(parentWhere)) {
+            try {
+                query += ' AND ' + sanitizeClause(parentWhere, 'WHERE');
+            } catch (Exception e) {
+                return null;
+            }
+        }
+        return query;
     }
 }

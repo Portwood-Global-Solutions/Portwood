@@ -56,6 +56,8 @@ export const E2E_SEQUENCE = [
     // 11 is standalone and rolls back its own data. On a regression (#729) it
     // prints no summary line at all, which parseE2E reports as a failure.
     ['e2e-11-excel-large-sheet.apex', 'Excel large sheet', SEVERITY.MAJOR],
+    // 12 is standalone and rolls back its own data (#730).
+    ['e2e-12-nested-list-scout.apex', 'Nested list size check', SEVERITY.MAJOR],
     ['e2e-08-cleanup.apex', 'Cleanup', SEVERITY.MINOR]
 ];
 

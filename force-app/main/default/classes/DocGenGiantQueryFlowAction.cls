@@ -185,6 +185,11 @@ global with sharing class DocGenGiantQueryFlowAction { // NOPMD AvoidGlobalModif
                         res.contentVersionId = cvs[0].Id;
                     }
                 }
+            } catch (HeapPressureException hp) {
+                // #730: the router predicted a synchronous fit (or the list is nested, which
+                // the background batch cannot harvest), so nothing switches paths here.
+                res.errorMessage = hp.userMessage();
+                res.success = false;
             } catch (Exception e) {
                 res.errorMessage = e.getMessage();
                 res.success = false;
