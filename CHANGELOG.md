@@ -141,7 +141,9 @@
       a message suggesting a spreadsheet formula instead. A chart over the large list counts
       every related record unless the chart has its own `where=`. Inside the loop row, use
       plain field tags; `:currency` prints US dollars, and other format suffixes print the
-      raw value. Images, nested loops and conditions inside the loop row are not filled in.
+      raw value. Dates in the loop row are written as text such as `2026-12-10`, and
+      checkboxes as `true` or `false`, not as the real dates and TRUE/FALSE values a smaller
+      list gets (#731). Images, nested loops and conditions inside the loop row are not filled in.
       Flow and Apex do not have this browser path.
     - Checked in a scratch org with 6,000 and 12,000 Opportunities on one Account, in Excel
       and PowerPoint: totals, filter range, named ranges and print area all reached row
@@ -436,6 +438,8 @@
   and every reader sees the same date. A checkbox that fills a cell is written as a real
   TRUE or FALSE. Cells left as General, values with an explicit format such as
   `{CloseDate:dd/MM/yyyy}`, and values that share a cell with other text keep today's text.
+  Loop rows of a list too large for one request, which the runner fills in the browser
+  (#733), still write dates and checkboxes as text.
 
 - **Generate Bulk Documents no longer ignores Also Keep Individual Files (#740).** When a
   Flow set both **Merge in Browser** and **Also Keep Individual Files** to True, the
