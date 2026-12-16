@@ -613,6 +613,17 @@ public with sharing class DocGenHtmlRenderer {
         // and Arial Unicode MS for glyph rendering (the only multibyte-capable font).
         Boolean isDocRtl = isDefaultStyleRtl();
         String bodyFont = isDocRtl ? '\'Arial Unicode MS\', Arial, sans-serif' : 'Arial, sans-serif';
+        // #751 — runs that set no font or size inherit the document default in Word, so
+        // the body carries it too. RTL documents keep Arial Unicode MS for glyph coverage.
+        Map<String, String> docDefaultText = resolveDocumentDefaultTextAttributes();
+        String defaultFont = sanitizeCssToken(docDefaultText.get('fontFamily'));
+        if (!isDocRtl && String.isNotBlank(defaultFont)) {
+            bodyFont = '\'' + defaultFont.trim() + '\', ' + wordFontFallback(defaultFont);
+        }
+        String bodyFontSize = '11pt';
+        if (docDefaultText.containsKey('fontSize')) {
+            bodyFontSize = (Integer.valueOf(docDefaultText.get('fontSize')) * HALF_POINTS_TO_PT) + 'pt';
+        }
 
         String rtlBodyCss = isDocRtl ? ' text-align: right;' : '';
         String dynamicCss =
@@ -622,7 +633,9 @@ public with sharing class DocGenHtmlRenderer {
             // default body inset would add to them and overflow full-page covers.
             'body { margin: 0; font-family: ' +
             bodyFont +
-            '; font-size: 11pt; line-height: 1.15; color: #000;' +
+            '; font-size: ' +
+            bodyFontSize +
+            '; line-height: 1.15; color: #000;' +
             rtlBodyCss +
             ' }' +
             'h1 { font-size: 20pt; font-weight: bold; margin: 0 0 6pt 0; }' +
@@ -1902,7 +1915,8 @@ public with sharing class DocGenHtmlRenderer {
                         (String.isNotBlank(style) ? ';' : '') +
                         'font-family:\'' +
                         pAttrs.get('fontFamily').escapeHtml4() +
-                        '\',sans-serif';
+                        '\',' +
+                        wordFontFallback(pAttrs.get('fontFamily'));
                 }
             }
 
@@ -2822,6 +2836,81 @@ public with sharing class DocGenHtmlRenderer {
         return out;
     }
 
+    // #751 — Blob.toPdf (Flying Saucer) has only three faces: sans-serif, serif and
+    // monospace (see scripts/css-probe-fonts.apex). It recognises no named family, so
+    // a Word font name always falls through to the generic that follows it. Ending
+    // every Word font with `sans-serif` turned Times New Roman into Helvetica — serif
+    // Word fonts must end with a serif generic instead.
+    private static final Set<String> SERIF_WORD_FONTS = new Set<String>{
+        'times new roman',
+        'times',
+        'georgia',
+        'garamond',
+        'cambria',
+        'palatino',
+        'palatino linotype',
+        'book antiqua',
+        'bookman old style',
+        'century schoolbook',
+        'constantia'
+    };
+
+    /**
+     * #751 — the generic family to put after a Word font name: `Times,serif` for serif
+     * fonts, `sans-serif` (the historical fallback) for everything else.
+     */
+    @TestVisible
+    private static String wordFontFallback(String font) {
+        return String.isNotBlank(font) && SERIF_WORD_FONTS.contains(font.trim().toLowerCase())
+            ? 'Times,serif'
+            : 'sans-serif';
+    }
+
+    /**
+     * #751 — the document's default run font and size, as Word resolves them: the
+     * <w:docDefaults><w:rPrDefault> values, overridden by the Normal style when it sets
+     * its own. Returns keys fontFamily and fontSize (half-points), each only when known.
+     * Theme-font defaults (w:asciiTheme) are skipped: the renderer does not resolve theme
+     * fonts anywhere else either, so the body keeps its Arial default for them.
+     */
+    @TestVisible
+    private static Map<String, String> resolveDocumentDefaultTextAttributes() {
+        Map<String, String> out = new Map<String, String>();
+        if (String.isNotBlank(stylesXml)) {
+            String rPrDefault = extractElement(stylesXml, 'w:rPrDefault');
+            if (String.isNotBlank(rPrDefault)) {
+                String rFonts = extractElement(rPrDefault, 'w:rFonts');
+                if (String.isNotBlank(rFonts) && !rFonts.contains('w:asciiTheme')) {
+                    String font = extractAttr(rFonts, 'w:rFonts', 'w:ascii');
+                    if (font == null) {
+                        font = extractAttr(rFonts, 'w:rFonts', 'w:hAnsi');
+                    }
+                    if (String.isNotBlank(font)) {
+                        out.put('fontFamily', font);
+                    }
+                }
+                String sz = extractAttr(rPrDefault, 'w:sz', 'w:val');
+                if (isUsableHalfPoints(sz)) {
+                    out.put('fontSize', sz);
+                }
+            }
+        }
+        Map<String, String> normal = resolveStyleTextAttributes('Normal');
+        if (normal.containsKey('fontFamily')) {
+            out.put('fontFamily', normal.get('fontFamily'));
+        }
+        if (isUsableHalfPoints(normal.get('fontSize'))) {
+            out.put('fontSize', normal.get('fontSize'));
+        }
+        return out;
+    }
+
+    // A w:sz value safe to turn into a body font size: digits only, short enough that
+    // Integer.valueOf cannot overflow, and greater than zero.
+    private static Boolean isUsableHalfPoints(String sz) {
+        return sz != null && sz.isNumeric() && sz.length() <= 4 && Integer.valueOf(sz) > 0;
+    }
+
     /**
      * Parses <w:rPr> into CSS style string.
      */
@@ -2850,7 +2939,7 @@ public with sharing class DocGenHtmlRenderer {
             // Use complex script font for RTL runs, fall back to Arial Unicode MS
             styles.add('font-family:\'Arial Unicode MS\',\'' + fontCs.escapeHtml4() + '\',sans-serif');
         } else if (font != null) {
-            styles.add('font-family:\'' + font.escapeHtml4() + '\',sans-serif');
+            styles.add('font-family:\'' + font.escapeHtml4() + '\',' + wordFontFallback(font));
         }
 
         // Font size: <w:sz w:val="24"/> (half-points)

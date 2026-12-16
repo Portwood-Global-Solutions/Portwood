@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **Times New Roman and other serif fonts kept in Word-to-PDF output (#751).** A Word
+  template set in Times New Roman generated a PDF in Helvetica, a sans-serif font, although
+  the font size was kept. The PDF engine knows only three faces (sans-serif, serif and
+  monospace) and Portwood followed every Word font with sans-serif. Serif fonts now fall back
+  to serif: Times New Roman, Times, Georgia, Garamond, Cambria, Palatino, Palatino Linotype,
+  Book Antiqua, Bookman Old Style, Century Schoolbook and Constantia. Other fonts, such as
+  Arial and Calibri, render as before.
+- **The document's default font and size now reach the PDF (#751).** Text that takes its font
+  from the Word document's defaults, rather than setting one itself, was rendered in Arial
+  11pt whatever the document said. It now uses the default font and size from the document's
+  styles, with the Normal style taking precedence as it does in Word. A document whose default
+  size is not 11pt now renders at that size, so some PDFs may run slightly longer than before.
+  Documents with no default, a theme-font default, or right-to-left text keep Arial (or Arial
+  Unicode MS for right-to-left) as before.
+  [Issue #751](https://github.com/Portwood-Global-Solutions/Portwood/issues/751)
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage
