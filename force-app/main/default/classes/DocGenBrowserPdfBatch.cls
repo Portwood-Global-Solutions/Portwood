@@ -64,10 +64,22 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
     }
 
     public void execute(Database.BatchableContext context, List<SObject> scope) {
+        // Cancelled (DocGenJobCancel) but the abort did not land: stop at this chunk.
+        if (DocGenJobCancel.isCancelled(jobId)) {
+            if (context != null) {
+                DocGenJobCancel.abortQuietly(String.valueOf(context.getJobId()));
+            }
+            DocGenJobCleanup.start(jobId);
+            return;
+        }
         for (SObject row : scope) {
             renderBlock(row.Id);
         }
         updateJob(new DocGen_Job__c(Id = jobId, Success_Count__c = successes, Error_Count__c = failures));
+        // Cancelled while this chunk was rendering: delete the PDFs it just saved too.
+        if (DocGenJobCancel.isCancelled(jobId)) {
+            DocGenJobCleanup.start(jobId);
+        }
     }
 
     private void renderBlock(Id blockId) {
@@ -379,6 +391,11 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
     }
 
     public void finish(Database.BatchableContext context) {
+        // A cancelled job keeps its Cancelled status, sends no ready notification, and keeps no files.
+        if (DocGenJobCancel.isCancelled(jobId)) {
+            DocGenJobCleanup.start(jobId);
+            return;
+        }
         Integer saved = countSaved();
         Integer failed = total - saved;
         String status = saved > 0 && failed == 0 ? 'Completed' : (saved == 0 ? 'Failed' : 'Completed with Errors');

@@ -1,8 +1,29 @@
 # Changelog
 
-## Unreleased — Keep individual files with a browser-merged PDF, and larger merged sources
+## Unreleased — Keep individual files with a browser-merged PDF, cancel bulk jobs, and larger merged sources
 
 ### Added
+
+- **Cancel a running bulk job.** Bulk Generation now has a **Cancel Job** button on the job
+  status card and a **Cancel** button on each running job in **Recent Jobs**. Both ask for
+  confirmation first. The job's status becomes **Cancelled**: no new records start, and a
+  record already rendering finishes and then stops. A cancelled job keeps no output.
+  Portwood deletes every document it generated, including those already saved to records'
+  **Notes & Attachments** and listed in the job's **Files**, the private PDFs of a browser
+  merge, and temporary merge files. Large jobs are cleaned up in groups of 2,000 files in
+  the background. Files the job did not generate are not touched. A cancelled job cannot be
+  restarted or retried. Cancel is available while a job is **Queued**, **Processing** or
+  **Recovering**, to the person who started it and to Portwood administrators. The final
+  **Merging** step and single-record large-data jobs cannot be cancelled.
+    - New `DocGen_Job__c.Status__c` value **Cancelled**.
+    - New classes `DocGenJobCancel` and `DocGenJobCleanup`, and new `@AuraEnabled` methods
+      `DocGenBulkController.cancelJob`, `canCancelAnyJob` and `getJobActions`.
+- **Portwood Job Actions on the job record page.** A new **Portwood Job Actions** component
+  for the Portwood Job record page offers **Download merged PDF** once a browser-merged PDF
+  is ready, **Retry missing PDFs** when some PDFs failed, and **Cancel Job** while the job
+  runs. It shows only the actions that apply and refreshes itself while the job runs. Add
+  it to the page in Lightning App Builder. Download and retry stay with the person who
+  started the job, as on the Bulk Generation screen.
 
 - **Merge PDFs in Browser + Individual Files (#740).** Bulk Generation has a new output
   mode for HTML, Canvas, and Word templates with PDF output. One job saves each record's PDF
@@ -26,6 +47,8 @@
   action made the merged download only and silently dropped the individual files. It now
   creates one job that does both.
   [Issue #740](https://github.com/Portwood-Global-Solutions/Portwood/issues/740)
+- **Refresh Now is readable on the job status card.** In orgs with styling hooks, the
+  button's text and background both resolved to white, so it showed as an empty white box.
 
 ### Changed
 

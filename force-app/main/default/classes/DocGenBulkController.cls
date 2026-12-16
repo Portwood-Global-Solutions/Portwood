@@ -1481,6 +1481,109 @@ public with sharing class DocGenBulkController {
     }
 
     /**
+     * Cancels a running bulk job. Allowed for the job's owner or creator and for
+     * Portwood administrators. See DocGenJobCancel for how each step stops.
+     * @param jobId The DocGen_Job__c to cancel
+     */
+    @AuraEnabled
+    public static void cancelJob(Id jobId) {
+        try {
+            DocGenJobCancel.cancel(jobId);
+        } catch (Exception e) {
+            throw DocGenService.ahe(e);
+        }
+    }
+
+    /**
+     * Whether the current user can cancel other people's jobs (a Portwood administrator).
+     * The UI uses it to show Cancel on jobs the user did not start; cancelJob re-checks.
+     */
+    @AuraEnabled(cacheable=true)
+    public static Boolean canCancelAnyJob() {
+        return DocGenBrowserPdf.isAdministrator();
+    }
+
+    /** What the current user can do with one job right now. */
+    public class JobActions {
+        @AuraEnabled
+        public String status;
+        @AuraEnabled
+        public Boolean isRunning = false;
+        @AuraEnabled
+        public Boolean isBrowserMerge = false;
+        @AuraEnabled
+        public Boolean canCancel = false;
+        @AuraEnabled
+        public Boolean downloadReady = false;
+        @AuraEnabled
+        public Boolean retryReady = false;
+    }
+
+    /**
+     * The actions for one job, for the job record page: download the merged PDF,
+     * retry missing PDFs, or cancel. Download and retry stay owner-only, as on
+     * the Bulk Generation screen.
+     * @param jobId The DocGen_Job__c record ID
+     */
+    @AuraEnabled
+    public static JobActions getJobActions(Id jobId) {
+        try {
+            /* code-analyzer-suppress ApexFlsViolation */
+            List<DocGen_Job__c> jobs = [
+                SELECT
+                    OwnerId,
+                    CreatedById,
+                    Status__c,
+                    Parent_Record_Id__c,
+                    Browser_Merge__c,
+                    Total_Records__c,
+                    Success_Count__c,
+                    Error_Count__c
+                FROM DocGen_Job__c
+                WHERE Id = :jobId
+                WITH USER_MODE
+                LIMIT 1
+            ];
+            JobActions actions = new JobActions();
+            if (jobs.isEmpty()) {
+                return actions;
+            }
+            DocGen_Job__c job = jobs[0];
+            Id userId = UserInfo.getUserId();
+            Integer total = job.Total_Records__c == null ? 0 : job.Total_Records__c.intValue();
+            Integer success = job.Success_Count__c == null ? 0 : job.Success_Count__c.intValue();
+            Integer errors = job.Error_Count__c == null ? 0 : job.Error_Count__c.intValue();
+            actions.status = job.Status__c;
+            actions.isRunning = !FINISHED_JOB_STATUSES.contains(job.Status__c);
+            actions.isBrowserMerge = job.Browser_Merge__c == true;
+            actions.canCancel = DocGenJobCancel.canCancel(job);
+            Boolean owner = actions.isBrowserMerge && job.OwnerId == userId;
+            actions.downloadReady =
+                owner &&
+                job.Status__c == 'Completed' &&
+                total > 0 &&
+                success == total &&
+                errors == 0;
+            actions.retryReady =
+                owner &&
+                job.CreatedById == userId &&
+                total > 0 &&
+                (job.Status__c == 'Failed' ||
+                job.Status__c == 'Completed with Errors');
+            return actions;
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error reading the job.');
+        }
+    }
+
+    private static final Set<String> FINISHED_JOB_STATUSES = new Set<String>{
+        'Completed',
+        'Completed with Errors',
+        'Failed',
+        DocGenJobCancel.CANCELLED
+    };
+
+    /**
      * The same work, throwing a CATCHABLE exception.
      *
      * AuraHandledException can only be THROWN from an Aura/VF request. Raising it
@@ -1763,7 +1866,8 @@ public with sharing class DocGenBulkController {
                 'Error_Count__c',
                 'Total_Records__c',
                 'Error_Log__c',
-                'Browser_Merge__c'
+                'Browser_Merge__c',
+                'Parent_Record_Id__c'
             }
         );
         /* code-analyzer-suppress ApexFlsViolation */
@@ -1778,7 +1882,8 @@ public with sharing class DocGenBulkController {
                 Error_Count__c,
                 Total_Records__c,
                 Error_Log__c,
-                Browser_Merge__c
+                Browser_Merge__c,
+                Parent_Record_Id__c
             FROM DocGen_Job__c
             WHERE Id = :jobId
             WITH SYSTEM_MODE
@@ -1805,7 +1910,8 @@ public with sharing class DocGenBulkController {
                 'Error_Count__c',
                 'Total_Records__c',
                 'CreatedDate',
-                'Template__c'
+                'Template__c',
+                'Parent_Record_Id__c'
             }
         );
         /* code-analyzer-suppress ApexFlsViolation */
@@ -1822,6 +1928,7 @@ public with sharing class DocGenBulkController {
                 Error_Count__c,
                 Total_Records__c,
                 CreatedDate,
+                Parent_Record_Id__c,
                 Template__r.Name,
                 Template__r.Output_Format__c
             FROM DocGen_Job__c

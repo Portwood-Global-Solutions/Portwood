@@ -172,6 +172,17 @@
                                         </p>
                                         <button class="transparent-btn" onclick={pollJob}>Refresh Now</button>
                                     </div>
+                                    <template lwc:if={jobCanCancel}>
+                                        <lightning-button
+                                            label="Cancel Job"
+                                            icon-name="utility:close"
+                                            variant="inverse"
+                                            data-jobid={jobId}
+                                            onclick={handleCancelJob}
+                                            disabled={isCancellingJob}
+                                            class="slds-var-m-top_small slds-show"
+                                        ></lightning-button>
+                                    </template>
                                 </div>
                             </template>
 
@@ -630,11 +641,12 @@
                                     >
                                 </template>
                                 <template lwc:if={rj.isRunning}>
-                                    <lightning-spinner
-                                        alternative-text="Running"
-                                        size="xx-small"
-                                        class="slds-var-m-left_small"
-                                    ></lightning-spinner>
+                                    <span class="row-spinner slds-var-m-left_small">
+                                        <lightning-spinner
+                                            alternative-text="Running"
+                                            size="xx-small"
+                                        ></lightning-spinner>
+                                    </span>
                                 </template>
                             </div>
                             <div class="slds-col slds-text-align_right slds-text-body_small">
@@ -663,6 +675,17 @@
                                         data-jobid={rj.id}
                                         onclick={handleRetryBrowserMerge}
                                         disabled={isBrowserRetryDisabled}
+                                        class="slds-var-m-left_medium"
+                                    ></lightning-button>
+                                </template>
+                                <template lwc:if={rj.canCancel}>
+                                    <lightning-button
+                                        label="Cancel"
+                                        icon-name="utility:close"
+                                        variant="destructive-text"
+                                        data-jobid={rj.id}
+                                        onclick={handleCancelJob}
+                                        disabled={isCancellingJob}
                                         class="slds-var-m-left_medium"
                                     ></lightning-button>
                                 </template>

@@ -2018,6 +2018,17 @@ Use a current desktop browser that supports browser-managed file storage. The mo
 
 To keep each record's PDF as well, choose **Merge PDFs in Browser + Individual Files**. It runs as one job. Each record's PDF is saved to that record's **Notes & Attachments** and listed in the job's **Files**, and the job still offers **Download merged PDF**. The same 5.5 MiB limit applies. Anyone who can see the job can open the files listed on it, as with the other Individual Files modes.
 
+You can also download the merged PDF from the job record when your administrator has added **Portwood Job Actions** to the job page. See [Read job status and recover failures](#job-history).
+
+#### Cancel a running job
+
+1. Choose **Cancel Job** on the job status card, or **Cancel** next to the job in **Recent Jobs**.
+2. Confirm.
+
+The job's status changes to **Cancelled**. A record that is already rendering finishes, and no new records start. Portwood then deletes every document the job generated, including documents already saved to records and listed in the job's **Files**. Files the job did not create stay. Large jobs take a few moments to clean up.
+
+A cancelled job cannot be restarted or retried. Start a new job with a narrower filter instead. Cancel appears while a job is **Queued**, **Processing**, or **Recovering**, for the person who started it and for Portwood administrators. It does not appear during the final **Merging** step.
+
 #### Put the documents in order
 
 Choose **Sort By** and **Direction** before running. This controls processing and the order in the combined PDF. The order of records in a manually prepared list is not a substitute for sorting the job.
@@ -2053,8 +2064,30 @@ Open **Portwood → Bulk Generation** and its job-history area. Open the job to 
 | **Completed**             | Review the files and counts                                         |
 | **Completed with Errors** | Read the errors and identify which records still need work          |
 | **Failed**                | Read the error before starting another run                          |
+| **Cancelled**             | Someone stopped the job; its generated documents were deleted       |
 
 ![The practice bulk job completed with three successful records and zero errors](docs/images/userguide/v3.60/bulk-completed.png)
+
+#### Act from the job record
+
+Add **Portwood Job Actions** to the Portwood Job record page once:
+
+1. Open any Portwood Job record.
+2. Choose the gear icon, then **Edit Page**.
+3. Drag **Portwood Job Actions** onto the page.
+4. Choose **Save**, then **Activate**.
+
+The component shows only the actions that apply to the job:
+
+- **Download merged PDF** when every PDF of a browser merge is ready, for the person who started the job.
+- **Retry missing PDFs** when some browser-merge PDFs failed.
+- **Cancel Job** while the job is running, for the person who started it and for Portwood administrators.
+
+It refreshes while the job runs.
+
+#### Cancel a job
+
+Cancel stops the job and deletes every document it generated, including documents saved to records. A cancelled job cannot be restarted or retried. See [Make documents for many records](#bulk-generation).
 
 #### Check a partially successful job
 

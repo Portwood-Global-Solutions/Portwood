@@ -107,6 +107,9 @@
         <members>DocGenHtmlTemplateTest</members>
         <members>DocGenImageTagTests</members>
         <members>DocGenInlineImageTest</members>
+        <members>DocGenJobCancel</members>
+        <members>DocGenJobCancelTest</members>
+        <members>DocGenJobCleanup</members>
         <members>DocGenLargeSigningPdfTest</members>
         <members>DocGenMergeJob</members>
         <members>DocGenMigrationRest</members>
@@ -578,6 +581,7 @@
         <members>docGenFontLoader</members>
         <members>docGenFontPicker</members>
         <members>docGenImageDatatable</members>
+        <members>docGenJobActions</members>
         <members>docGenParentRel</members>
         <members>docGenPreviewButton</members>
         <members>docGenQueryBuilder</members>

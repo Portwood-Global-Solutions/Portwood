@@ -38,6 +38,10 @@ public with sharing class DocGenBulkGiantFallbackJob implements Queueable, Datab
     }
 
     public void execute(QueueableContext ctx) {
+        // Cancelled (DocGenJobCancel): dispatch no more records and keep the Cancelled status.
+        if (DocGenJobCancel.isCancelled(jobId)) {
+            return;
+        }
         if (remaining.isEmpty()) {
             finalizeRecovery();
             return;

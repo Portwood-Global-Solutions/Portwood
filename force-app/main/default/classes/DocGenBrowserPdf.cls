@@ -379,7 +379,8 @@ public with sharing class DocGenBrowserPdf {
         return jobs[0];
     }
 
-    private static Boolean isAdministrator() {
+    /** A Portwood administrator: DocGen_Admin_Access, or Modify All Data on the profile. */
+    public static Boolean isAdministrator() {
         if (FeatureManagement.checkPermission('DocGen_Admin_Access')) {
             return true;
         }
@@ -401,6 +402,7 @@ public with sharing class DocGenBrowserPdf {
         if (
             String.isBlank(job.Browser_Batch_Id__c) ||
             job.Status__c == 'Completed' ||
+            job.Status__c == DocGenJobCancel.CANCELLED ||
             count(job.Total_Records__c) == 0
         ) {
             return false;

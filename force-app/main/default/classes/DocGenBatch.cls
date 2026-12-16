@@ -210,6 +210,10 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
     }
 
     public Database.QueryLocator start(Database.BatchableContext bc) {
+        // Cancelled while still queued: run no records and keep the Cancelled status.
+        if (DocGenJobCancel.isCancelled(jobId)) {
+            return Database.getQueryLocator([SELECT Id FROM DocGen_Job__c WHERE Id = NULL WITH SYSTEM_MODE]);
+        }
         // Update Status to Processing
         update new DocGen_Job__c(Id = jobId, Status__c = 'Processing'); // NOPMD ApexCRUDViolation — package-internal; CRUD controlled by permission sets
 
@@ -474,6 +478,10 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
         // this scope's DML even when its in-memory counters have already advanced.
         if (bc != null) {
             DocGen_Job__c progress = readCommittedProgress();
+            if (progress.Status__c == DocGenJobCancel.CANCELLED) {
+                stopForCancel(bc.getJobId());
+                return;
+            }
             successCount = progress.Success_Count__c == null ? 0 : progress.Success_Count__c.intValue();
             failCount = progress.Error_Count__c == null ? 0 : progress.Error_Count__c.intValue();
         }
@@ -600,6 +608,12 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
             Error_Count__c = failCount,
             Error_Log__c = buildErrorLog()
         );
+
+        // Cancelled while this chunk was rendering: its files were saved after the
+        // cancel, so queue the cleanup again to remove them too.
+        if (bc != null && DocGenJobCancel.isCancelled(jobId)) {
+            DocGenJobCleanup.start(jobId);
+        }
     }
 
     /**
@@ -682,9 +696,20 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
         return log;
     }
 
+    /**
+     * The job was cancelled (DocGenJobCancel): abort the batch so no further chunk
+     * runs, and queue the deletion of every file this job generated (DocGenJobCleanup).
+     */
+    private void stopForCancel(Id batchJobId) {
+        DocGenJobCleanup.start(jobId);
+        if (batchJobId != null) {
+            DocGenJobCancel.abortQuietly(String.valueOf(batchJobId));
+        }
+    }
+
     private DocGen_Job__c readCommittedProgress() {
         return [
-            SELECT Success_Count__c, Error_Count__c, Total_Records__c
+            SELECT Status__c, Success_Count__c, Error_Count__c, Total_Records__c
             FROM DocGen_Job__c
             WHERE Id = :jobId
             WITH SYSTEM_MODE
@@ -766,6 +791,11 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
      * @param bc The batch context provided by the platform
      */
     public void finish(Database.BatchableContext bc) {
+        // Cancelled: keep the Cancelled status, chain nothing, and delete what was generated.
+        if (DocGenJobCancel.isCancelled(jobId)) {
+            DocGenJobCleanup.start(jobId);
+            return;
+        }
         String finalErrorLog = buildErrorLog();
         if (bc != null) {
             AsyncApexJob batchJob = [
