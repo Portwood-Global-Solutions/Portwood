@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A PDF with no fillable fields is now rejected at upload, with a clear reason (#752).** A
+  PDF template accepted a PDF with only typed text or merge tags and no form fields, then
+  failed at every later step. The upload showed "Fillable field scan skipped. PDF AcroForm
+  dictionary could not be read.", **Save as New Version** warned "PDF preparation queued
+  failed", and generating a sample stopped with "PDF AcroForm mapping snapshot is missing.".
+  The upload now stops with **PDF has no fillable fields**, and the file is not saved as the
+  template's body. The message explains how to fix it: add form fields in a PDF editor and
+  upload the PDF again, or use a Word or HTML template for a document with merge tags. A PDF
+  whose form has no fields gets the same message. Fillable PDFs upload, map and generate as
+  before. [Issue #752](https://github.com/Portwood-Global-Solutions/Portwood/issues/752)
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage

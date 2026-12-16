@@ -773,6 +773,8 @@ Edit labels or mappings under **Fillable Fields** and use **Save Mapping**. If y
 
 Portwood reads actual PDF form fields; it does not recognize a printed blank line as a field. Standard AcroForm PDFs are the intended format. XFA-only, encrypted, or unusual forms may need a different source file.
 
+A PDF with no form fields, such as one with only typed text or merge tags, is rejected at upload with **PDF has no fillable fields**, and the file is not saved. Add form fields in a PDF editor and upload it again, or use a Word or HTML template for a document with merge tags.
+
 Generated fields remain editable unless you turn on flattening.
 
 Bulk generation supports these templates as **Individual Files**. Combined-PDF modes are not supported for fillable PDF templates.

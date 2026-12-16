@@ -174,7 +174,7 @@ import renderImageAsPdfBase64 from '@salesforce/apex/DocGenController.renderImag
 import { readZip, bytesToBase64 } from './docGenZipReader';
 import { buildDocx } from './docGenZipWriter';
 import { extractFirstImageFromPdfBase64 } from './docGenPdfImageExtractor';
-import { decomposePdfAcroFormBase64 } from './docGenPdfAcroFormDecomposer';
+import { decomposePdfAcroFormBase64, PDF_NO_FILLABLE_FIELDS } from './docGenPdfAcroFormDecomposer';
 // Version fields (DocGen_Template_Version__c)
 import VER_IS_ACTIVE_FIELD from '@salesforce/schema/DocGen_Template_Version__c.Is_Active__c';
 import VER_CV_ID_FIELD from '@salesforce/schema/DocGen_Template_Version__c.Content_Version_Id__c';
@@ -7837,6 +7837,36 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             console.warn('Portwood size guard failed (continuing):', err);
         }
 
+        // Scan PDFs for fillable fields BEFORE accepting the upload, so a flat PDF
+        // (typed text only, no form fields) is rejected here with a clear error
+        // instead of saving and then failing at preparation and generation.
+        const isPdfUpload = this.editTemplateType === 'PDF' || (file.name || '').toLowerCase().endsWith('.pdf');
+        let pdfSnapshot = null;
+        let pdfScanWarning = null;
+        if (isPdfUpload) {
+            try {
+                const base64 = await getContentVersionBase64({
+                    contentVersionId: uploadedVersionId
+                });
+                pdfSnapshot = await decomposePdfAcroFormBase64(base64);
+            } catch (err) {
+                if (err && err.code === PDF_NO_FILLABLE_FIELDS) {
+                    try {
+                        await deleteContentVersionDocument({
+                            contentVersionId: uploadedVersionId
+                        });
+                    } catch (cleanupErr) {
+                        // eslint-disable-next-line no-console
+                        console.warn('Portwood flat PDF cleanup failed (continuing):', cleanupErr);
+                    }
+                    this.showToast('PDF has no fillable fields', err.message, 'error');
+                    this._resetEditFileUploadWidget();
+                    return;
+                }
+                pdfScanWarning = err && err.message ? err.message : 'Unable to decompose fillable fields.';
+            }
+        }
+
         this.showToast('Success', 'File Uploaded: ' + file.name, 'success');
         this.currentFileId = file.documentId;
         this.uploadedContentVersionId = uploadedVersionId;
@@ -7845,29 +7875,22 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.uploadedPdfAcroFormSnapshotJson = null;
         this.uploadedPdfAcroFormNormalizedBase64 = null;
 
-        if (this.editTemplateType === 'PDF' || (file.name || '').toLowerCase().endsWith('.pdf')) {
-            try {
-                const base64 = await getContentVersionBase64({
-                    contentVersionId: uploadedVersionId
-                });
-                const snapshot = await decomposePdfAcroFormBase64(base64);
-                this.uploadedPdfAcroFormNormalizedBase64 = snapshot.normalizedPdfBase64 || null;
-                delete snapshot.normalizedPdfBase64;
-                this.uploadedPdfAcroFormSnapshot = snapshot;
-                this.pdfAcroFormSnapshotVersionId = null;
-                this.isPdfAcroFormSnapshotLoaded = false;
-                this._syncPdfAcroFormSnapshotJson();
-                const fieldCount = snapshot.fields ? snapshot.fields.length : 0;
-                this.showToast(
-                    'Fillable fields found',
-                    fieldCount + ' fillable field' + (fieldCount === 1 ? '' : 's') + ' decomposed.',
-                    'success'
-                );
-                this.activeEditTab = 'pdfFields';
-            } catch (err) {
-                const msg = err && err.message ? err.message : 'Unable to decompose fillable fields.';
-                this.showToast('Fillable field scan skipped', msg, 'warning');
-            }
+        if (pdfSnapshot) {
+            this.uploadedPdfAcroFormNormalizedBase64 = pdfSnapshot.normalizedPdfBase64 || null;
+            delete pdfSnapshot.normalizedPdfBase64;
+            this.uploadedPdfAcroFormSnapshot = pdfSnapshot;
+            this.pdfAcroFormSnapshotVersionId = null;
+            this.isPdfAcroFormSnapshotLoaded = false;
+            this._syncPdfAcroFormSnapshotJson();
+            const fieldCount = pdfSnapshot.fields ? pdfSnapshot.fields.length : 0;
+            this.showToast(
+                'Fillable fields found',
+                fieldCount + ' fillable field' + (fieldCount === 1 ? '' : 's') + ' decomposed.',
+                'success'
+            );
+            this.activeEditTab = 'pdfFields';
+        } else if (pdfScanWarning) {
+            this.showToast('Fillable field scan skipped', pdfScanWarning, 'warning');
         }
         this._resetEditFileUploadWidget();
     }
