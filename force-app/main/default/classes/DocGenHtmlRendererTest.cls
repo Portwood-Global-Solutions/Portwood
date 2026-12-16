@@ -3696,4 +3696,140 @@ private class DocGenHtmlRendererTest {
             'a:noFill must not pick up border a:ln solidFill color: ' + body
         );
     }
+
+    // #751 — Blob.toPdf knows no named family, so the generic after the Word font name
+    // decides the face. Serif Word fonts must fall back to serif, not sans-serif.
+    private static String issue751Doc(String paragraphs) {
+        return '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            paragraphs +
+            '</w:body></w:document>';
+    }
+
+    private static String issue751Styles(String docDefaultRPr, String normalRPr, String extraStyles) {
+        return '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+            (docDefaultRPr == null
+                ? ''
+                : '<w:docDefaults><w:rPrDefault><w:rPr>' + docDefaultRPr + '</w:rPr></w:rPrDefault></w:docDefaults>') +
+            '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>' +
+            (normalRPr == null ? '' : '<w:rPr>' + normalRPr + '</w:rPr>') +
+            '</w:style>' +
+            (extraStyles == null ? '' : extraStyles) +
+            '</w:styles>';
+    }
+
+    @IsTest
+    static void issue751_runSerifFontFallsBackToSerif() {
+        String html = DocGenHtmlRenderer.convertToHtml(
+            issue751Doc(
+                '<w:p><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/>' +
+                '<w:sz w:val="28"/></w:rPr><w:t>Serif text</w:t></w:r></w:p>'
+            )
+        );
+        System.assert(
+            html.contains('font-family:\'Times New Roman\',Times,serif'),
+            'Times New Roman must fall back to serif: ' + html
+        );
+        System.assert(!html.contains('\'Times New Roman\',sans-serif'), 'No sans-serif fallback for a serif font');
+        System.assert(html.contains('font-size:14'), 'Explicit run size is unchanged');
+    }
+
+    @IsTest
+    static void issue751_runSansFontKeepsSansFallback() {
+        String html = DocGenHtmlRenderer.convertToHtml(
+            issue751Doc('<w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri"/></w:rPr><w:t>Sans text</w:t></w:r></w:p>')
+        );
+        System.assert(html.contains('font-family:\'Calibri\',sans-serif'), 'Non-serif fonts keep sans-serif: ' + html);
+    }
+
+    @IsTest
+    static void issue751_wordFontFallbackClassifiesFonts() {
+        System.assertEquals('Times,serif', DocGenHtmlRenderer.wordFontFallback('Georgia'));
+        System.assertEquals('Times,serif', DocGenHtmlRenderer.wordFontFallback(' garamond '), 'Trim and ignore case');
+        System.assertEquals('Times,serif', DocGenHtmlRenderer.wordFontFallback('Book Antiqua'));
+        System.assertEquals('sans-serif', DocGenHtmlRenderer.wordFontFallback('Arial'));
+        System.assertEquals('sans-serif', DocGenHtmlRenderer.wordFontFallback(null));
+    }
+
+    @IsTest
+    static void issue751_paragraphStyleSerifFontFallsBackToSerif() {
+        DocGenHtmlRenderer.stylesXml = issue751Styles(
+            null,
+            null,
+            '<w:style w:type="paragraph" w:styleId="LegalBody"><w:name w:val="Legal Body"/>' +
+            '<w:rPr><w:rFonts w:ascii="Cambria" w:hAnsi="Cambria"/></w:rPr></w:style>'
+        );
+        String html = DocGenHtmlRenderer.convertToHtml(
+            issue751Doc('<w:p><w:pPr><w:pStyle w:val="LegalBody"/></w:pPr><w:r><w:t>Styled</w:t></w:r></w:p>')
+        );
+        System.assert(
+            html.contains('font-family:\'Cambria\',Times,serif'),
+            'Paragraph-style serif font must fall back to serif: ' + html
+        );
+    }
+
+    @IsTest
+    static void issue751_docDefaultsFlowIntoBody() {
+        DocGenHtmlRenderer.stylesXml = issue751Styles(
+            '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="28"/>',
+            null,
+            null
+        );
+        String html = DocGenHtmlRenderer.convertToHtml(
+            issue751Doc('<w:p><w:r><w:t>Inherits the document default</w:t></w:r></w:p>')
+        );
+        System.assert(
+            html.contains('body { margin: 0; font-family: \'Times New Roman\', Times,serif; font-size: 14'),
+            'Body must carry the document default font and size: ' + html
+        );
+    }
+
+    @IsTest
+    static void issue751_normalStyleOverridesDocDefaults() {
+        DocGenHtmlRenderer.stylesXml = issue751Styles(
+            '<w:rFonts w:ascii="Times New Roman"/><w:sz w:val="28"/>',
+            '<w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/>',
+            null
+        );
+        String html = DocGenHtmlRenderer.convertToHtml(issue751Doc('<w:p><w:r><w:t>Normal wins</w:t></w:r></w:p>'));
+        System.assert(
+            html.contains('font-family: \'Calibri\', sans-serif; font-size: 11') && !html.contains('Times New Roman'),
+            'Normal style overrides docDefaults, as in Word: ' + html
+        );
+    }
+
+    @IsTest
+    static void issue751_noDocDefaultsKeepsArialBody() {
+        DocGenHtmlRenderer.stylesXml = issue751Styles(
+            '<w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/>',
+            null,
+            null
+        );
+        String html = DocGenHtmlRenderer.convertToHtml(issue751Doc('<w:p><w:r><w:t>Theme font</w:t></w:r></w:p>'));
+        System.assert(
+            html.contains('font-family: Arial, sans-serif; font-size: 11pt;'),
+            'Theme-only defaults keep the Arial 11pt body: ' + html
+        );
+
+        DocGenHtmlRenderer.stylesXml = null;
+        html = DocGenHtmlRenderer.convertToHtml(issue751Doc('<w:p><w:r><w:t>No styles</w:t></w:r></w:p>'));
+        System.assert(
+            html.contains('font-family: Arial, sans-serif; font-size: 11pt;'),
+            'No styles.xml keeps the Arial 11pt body: ' + html
+        );
+    }
+
+    @IsTest
+    static void issue751_rtlDocumentKeepsArialUnicodeBody() {
+        DocGenHtmlRenderer.stylesXml =
+            '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+            '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman"/><w:sz w:val="24"/>' +
+            '</w:rPr></w:rPrDefault></w:docDefaults>' +
+            '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>' +
+            '<w:pPr><w:bidi/></w:pPr></w:style></w:styles>';
+        String html = DocGenHtmlRenderer.convertToHtml(issue751Doc('<w:p><w:r><w:t>RTL body</w:t></w:r></w:p>'));
+        System.assert(
+            html.contains('font-family: \'Arial Unicode MS\', Arial, sans-serif; font-size: 12'),
+            'RTL keeps Arial Unicode MS for glyphs but takes the default size: ' + html
+        );
+    }
 }
