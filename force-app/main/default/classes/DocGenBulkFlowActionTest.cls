@@ -89,7 +89,7 @@ private class DocGenBulkFlowActionTest {
 
         System.assertEquals(1, responses.size());
         System.assertEquals(false, responses[0].success);
-        System.assert(responses[0].errorMessage.contains('Merge PDFs in Browser to False'));
+        System.assert(responses[0].errorMessage.contains('Merge in Browser to False'));
         System.assertEquals(null, responses[0].jobId);
         System.assertEquals(null, responses[0].downloadUrl);
         System.assertEquals(jobsBefore, [SELECT COUNT() FROM DocGen_Job__c], 'No job should be started');

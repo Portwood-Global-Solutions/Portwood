@@ -122,7 +122,7 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
             // Reject incompatible inputs without resolving a template or launching a job.
             if (req != null && req.browserMerge == true && req.keepIndividualFiles == true) {
                 res.success = false;
-                res.errorMessage = 'Also Keep Individual Files cannot be used with Merge PDFs in Browser. To keep files on records, set Merge PDFs in Browser to False.';
+                res.errorMessage = 'Also Keep Individual Files cannot be used with Merge in Browser. To keep files on records, set Merge in Browser to False.';
                 responses.add(res);
                 continue;
             }
