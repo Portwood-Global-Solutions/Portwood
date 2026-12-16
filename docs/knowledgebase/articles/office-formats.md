@@ -50,6 +50,22 @@ Macro-enabled templates retain `.xlsm` output. Microsoft Excel may block macros 
 
 For a large workbook, run a small batch first and open every worksheet. Check that the expected names appear on the detail sheet as well as the cover. Keep the .xlsm format if the workbook uses macros. If the job reports a size error, reduce its rows or columns and retry.
 
+#### Generate a workbook or deck with thousands of related records
+
+Use **Portwood Runner** on the record page. When a related list is too large to merge in one request, for example an Account with 12,000 Opportunities, the runner reads the records in pages of 500 and fills in the loop row in your browser. Keep the page open until the file downloads or is saved to the record. Smaller lists merge on the server as before.
+
+Set the template up like this:
+
+- **Excel:** put `{#Opportunities}` and `{/Opportunities}` in the same worksheet row, for example in its first and last cells, with no other loop in that row. Formulas, totals, merged cells, filters, tables, named ranges and the print area follow the new rows as described above.
+- **PowerPoint:** put the loop in a table row to get one table row per record. A loop inside a text box repeats the text between its tags. The slide repeats until every record fits, with the title and the table's heading rows on each copy and any total row on the last one. Expect many slides: 1,800 records at about 17 rows a slide make more than 100.
+- In the loop row, use plain field tags such as `{Name}` and `{Amount}`. A cell that holds only one number field becomes a real number. `:currency` prints US dollars, and other format suffixes print the raw value; format the cell in Excel instead. Images, nested loops and conditions in the loop row are not filled in.
+
+Tags outside the loop still work. `{Opportunities.totalSize}` and `{COUNT:Opportunities}` print the number of records. `{SUM:Opportunities.Amount}`, `AVG`, `MIN` and `MAX` use the list's own filter. Each of those reads every record, so in a large workbook prefer an Excel formula such as `=SUM(D5:D5)` below the loop row; it grows to cover every row. A chart over the large list counts every related record unless the chart has its own `where=`.
+
+You are done when the file opens and the last record, the totals row and anything below it appear at the bottom of the sheet or table.
+
+If generation stops with a message about the loop row, move the opening and closing tags into one row and remove any second loop from that row. A worksheet holds at most 1,048,576 rows; a larger list is refused before generation starts. This browser path is not available from Flow or Apex.
+
 #### Make a PowerPoint template
 
 1. Add field tags to a copy of a `.pptx` deck.

@@ -424,6 +424,29 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     // strings cost one heap byte per character.
     private static final Long ASYNC_EXCEL_RENUMBER_COPIES = 2;
     private static Boolean compactingExcelSheets = false;
+
+    // Giant-query Office assembly (Excel / PowerPoint), set only for the length of
+    // generateOfficePartsGiantQuery. mergeTemplate lifts the giant loop's row out of
+    // the merge and leaves GIANT_LOOP_PLACEHOLDER; the browser renders the rows.
+    private static final String GIANT_LOOP_PLACEHOLDER = '<!--DOCGEN_GIANT_LOOP_PLACEHOLDER-->';
+    // Excel only: where the loop row stood, between the merge pass and renumbering.
+    private static final String GIANT_EXCEL_ROW_MARKER = '<!--DOCGEN_GIANT_EXCEL_ROWS-->';
+    // Excel only: attribute on the stand-in rows renumbering sees (see expandGiantExcelStubs).
+    private static final String GIANT_EXCEL_STUB_ATTR = ' dgGiantStub="1"';
+    private static final Integer EXCEL_MAX_ROWS = 1048576;
+    private static String giantOfficeRelationship;
+    private static Integer giantOfficeRowCount;
+    private static GiantOfficeCapture giantOfficeCapture;
+
+    /** The giant loop row lifted out of one worksheet or slide. */
+    private class GiantOfficeCapture {
+        String entryName;
+        String bodyXml; // the row, loop tags removed; Excel: renumbered as the first output row
+        Integer declaredRow; // Excel: the row's r attribute in the template
+        Integer startRow; // Excel: output row of the first record
+        Map<String, ExcelSharedFormula> sharedMasters = new Map<String, ExcelSharedFormula>();
+    }
+
     // @TestVisible hook — tests set this to force checkHeapPressure into the pressure branch
     @TestVisible
     private static Boolean forceHeapPressureForTest = false;
@@ -974,6 +997,9 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 if (templateType == 'Word' || templateType == 'PowerPoint') {
                     xml = mergeRunsInTags(xml);
                 }
+                if (templateType == 'PowerPoint') {
+                    xml = captureGiantOfficeLoop(xml, name, 'a:tr');
+                }
                 xml = processXml(xml, recordDataMap);
                 mr.processedXmlEntries.put(name, xml);
                 if (name == 'word/document.xml') {
@@ -1004,6 +1030,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 for (String sheetName : pendingExcelSheets.keySet()) {
                     String xml = pendingExcelSheets.get(sheetName);
                     xml = inlineSharedStrings(xml, sharedStrings);
+                    xml = captureGiantOfficeLoop(xml, sheetName, 'row');
                     currentEntryName = sheetName;
                     Boolean previousCompaction = compactingExcelSheets;
                     compactingExcelSheets = compactAsyncExcel;
@@ -1012,6 +1039,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                     } finally {
                         compactingExcelSheets = previousCompaction;
                     }
+                    xml = expandGiantExcelStubs(xml, sheetName);
                     if (compactAsyncExcel) {
                         checkAsyncExcelRenumberMemory(xml);
                     }
@@ -1019,6 +1047,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                     // reassign them so Excel doesn't flag the sheet as corrupt.
                     List<ExcelRowMap> sheetRowMap = new List<ExcelRowMap>();
                     xml = renumberExcelRows(xml, sheetRowMap);
+                    xml = finishGiantExcelLoop(xml, sheetName, sheetRowMap);
                     if (!sheetRowMap.isEmpty()) {
                         movedSheets.put(sheetName, sheetRowMap[0]);
                     }
@@ -1841,6 +1870,254 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             'placeholder' => placeholder,
             'giantLoopBodyXml' => giantLoopBodyXml
         };
+    }
+
+    /**
+     * Giant Query parts for Excel and PowerPoint, the counterpart of
+     * generateDocumentPartsGiantQuery (Word). The template merges as usual,
+     * except that the row holding {#giantRelationshipName} (a worksheet <row>,
+     * or a slide table <a:tr>) is lifted out and replaced with a placeholder.
+     * The browser pages through the child records, renders one row per record
+     * from giantLoopBodyXml and injects them at the placeholder, so the record
+     * rows never pass through Apex heap.
+     *
+     * Excel: rows below the loop, totals formulas, merged cells, tables, defined
+     * names, print areas and the sheet dimension must account for every record
+     * row. The loop row is stood in for by rowCount one-tag rows while the
+     * existing renumbering runs, so all of that moves exactly as it does for a
+     * real merge of rowCount records. giantLoopBodyXml is then the first output
+     * row (row giantStartRow), formulas already remapped; record k is that row
+     * filled down k rows.
+     *
+     * @param rowCount Number of records the client will render (Excel only)
+     * @return generateDocumentParts' map plus placeholder, giantEntryName,
+     *         giantLoopBodyXml and, for Excel, giantStartRow and giantRowCount
+     */
+    public static Map<String, Object> generateOfficePartsGiantQuery(
+        Id templateId,
+        Id recordId,
+        String giantRelationshipName,
+        Integer rowCount
+    ) {
+        if (String.isBlank(giantRelationshipName)) {
+            throw new DocGenException('A relationship name is required for large-dataset generation.');
+        }
+        Integer rows = (rowCount == null || rowCount < 1) ? 1 : rowCount;
+        if (rows > EXCEL_MAX_ROWS) {
+            throw new DocGenException(
+                rows + ' records is more than an Excel worksheet can hold (' + EXCEL_MAX_ROWS + ' rows).'
+            );
+        }
+        giantOfficeRelationship = giantRelationshipName;
+        giantOfficeRowCount = rows;
+        giantOfficeCapture = null;
+        // The browser renders this relationship's rows, so don't load them here: at
+        // 12,000 rows that read was most of the call's CPU time and heap. Tags outside
+        // the loop still resolve: {Rel.totalSize} and {COUNT:Rel} from rowCount,
+        // {SUM/AVG/MIN/MAX:Rel.Field} from a one-field query (see resolveAggregate).
+        DocGenDataRetriever.deferChildRelationship(giantRelationshipName, rows);
+        try {
+            Map<String, Object> parts = generateDocumentParts(templateId, recordId);
+            String templateType = (String) parts.get('templateType');
+            if (templateType != 'Excel' && templateType != 'PowerPoint') {
+                throw new DocGenException(
+                    'Large-dataset Office generation supports Excel and PowerPoint templates only.'
+                );
+            }
+            GiantOfficeCapture cap = giantOfficeCapture;
+            Map<String, String> allXmlParts = (Map<String, String>) parts.get('allXmlParts');
+            String entryXml = (cap == null || allXmlParts == null) ? null : allXmlParts.get(cap.entryName);
+            if (cap == null || entryXml == null || !entryXml.contains(GIANT_LOOP_PLACEHOLDER)) {
+                String fix = templateType == 'Excel'
+                    ? 'Put {#' +
+                      giantRelationshipName +
+                      '} and {/' +
+                      giantRelationshipName +
+                      '} in the same worksheet row (for example its first and last cell), with no other loop in that row.'
+                    : 'Make sure the slides contain a matching {#' +
+                      giantRelationshipName +
+                      '} … {/' +
+                      giantRelationshipName +
+                      '} pair.';
+                throw new DocGenException(
+                    'This record has too many ' +
+                        giantRelationshipName +
+                        ' records to generate in one pass, and the template\'s {#' +
+                        giantRelationshipName +
+                        '} loop could not be split into chunks. ' +
+                        fix
+                );
+            }
+            if (templateType == 'Excel' && cap.startRow + rows - 1 > EXCEL_MAX_ROWS) {
+                throw new DocGenException(
+                    rows +
+                        ' records starting at row ' +
+                        cap.startRow +
+                        ' would pass the last row an Excel worksheet can hold (' +
+                        EXCEL_MAX_ROWS +
+                        ').'
+                );
+            }
+            parts.put('placeholder', GIANT_LOOP_PLACEHOLDER);
+            parts.put('giantEntryName', cap.entryName);
+            parts.put('giantLoopBodyXml', cap.bodyXml);
+            parts.put('giantStartRow', cap.startRow);
+            parts.put('giantRowCount', rows);
+            return parts;
+        } finally {
+            giantOfficeRelationship = null;
+            giantOfficeRowCount = null;
+            giantOfficeCapture = null;
+            DocGenDataRetriever.clearDeferredChildRelationship();
+        }
+    }
+
+    /**
+     * Giant-query Office mode only: lifts the first row (containerTag 'row' for a
+     * worksheet, 'a:tr' for a slide table) that holds the whole
+     * {#giantOfficeRelationship}...{/…} section out of xml, keeping it, loop tags
+     * removed, as the row the browser renders per record. Excel gets
+     * GIANT_EXCEL_ROW_MARKER in its place, PowerPoint the final placeholder.
+     * Returns xml unchanged outside giant mode, once a row has been captured, or
+     * when the section does not sit alone in one row.
+     */
+    private static String captureGiantOfficeLoop(String xml, String entryName, String containerTag) {
+        if (giantOfficeRelationship == null || giantOfficeCapture != null || String.isBlank(xml)) {
+            return xml;
+        }
+        String rel = giantOfficeRelationship;
+        String openTag = '{#' + rel + '}';
+        Integer openIdx = xml.indexOf(openTag);
+        if (openIdx == -1) {
+            Integer[] wsHit = findLoopOpenTag(xml, rel);
+            if (wsHit == null) {
+                return xml;
+            }
+            openIdx = wsHit[0];
+            openTag = xml.substring(wsHit[0], wsHit[1]);
+        }
+        Integer sectionEnd = findBalancedEnd(xml, openIdx + openTag.length(), rel);
+        if (sectionEnd == -1) {
+            return xml;
+        }
+        Integer closeTagEnd = xml.indexOf('}', sectionEnd) + 1;
+        String closeTag = xml.substring(sectionEnd, closeTagEnd);
+
+        String closeContainer = '</' + containerTag + '>';
+        Integer rowStart = lastIndexOfTagStart(xml, containerTag, openIdx);
+        Integer rowEnd = rowStart == -1 ? -1 : xml.indexOf(closeContainer, rowStart);
+        Boolean inRow = rowStart != -1 && rowEnd != -1 && rowEnd >= closeTagEnd;
+        if (inRow) {
+            inRow = !xml.substring(rowStart, openIdx).contains(closeContainer);
+        }
+        if (inRow) {
+            // Same rule as the sync row auto-expand: the loop must be the row's only
+            // section, or the row is not a per-record row.
+            String outside =
+                xml.substring(rowStart, openIdx) + xml.substring(closeTagEnd, rowEnd + closeContainer.length());
+            inRow = !(outside.contains('{#') || outside.contains('{^') || outside.contains('{/'));
+        }
+        if (!inRow) {
+            if (containerTag != 'a:tr') {
+                return xml; // a worksheet loop must own its row, or rows can't be numbered
+            }
+            // Slide loop outside a table (e.g. {#Contacts}{Name}, {/Contacts} in a text
+            // box): the sync path repeats the span between the tags, so do the same.
+            GiantOfficeCapture inline = new GiantOfficeCapture();
+            inline.entryName = entryName;
+            inline.bodyXml = xml.substring(openIdx + openTag.length(), sectionEnd);
+            giantOfficeCapture = inline;
+            return xml.substring(0, openIdx) + GIANT_LOOP_PLACEHOLDER + xml.substring(closeTagEnd);
+        }
+        Integer rowFullEnd = rowEnd + closeContainer.length();
+        String body = xml.substring(rowStart, rowFullEnd).replace(openTag, '').replace(closeTag, '');
+
+        GiantOfficeCapture cap = new GiantOfficeCapture();
+        cap.entryName = entryName;
+        String marker;
+        if (containerTag == 'row') {
+            Integer openEnd = xml.indexOf('>', rowStart);
+            String declared = excelAttr(xml.substring(rowStart, openEnd), 'r');
+            if (declared == null || !declared.isNumeric()) {
+                return xml; // no r attribute: nothing to anchor renumbering to
+            }
+            cap.declaredRow = Integer.valueOf(declared);
+            collectGiantSharedMasters(xml, cap.sharedMasters);
+            marker = GIANT_EXCEL_ROW_MARKER;
+        } else {
+            body = stripDrawingMlRowIds(body);
+            marker = GIANT_LOOP_PLACEHOLDER;
+        }
+        cap.bodyXml = body;
+        giantOfficeCapture = cap;
+        return xml.substring(0, rowStart) + marker + xml.substring(rowFullEnd);
+    }
+
+    /** Shared-formula masters of every template row, so a dependent in the loop row can be expanded. */
+    private static void collectGiantSharedMasters(String xml, Map<String, ExcelSharedFormula> masters) {
+        if (!xml.contains('t="shared"')) {
+            return;
+        }
+        Integer cursor = 0;
+        while (true) {
+            Integer rowStart = xml.indexOf('<row', cursor);
+            Integer rowEnd = rowStart == -1 ? -1 : xml.indexOf('</row>', rowStart);
+            if (rowEnd == -1) {
+                return;
+            }
+            String rowXml = xml.substring(rowStart, rowEnd + 6);
+            if (rowXml.contains('t="shared"')) {
+                collectSharedFormulaMasters(rowXml, masters);
+            }
+            cursor = rowEnd + 6;
+        }
+    }
+
+    /**
+     * Giant-query Excel: puts one bare row per record where the loop row stood,
+     * all declaring the template row's index, just as loop expansion clones
+     * would. renumberExcelRows then moves everything below the loop, and extends
+     * totals, merges, tables and defined names, exactly as for a real merge.
+     */
+    private static String expandGiantExcelStubs(String xml, String sheetName) {
+        GiantOfficeCapture cap = giantOfficeCapture;
+        if (cap == null || cap.entryName != sheetName || xml == null || !xml.contains(GIANT_EXCEL_ROW_MARKER)) {
+            return xml;
+        }
+        String stub = '<row r="' + cap.declaredRow + '"' + GIANT_EXCEL_STUB_ATTR + '/>';
+        return xml.replace(GIANT_EXCEL_ROW_MARKER, stub.repeat(giantOfficeRowCount));
+    }
+
+    /**
+     * Giant-query Excel, after renumbering: swaps the stand-in rows for the
+     * placeholder and turns the captured loop row into the first output row,
+     * at the stand-ins' first row number with its formulas remapped against the
+     * sheet's final layout.
+     */
+    private static String finishGiantExcelLoop(String xml, String sheetName, List<ExcelRowMap> sheetRowMap) {
+        GiantOfficeCapture cap = giantOfficeCapture;
+        if (cap == null || cap.entryName != sheetName || xml == null) {
+            return xml;
+        }
+        Integer firstAttr = xml.indexOf(GIANT_EXCEL_STUB_ATTR);
+        if (firstAttr == -1) {
+            return xml;
+        }
+        Integer firstStart = xml.lastIndexOf('<row', firstAttr);
+        Integer lastAttr = xml.lastIndexOf(GIANT_EXCEL_STUB_ATTR);
+        Integer lastEnd = xml.indexOf('/>', lastAttr) + 2;
+        String firstRowNumber = excelAttr(xml.substring(firstStart, firstAttr), 'r');
+        cap.startRow = firstRowNumber == null ? cap.declaredRow : Integer.valueOf(firstRowNumber);
+
+        ExcelRowMap rowMap = sheetRowMap.isEmpty() ? new ExcelRowMap() : sheetRowMap[0];
+        String body = cap.bodyXml;
+        if (body.contains('<f')) {
+            body = remapExcelRowFormulas(body, cap.declaredRow, cap.startRow, rowMap, cap.sharedMasters);
+        }
+        body = body.replaceFirst('(<row[^>]*\\br=")\\d+(")', '$1' + cap.startRow + '$2');
+        body = body.replaceAll('(<c[^>]*\\br="[A-Z]+)\\d+(")', '$1' + cap.startRow + '$2');
+        cap.bodyXml = body;
+        return xml.substring(0, firstStart) + GIANT_LOOP_PLACEHOLDER + xml.substring(lastEnd);
     }
 
     /**
@@ -5841,6 +6118,11 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             }
             if (v instanceof Map<String, Object>) {
                 Map<String, Object> mv = (Map<String, Object>) v;
+                // Giant Query stand-in: rows not loaded, totalSize is the real count.
+                if (DocGenDataRetriever.isDeferredWrapper(mv)) {
+                    Object total = mv.get('totalSize');
+                    return total != null && Integer.valueOf(String.valueOf(total)) > 0;
+                }
                 // {records:[…], totalSize:N} wrapper — truthy when non-empty
                 if (mv.containsKey('records') && mv.get('records') instanceof List<Object>) {
                     return !((List<Object>) mv.get('records')).isEmpty();
@@ -8543,11 +8825,19 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             listName = path;
         }
 
+        // Excel/PowerPoint Giant Query: this relationship's rows were not loaded (the
+        // browser renders them). Its stand-in carries the real row count.
+        Object listValue = resolveValue(data, listName);
+        Boolean deferred = DocGenDataRetriever.isDeferredWrapper(listValue);
+
         // COUNT doesn't require a field
         if (fn == 'COUNT' && fieldName == null) {
             List<Object> records = getChildRecords(data, listName);
             Integer countNum;
-            if (records != null) {
+            if (deferred) {
+                Object total = ((Map<String, Object>) listValue).get('totalSize');
+                countNum = total == null ? 0 : Integer.valueOf(String.valueOf(total));
+            } else if (records != null) {
                 countNum = records.size();
             } else {
                 // Relationship not pre-loaded — try SOQL COUNT() fallback (mirrors
@@ -8572,6 +8862,18 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         // retains its own WHERE, ordering, and limit. The remaining field path
         // can still be a scalar lookup such as Product2.ListPrice__c.
         List<Object> records = getChildRecords(data, listName);
+        Boolean wantsIso = DocGenCurrency.isCurrencyFormat(numberFormat) && DocGenCurrency.isMultiCurrency();
+        if (deferred) {
+            // Read just this field, with the relationship's own WHERE/ORDER BY/LIMIT,
+            // and feed the rows through the same calculation below.
+            String isoField = wantsIso ? currencyIsoSourceField(numberFormat) : null;
+            List<Object> column = DocGenDataRetriever.loadDeferredChildColumn(
+                listName,
+                fieldName,
+                isoField == null ? new List<String>() : new List<String>{ isoField }
+            );
+            records = column == null ? new List<Object>() : column;
+        }
         Integer nextDot = fieldName.indexOf('.');
         while (records != null && !records.isEmpty() && nextDot > 0) {
             String remaining = fieldName.substring(nextDot + 1);
@@ -8594,7 +8896,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         // populated for currency-formatted aggregates in multi-currency orgs — see
         // applyCurrencySemantics below.
         List<String> rowIsos = new List<String>();
-        Boolean trackCurrency = DocGenCurrency.isCurrencyFormat(numberFormat) && DocGenCurrency.isMultiCurrency();
+        Boolean trackCurrency = wantsIso;
         String isoSourceField = trackCurrency ? currencyIsoSourceField(numberFormat) : null;
 
         for (Object item : records) {

@@ -93,6 +93,7 @@
         <members>DocGenFontTest</members>
         <members>DocGenFontTestData</members>
         <members>DocGenGettingStartedController</members>
+        <members>DocGenGiantOfficeTest</members>
         <members>DocGenGiantQueryAssembler</members>
         <members>DocGenGiantQueryBatch</members>
         <members>DocGenGiantQueryFlowAction</members>

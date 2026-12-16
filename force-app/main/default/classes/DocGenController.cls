@@ -1652,6 +1652,33 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
     }
 
     /**
+     * Giant Query parts for Excel and PowerPoint templates: the merged workbook or
+     * deck with the giant loop's row replaced by a placeholder, plus that row for
+     * the browser to render once per child record. See
+     * DocGenService.generateOfficePartsGiantQuery.
+     * @param rowCount Number of child records the client fetched and will render
+     */
+    @AuraEnabled
+    public static Map<String, Object> generateOfficePartsGiantQuery(
+        Id templateId,
+        Id recordId,
+        String giantRelationshipName,
+        Integer rowCount
+    ) {
+        // CxSAST: SOQL injection — giantRelationshipName is not used in SOQL; it only locates the loop tag in the template XML
+        try {
+            return DocGenService.generateOfficePartsGiantQuery(
+                templateId,
+                recordId,
+                String.escapeSingleQuotes(giantRelationshipName),
+                rowCount
+            );
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error generating large-dataset document parts.');
+        }
+    }
+
+    /**
      * Deletes the fragment ContentVersions for a Giant Query job after client-side
      * DOCX assembly is complete. Cleans up intermediate storage.
      * @param jobId The DocGen_Job__c record ID
