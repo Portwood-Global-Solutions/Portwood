@@ -4,6 +4,7 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
     private Id templateId;
     private String baseObject;
     private String queryConfig;
+    private String outputFormat;
     private Boolean hasChartTags;
     private Integer total;
     private Integer successes = 0;
@@ -19,7 +20,13 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
         Id userId = UserInfo.getUserId();
         /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Job__c> jobs = [
-            SELECT Template__c, Template__r.Base_Object_API__c, Template__r.Query_Config__c, Total_Records__c
+            SELECT
+                Template__c,
+                Template__r.Base_Object_API__c,
+                Template__r.Query_Config__c,
+                Template__r.Type__c,
+                Template__r.Output_Format__c,
+                Total_Records__c
             FROM DocGen_Job__c
             WHERE
                 Id = :jobId
@@ -37,6 +44,9 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
         templateId = job.Template__c;
         baseObject = job.Template__r.Base_Object_API__c;
         queryConfig = job.Template__r.Query_Config__c;
+        outputFormat = DocGenBrowserPdf.isWordOutput(job.Template__r.Type__c, job.Template__r.Output_Format__c)
+            ? 'Word'
+            : 'PDF';
         total = DocGenBrowserPdf.count(job.Total_Records__c);
         successes = countSaved();
         try {
@@ -120,7 +130,9 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
                     errors.add(
                         'Source ' +
                             (firstOrdinal + index) +
-                            ': PDF exceeds the 5.5 MiB per-source limit for browser downloads.'
+                            ': ' +
+                            (outputFormat == 'Word' ? 'DOCX' : 'PDF') +
+                            ' exceeds the 5.5 MiB per-source limit for browser downloads.'
                     );
                     continue;
                 }
@@ -132,7 +144,13 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
                     stagedBytes = 0;
                 }
             } catch (Exception e) {
-                errors.add('Source ' + (firstOrdinal + index) + ': PDF rendering failed.');
+                errors.add(
+                    'Source ' +
+                        (firstOrdinal + index) +
+                        ': ' +
+                        (outputFormat == 'Word' ? 'Word' : 'PDF') +
+                        ' rendering failed.'
+                );
             }
         }
         saveFiles(files, indexes, pins, firstOrdinal, errors);
@@ -196,16 +214,23 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
                     DocGenService.beginChartContext(chartImages);
                 }
             }
-            Map<String, Object> result = DocGenService.generatePdfBlobFromData(templateId, recordId, recordData);
-            Blob pdf = (Blob) result.get('blob');
-            if (pdf == null || pdf.size() == 0) {
-                throw new DocGenException('The renderer returned an empty PDF.');
+            Boolean isWord = outputFormat == 'Word';
+            Map<String, Object> result = isWord
+                ? DocGenService.generateDocxBlobFromData(templateId, recordId, recordData)
+                : DocGenService.generatePdfBlobFromData(templateId, recordId, recordData);
+            Blob rendered = (Blob) result.get('blob');
+            if (rendered == null || rendered.size() == 0) {
+                throw new DocGenException('The renderer returned an empty ' + (isWord ? 'Word document.' : 'PDF.'));
             }
-            String title = 'Portwood bulk PDF ' + jobId + ' ' + String.valueOf(ordinal).leftPad(6, '0');
+            String title =
+                (isWord ? 'Portwood bulk Word ' : 'Portwood bulk PDF ') +
+                jobId +
+                ' ' +
+                String.valueOf(ordinal).leftPad(6, '0');
             return new ContentVersion(
                 Title = title,
-                PathOnClient = title + '.pdf',
-                VersionData = pdf,
+                PathOnClient = title + (isWord ? '.docx' : '.pdf'),
+                VersionData = rendered,
                 SharingPrivacy = 'P',
                 SharingOption = 'R',
                 IsMajorVersion = true
@@ -367,12 +392,12 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
                             }
                         )
                     );
-                    notification.setTitle('Portwood: bulk PDF ready to download');
-                    notification.setBody(total + ' documents are ready. Tap to open the combined PDF download.');
+                    notification.setTitle('Portwood: bulk document ready to download');
+                    notification.setBody(total + ' documents are ready. Tap to open the combined download.');
                     notification.send(new Set<String>{ UserInfo.getUserId() });
                 }
             } catch (Exception e) {
-                System.debug(LoggingLevel.WARN, 'Could not deliver the bulk PDF notification.');
+                System.debug(LoggingLevel.WARN, 'Could not deliver the bulk download notification.');
             }
         }
     }

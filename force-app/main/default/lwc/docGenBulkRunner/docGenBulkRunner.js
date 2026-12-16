@@ -383,17 +383,28 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
             { label: 'Combined + Individual', value: 'both' }
         ];
         if (this.supportsBrowserMerge) {
-            options.push({ label: 'Merge PDFs in Browser', value: BROWSER_MERGE_MODE });
+            options.push({ label: 'Merge in Browser', value: BROWSER_MERGE_MODE });
         }
         return options;
     }
 
+    _isWordNativeTemplate(template) {
+        return (
+            template?.[TEMPLATE_TYPE_FIELD.fieldApiName] === 'Word' &&
+            template?.[OUT_FMT_FIELD.fieldApiName] === 'Native'
+        );
+    }
+
+    get isWordOutputSelected() {
+        return this._isWordNativeTemplate(this._templateDataMap[this.selectedTemplateId]);
+    }
+
     get supportsBrowserMerge() {
         const template = this._templateDataMap[this.selectedTemplateId];
-        return (
-            template?.[OUT_FMT_FIELD.fieldApiName] === 'PDF' &&
-            BROWSER_PDF_TEMPLATE_TYPES.includes(template[TEMPLATE_TYPE_FIELD.fieldApiName])
-        );
+        if (!template) return false;
+        const format = template[OUT_FMT_FIELD.fieldApiName];
+        const type = template[TEMPLATE_TYPE_FIELD.fieldApiName];
+        return (format === 'PDF' && BROWSER_PDF_TEMPLATE_TYPES.includes(type)) || this._isWordNativeTemplate(template);
     }
 
     get browserMerge() {
@@ -422,7 +433,7 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
     @track duplexPadding = false;
 
     get showDuplexPadding() {
-        return this.mergePdf || this.browserMerge;
+        return this.mergePdf || (this.browserMerge && !this.isWordOutputSelected);
     }
 
     handleDuplexPaddingChange(event) {
@@ -473,13 +484,16 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
         const status = job[JOB_STATUS_FIELD.fieldApiName];
         const success = job[JOB_SUCCESS_FIELD.fieldApiName] || 0;
         const total = job[JOB_TOTAL_FIELD.fieldApiName] || 0;
+        const isWord = this._isWordNativeTemplate(job.Template__r);
         return {
             downloadReady:
                 status === 'Completed' && success > 0 && success === total && !job[JOB_ERROR_FIELD.fieldApiName],
             retryReady:
                 total > 0 &&
                 job.CreatedById === CURRENT_USER_ID &&
-                (status === 'Failed' || status === 'Completed with Errors')
+                (status === 'Failed' || status === 'Completed with Errors'),
+            downloadLabel: isWord ? 'Download merged Word' : 'Download merged PDF',
+            retryLabel: isWord ? 'Retry missing docs' : 'Retry missing PDFs'
         };
     }
 

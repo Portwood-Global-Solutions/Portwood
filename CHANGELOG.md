@@ -530,6 +530,18 @@ correct a field or some wording by hand before turning it into a PDF.
       12,004 for the 12,000-record workbook.
       [Issue #733](https://github.com/Portwood-Global-Solutions/Portwood/issues/733)
 
+## Unreleased
+
+### Added
+
+- **Browser-merged bulk Word (`.docx`) documents and unified Merge in Browser option (#736).**
+  Bulk Generation and the **Generate Bulk Documents** Flow action now rename **Merge PDFs in Browser**
+  to **Merge in Browser** across both PDF-output templates and native Word (`.docx`) templates.
+  When a Word template whose **Output Format** is **Native (.docx / .pptx)** runs with **Merge in Browser**, Portwood
+  renders each record into a private standalone `.docx` file and assembles one combined `.docx`
+  download directly in the user's browser with page breaks between records, deduplicated media, and
+  remapped relationships — without changing existing PDF merge behavior or package API names.
+
 ## v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows
 
 Released 2026-12-05 · `04tVx000001GPRhIAO` (build 3.66.0-1) · ancestor 3.65.0-1 · 80% package coverage

@@ -1858,7 +1858,9 @@ public with sharing class DocGenBulkController {
                 Error_Count__c,
                 Total_Records__c,
                 Error_Log__c,
-                Browser_Merge__c
+                Browser_Merge__c,
+                Template__r.Type__c,
+                Template__r.Output_Format__c
             FROM DocGen_Job__c
             WHERE Id = :jobId
             WITH SYSTEM_MODE
@@ -1903,6 +1905,7 @@ public with sharing class DocGenBulkController {
                 Total_Records__c,
                 CreatedDate,
                 Template__r.Name,
+                Template__r.Type__c,
                 Template__r.Output_Format__c
             FROM DocGen_Job__c
             WITH SYSTEM_MODE

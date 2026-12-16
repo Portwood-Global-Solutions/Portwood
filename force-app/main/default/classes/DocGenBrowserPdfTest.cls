@@ -302,4 +302,123 @@ private class DocGenBrowserPdfTest {
             'No File should be attached to the source record.'
         );
     }
+
+    private static DocGen_Template__c makeWordTemplate(String outputFormat) {
+        DocGen_Template__c wordTpl = new DocGen_Template__c(
+            Name = 'Browser Word Test ' + outputFormat,
+            Type__c = 'Word',
+            Output_Format__c = outputFormat,
+            Base_Object_API__c = 'Account',
+            Query_Config__c = 'Name',
+            Is_Active__c = true
+        );
+        insert wordTpl;
+        ContentVersion docx = TestDataFactory.createValidDocxFile(
+            wordTpl.Id,
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+                '<w:body><w:p><w:r><w:t>Letter for {Name}</w:t></w:r></w:p></w:body></w:document>'
+        );
+        insert new DocGen_Template_Version__c(
+            Template__c = wordTpl.Id,
+            Content_Version_Id__c = docx.Id,
+            Is_Active__c = true
+        );
+        return wordTpl;
+    }
+
+    @IsTest
+    static void submitWordOutputTemplateAcceptsWordAndIgnoresDuplexPadding() {
+        DocGen_Template__c wordTpl = makeWordTemplate('Native');
+        DocGen_Template__c unsupported = new DocGen_Template__c(
+            Name = 'Unsupported Excel Template',
+            Type__c = 'Excel',
+            Output_Format__c = 'Native',
+            Base_Object_API__c = 'Account',
+            Query_Config__c = 'Name',
+            Is_Active__c = true
+        );
+        insert unsupported;
+
+        Test.startTest();
+        Id jobId = DocGenBrowserPdf.submit(wordTpl.Id, null, 'Donor Word Batch', 10, 'Name ASC', true);
+        Boolean rejectedExcel = false;
+        try {
+            DocGenBrowserPdf.submit(unsupported.Id, null, 'Excel Batch', 10, null, false);
+        } catch (DocGenException e) {
+            rejectedExcel = e.getMessage().contains('PDF') || e.getMessage().contains('Word');
+        }
+        Test.stopTest();
+
+        System.assert(rejectedExcel, 'Excel templates must be rejected from browser merge.');
+        DocGen_Job__c job = [
+            SELECT Browser_Merge__c, Duplex_Padding__c
+            FROM DocGen_Job__c
+            WHERE Id = :jobId
+        ];
+        System.assertEquals(true, job.Browser_Merge__c);
+        System.assertEquals(false, job.Duplex_Padding__c, 'Duplex padding only applies to PDF browser merge.');
+
+        DocGenBrowserPdf.JobDescription details = DocGenBrowserPdf.describe(jobId);
+        System.assertEquals('Word', details.outputFormat);
+        System.assertEquals('Donor Word Batch.docx', details.filename);
+        System.assertEquals(false, details.duplexPadding);
+    }
+
+    @IsTest
+    static void rendersWordOutputTemplateIntoStandalonePrivateDocxAndServesSources() {
+        DocGen_Template__c wordTpl = makeWordTemplate('Native');
+        DocGen_Job__c job = new DocGen_Job__c(
+            Template__c = wordTpl.Id,
+            Label__c = 'Word Letters',
+            Status__c = 'Processing',
+            Browser_Merge__c = true,
+            Browser_Revision__c = REVISION,
+            Total_Records__c = 2,
+            Success_Count__c = 0,
+            Error_Count__c = 0
+        );
+        insert job;
+        List<Account> accounts = [SELECT Id, Name FROM Account ORDER BY Name ASC];
+        insert block(job.Id, 1, new List<Id>{ accounts[0].Id, accounts[1].Id }, new List<Id>{ null, null }, 0);
+
+        Test.startTest();
+        Id batchId = Database.executeBatch(new DocGenBrowserPdfBatch(job.Id), 1);
+        update new DocGen_Job__c(Id = job.Id, Browser_Batch_Id__c = String.valueOf(batchId));
+        Test.stopTest();
+
+        DocGenBrowserPdf.JobDescription details = DocGenBrowserPdf.describe(job.Id);
+        System.assertEquals('Completed', details.status);
+        System.assertEquals(true, details.ready);
+        System.assertEquals('Word', details.outputFormat);
+        System.assertEquals('Word Letters.docx', details.filename);
+        System.assertEquals(2, details.successCount);
+
+        DocGenBrowserPdf.ManifestPage page = DocGenBrowserPdf.getManifestPage(job.Id, REVISION, 0);
+        System.assertEquals(2, page.sources.size());
+
+        List<ContentVersion> versions = [
+            SELECT Id, FileExtension, SharingPrivacy, SharingOption, FirstPublishLocationId
+            FROM ContentVersion
+            WHERE Id IN :new List<Id>{ page.sources[0].versionId, page.sources[1].versionId }
+        ];
+        System.assertEquals(2, versions.size());
+        for (ContentVersion cv : versions) {
+            System.assertEquals('docx', cv.FileExtension);
+            System.assertEquals('P', cv.SharingPrivacy);
+            System.assertEquals('R', cv.SharingOption);
+            System.assertNotEquals(job.Id, cv.FirstPublishLocationId);
+        }
+
+        List<String> payloads = DocGenBrowserPdf.getSources(job.Id, REVISION, new List<Integer>{ 1, 2 });
+        System.assertEquals(2, payloads.size());
+        for (Integer i = 0; i < payloads.size(); i++) {
+            Compression.ZipReader zr = new Compression.ZipReader(EncodingUtil.base64Decode(payloads[i]));
+            Blob docXml = zr.getEntry('word/document.xml').getContent();
+            System.assert(
+                docXml.toString().contains('Letter for ' + accounts[i].Name),
+                'Merged DOCX payload should contain the record name: ' + accounts[i].Name
+            );
+        }
+    }
 }
