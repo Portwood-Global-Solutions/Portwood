@@ -51,6 +51,7 @@ private class DocGenBulkFlowActionTest {
         request.templateId = template.Id;
         request.queryCondition = 'Name = \'Test Account 1\'';
         request.browserMerge = true;
+        request.combinedPdfOnly = false;
         request.sortOrder = 'Name ASC';
         DocGenBulkFlowAction.Response response = DocGenBulkFlowAction.generateBulkDocuments(
             new List<DocGenBulkFlowAction.Request>{ request }
@@ -62,6 +63,36 @@ private class DocGenBulkFlowActionTest {
         DocGen_Job__c job = [SELECT Browser_Merge__c, Merged_PDF_CV__c FROM DocGen_Job__c WHERE Id = :response.jobId];
         System.assertEquals(true, job.Browser_Merge__c);
         System.assertEquals(null, job.Merged_PDF_CV__c);
+    }
+
+    @IsTest
+    static void browserMergeRejectsIndividualFilesWithoutStartingAJob() {
+        DocGen_Template__c template = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        template.Type__c = 'HTML';
+        template.Output_Format__c = 'PDF';
+        template.Is_Active__c = true;
+        update template;
+
+        DocGenBulkFlowAction.Request request = new DocGenBulkFlowAction.Request();
+        request.templateId = template.Id;
+        request.queryCondition = 'Name = \'Test Account 1\'';
+        request.browserMerge = true;
+        request.keepIndividualFiles = true;
+        request.combinedPdfOnly = false;
+        Integer jobsBefore = [SELECT COUNT() FROM DocGen_Job__c];
+
+        Test.startTest();
+        List<DocGenBulkFlowAction.Response> responses = DocGenBulkFlowAction.generateBulkDocuments(
+            new List<DocGenBulkFlowAction.Request>{ request }
+        );
+        Test.stopTest();
+
+        System.assertEquals(1, responses.size());
+        System.assertEquals(false, responses[0].success);
+        System.assert(responses[0].errorMessage.contains('Merge PDFs in Browser to False'));
+        System.assertEquals(null, responses[0].jobId);
+        System.assertEquals(null, responses[0].downloadUrl);
+        System.assertEquals(jobsBefore, [SELECT COUNT() FROM DocGen_Job__c], 'No job should be started');
     }
 
     @IsTest
