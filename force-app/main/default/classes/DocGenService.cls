@@ -4731,6 +4731,11 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         String output = '';
         Integer len = xml.length();
         Integer cursor = 0;
+        // Where each stretch of text copied unchanged starts, in the template and in the
+        // output. A loop that repeats its whole container uses these to find the output
+        // offset of the container start when merge tags were resolved in between.
+        List<Integer> verbatimXmlStarts = new List<Integer>();
+        List<Integer> verbatimOutputStarts = new List<Integer>();
 
         while (cursor < len) {
             Integer nextTag = xml.indexOf('{', cursor);
@@ -4738,6 +4743,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 output += xml.substring(cursor);
                 break;
             }
+            verbatimXmlStarts.add(cursor);
+            verbatimOutputStarts.add(output.length());
             output += xml.substring(cursor, nextTag);
             cursor = nextTag;
 
@@ -5075,10 +5082,42 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                             }
                         }
 
+                        // Merge tags between the container start and this opener, such as
+                        // {LastName} in `{#Contacts}{LastName} | {#Cases}{Subject}{/Cases}`, sit
+                        // outside this section and were already resolved into the output, so
+                        // the output no longer mirrors the template there. Keep that resolved
+                        // text as the start of every repeat instead of re-merging it against
+                        // each item (which blanked it) or cutting the output by template length
+                        // (which threw "internal overlap" or left broken XML).
+                        String containerPrefix = null;
+                        if (
+                            chosenContainerStart != -1 &&
+                            chosenContainerEnd != -1 &&
+                            chosenContainerStart < verbatimXmlStarts[verbatimXmlStarts.size() - 1]
+                        ) {
+                            Integer prefixOutputStart = verbatimOutputOffset(
+                                xml,
+                                verbatimXmlStarts,
+                                verbatimOutputStarts,
+                                chosenContainerStart
+                            );
+                            if (prefixOutputStart == -1) {
+                                // The container starts inside text a tag produced: repeat
+                                // only the section content, as when no container applies.
+                                chosenContainerStart = -1;
+                                chosenContainerEnd = -1;
+                            } else {
+                                containerPrefix = output.substring(prefixOutputStart);
+                                output = output.substring(0, prefixOutputStart);
+                            }
+                        }
+
                         if (chosenContainerStart != -1 && chosenContainerEnd != -1) {
                             contentStart = chosenContainerStart;
                             contentEnd = chosenContainerEnd;
-                            innerXml = xml.substring(contentStart, contentEnd);
+                            innerXml = containerPrefix == null
+                                ? xml.substring(contentStart, contentEnd)
+                                : xml.substring(tagClose + 1, contentEnd);
 
                             // Cloned DrawingML rows would repeat the row's <a16:rowId>
                             // change-tracking extension. It is an optional Microsoft
@@ -5096,7 +5135,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                             innerXml = innerXml.replace(endTagFull, '');
 
                             // Backtrack output to remove already-emitted prefix for chosen container.
-                            Integer overlap = cursor - contentStart;
+                            // A container prefix was already cut from the output above.
+                            Integer overlap = containerPrefix == null ? cursor - contentStart : 0;
                             if (overlap > 0) {
                                 Integer outputLength = output.length();
                                 if (overlap > outputLength) {
@@ -5160,6 +5200,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                         Object val = resolveValue(data, key);
                         String sectionResult = '';
                         Boolean isTruthy = false;
+                        Boolean prefixedRepeats = false;
                         if (val instanceof Boolean && (Boolean) val) {
                             isTruthy = true;
                             sectionResult = processXml(trueBranch, data);
@@ -5190,6 +5231,10 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                                 for (Object item : records) {
                                     if (item instanceof Map<String, Object>) {
                                         rowNumber++;
+                                        if (containerPrefix != null) {
+                                            sectionResult += containerPrefix;
+                                            prefixedRepeats = true;
+                                        }
                                         sectionResult += processXml(
                                             trueBranch,
                                             rowContext((Map<String, Object>) item, wantsRowNumber, rowNumber)
@@ -5230,6 +5275,10 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                             for (Object item : listVal) {
                                 if (item instanceof Map<String, Object>) {
                                     rowNumber++;
+                                    if (containerPrefix != null) {
+                                        sectionResult += containerPrefix;
+                                        prefixedRepeats = true;
+                                    }
                                     sectionResult += processXml(
                                         trueBranch,
                                         rowContext((Map<String, Object>) item, wantsRowNumber, rowNumber)
@@ -5256,6 +5305,16 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
 
                         if (!isTruthy && elseBranch != null) {
                             sectionResult = processXml(elseBranch, data);
+                        }
+                        if (containerPrefix != null && !prefixedRepeats) {
+                            // A single-shot section or else branch gets the prefix once. With
+                            // nothing to render, the text outside the section stays: the prefix,
+                            // then the container's markup after the closing tag.
+                            sectionResult =
+                                containerPrefix +
+                                (sectionResult.length() > 0
+                                    ? sectionResult
+                                    : processXml(xml.substring(closeTagEnd + 1, contentEnd), data));
                         }
                         if (compactingExcelSheets && currentTemplateType == 'Excel') {
                             checkAsyncExcelAppendMemory(output.length(), sectionResult.length());
@@ -6277,6 +6336,31 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             result = result.substring(0, blockStart) + result.substring(blockEnd + 11); // </a:extLst>
         }
         return result;
+    }
+
+    /**
+     * The output offset that corresponds to template position `pos`, or -1 when `pos`
+     * lies inside text a merge tag produced. Each entry of xmlStarts/outputStarts marks
+     * the start of a stretch copied unchanged from the template, which runs to the next
+     * '{' (the next tag).
+     */
+    @TestVisible
+    private static Integer verbatimOutputOffset(
+        String xml,
+        List<Integer> xmlStarts,
+        List<Integer> outputStarts,
+        Integer pos
+    ) {
+        for (Integer i = xmlStarts.size() - 1; i >= 0; i--) {
+            if (xmlStarts[i] <= pos) {
+                Integer stretchEnd = xml.indexOf('{', xmlStarts[i]);
+                if (stretchEnd != -1 && pos >= stretchEnd) {
+                    return -1;
+                }
+                return outputStarts[i] + (pos - xmlStarts[i]);
+            }
+        }
+        return -1;
     }
 
     private static Integer lastIndexOfTagStart(String xml, String tagName, Integer fromIndex) {

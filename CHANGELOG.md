@@ -227,6 +227,16 @@
 
 ### Fixed
 
+- **A loop that repeats its row keeps the fields before it.** When a loop repeats its whole
+  row and a merge tag sits earlier in that row, outside the loop, the row came out wrong. One
+  example is an Excel row holding `{#Contacts}{LastName}` in one cell and
+  `{#Cases}{Subject}{/Cases}{/Contacts}` in the next. Another is a Word table row with
+  `{Name}` in the first cell and a `{#Contacts}` loop in the second. Depending on how long the
+  merged value was, generation failed with "Template loop parsing error … internal overlap
+  exceeds output length", or it finished with the earlier field blank on every repeated row,
+  or it produced a file with broken markup. Now every repeated row starts with the earlier
+  field's value, such as the Contact's last name on each of its Case rows. If the loop has no
+  records, the row still shows that value once. Found while testing #730.
 - **A drawn signature no longer turns into the text "Signed (drawn)" after a page reload
   (#617).** On the guided PDF signing page, a drawn signature is kept in the browser until the
   signer finishes, and the server only records that the field was drawn. If the signer saved a

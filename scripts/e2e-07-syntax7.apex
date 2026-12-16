@@ -2,6 +2,26 @@
 // sf apex run --target-org <scratch-alias> -f scripts/e2e-07-syntax7.apex
 Savepoint sp = Database.setSavepoint();
 Integer pass = 0, fail = 0;
+// A field before a loop opener in one table row is outside the loop: every repeated row
+// keeps it. Runs first, while the merge is still in its default Word context.
+try {
+    String rowXml = '<w:tbl><w:tr><w:tc><w:t>{Name}</w:t></w:tc><w:tc><w:t>{#Contacts}{LastName}{/Contacts}</w:t></w:tc></w:tr></w:tbl>';
+    Map<String, Object> rowData = new Map<String, Object>{
+        'Name' => 'A much longer account name',
+        'Contacts' => new List<Object>{
+            new Map<String, Object>{ 'LastName' => 'Ng' },
+            new Map<String, Object>{ 'LastName' => 'Okafor' }
+        }
+    };
+    String rows = DocGenService.processXmlForTest(rowXml, rowData);
+    System.assertEquals(2, rows.countMatches('<w:tr>'), rows);
+    System.assertEquals(2, rows.countMatches('<w:t>A much longer account name</w:t>'), rows);
+    System.assert(rows.contains('<w:t>Ng</w:t>') && rows.contains('<w:t>Okafor</w:t>') && rows.endsWith('</w:tbl>'));
+    pass++;
+} catch (Exception e) {
+    fail++;
+    System.debug('FIELD BEFORE ROW LOOP FAIL: ' + e.getMessage());
+}
 try {
     String key = 'e2e-snippet-' + String.valueOf(DateTime.now().getTime());
     Map<String, Object> asset = DocGenSnippetController.saveSnippet(

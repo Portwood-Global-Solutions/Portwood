@@ -5157,6 +5157,96 @@ private class DocGenMiscTests {
         }
     }
 
+    // A nested loop in one worksheet row: {LastName} sits before {#Cases}, so it is
+    // resolved before the Cases loop repeats the row. The row used to be cut back by the
+    // template length of that text: a shorter name threw "internal overlap", an equal one
+    // blanked the name on every Case row, and a longer one left broken XML.
+    private static Map<String, Object> nestedCaseData(String lastName, Integer cases) {
+        List<Object> rows = new List<Object>();
+        for (Integer i = 1; i <= cases; i++) {
+            rows.add(new Map<String, Object>{ 'Subject' => 'Case ' + i });
+        }
+        return new Map<String, Object>{
+            'LastName' => lastName,
+            'Cases' => new Map<String, Object>{ 'records' => rows, 'totalSize' => rows.size() }
+        };
+    }
+
+    @IsTest
+    static void testExcelNestedLoopInOneRowKeepsOuterFieldOnEveryRow() {
+        String xml =
+            '<worksheet><sheetData><row r="1">' +
+            '<c r="A1" t="inlineStr"><is><t>{#Contacts}{LastName}</t></is></c>' +
+            '<c r="B1" t="inlineStr"><is><t>{#Cases}{Subject}{/Cases}{/Contacts}</t></is></c>' +
+            '</row></sheetData></worksheet>';
+        List<Object> contacts = new List<Object>{
+            nestedCaseData('Li', 2), // shorter than {LastName}
+            nestedCaseData('Kowalskiii', 1), // same length as {LastName}
+            nestedCaseData('Featherstonehaugh-Smith', 2), // longer
+            nestedCaseData('NoCases', 0)
+        };
+        Map<String, Object> data = new Map<String, Object>{
+            'Contacts' => new Map<String, Object>{ 'records' => contacts, 'totalSize' => contacts.size() }
+        };
+
+        String result = DocGenService.processXmlForTest(xml, data, 'Excel');
+
+        System.assertEquals(null, parseXmlError(result), 'Well-formed: ' + result);
+        System.assertEquals(
+            6,
+            result.countMatches('<row '),
+            'One row per Case, one for the Contact without: ' + result
+        );
+        String cell = '<c r="A1" t="inlineStr"><is><t>';
+        System.assertEquals(2, result.countMatches(cell + 'Li</t>'), 'Short name on both of its Case rows');
+        System.assertEquals(1, result.countMatches(cell + 'Kowalskiii</t>'), 'Equal-length name is not blanked');
+        System.assertEquals(2, result.countMatches(cell + 'Featherstonehaugh-Smith</t>'), 'Long name on both rows');
+        System.assertEquals(1, result.countMatches(cell + 'NoCases</t>'), 'A Contact without Cases keeps its row');
+        System.assertEquals(5, result.countMatches('<t>Case '), 'Every Case subject appears once: ' + result);
+        System.assert(
+            result.contains('<t>Featherstonehaugh-Smith</t></is></c><c r="B1" t="inlineStr"><is><t>Case 2</t>')
+        );
+    }
+
+    @IsTest
+    static void testWordTableRowFieldBeforeLoopRepeatsWithEveryRecord() {
+        // Same defect in a Word table row: a record field in the first cell, the loop
+        // in the second. The field is outside the loop, so every repeated row shows it.
+        String xml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>{Name}</w:t></w:r></w:p></w:tc>' +
+            '<w:tc><w:p><w:r><w:t>{#Contacts}{LastName}{/Contacts}</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' +
+            '</w:body></w:document>';
+        Map<String, Object> data = new Map<String, Object>{
+            'Name' => 'A much longer account name',
+            'Contacts' => new Map<String, Object>{
+                'records' => new List<Object>{
+                    new Map<String, Object>{ 'LastName' => 'Ng' },
+                    new Map<String, Object>{ 'LastName' => 'Okafor' }
+                },
+                'totalSize' => 2
+            }
+        };
+
+        String result = DocGenService.processXmlForTest(xml, data, 'Word');
+
+        System.assertEquals(null, parseXmlError(result), 'Well-formed: ' + result);
+        System.assertEquals(2, result.countMatches('<w:tr>'), 'One row per Contact: ' + result);
+        System.assertEquals(2, result.countMatches('<w:t>A much longer account name</w:t>'), result);
+        System.assert(result.contains('<w:t>Ng</w:t>') && result.contains('<w:t>Okafor</w:t>'), result);
+    }
+
+    @IsTest
+    static void testVerbatimOutputOffsetRefusesTagText() {
+        // Template "ab{X}cd": "ab" copied at output 0, the tag wrote 5 characters, "cd" at 7.
+        String xml = 'ab{X}cd';
+        List<Integer> xmlStarts = new List<Integer>{ 0, 5 };
+        List<Integer> outputStarts = new List<Integer>{ 0, 7 };
+        System.assertEquals(1, DocGenService.verbatimOutputOffset(xml, xmlStarts, outputStarts, 1));
+        System.assertEquals(8, DocGenService.verbatimOutputOffset(xml, xmlStarts, outputStarts, 6));
+        System.assertEquals(-1, DocGenService.verbatimOutputOffset(xml, xmlStarts, outputStarts, 3), 'Inside the tag');
+    }
+
     @IsTest
     static void testExcelDateCellEndToEndUsesWorkbookStyles() {
         // #731 through the real merge: the template's own styles.xml decides that A1
