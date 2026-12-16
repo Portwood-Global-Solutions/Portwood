@@ -1996,9 +1996,9 @@ private class DocGenBulkTests {
         }
     }
 
-    // #620 — a footer with {PageNumber}/{TotalPages} lives in the document-wide @page
-    // rule. Combined, every letter took the LAST record's footer. Each record now gets
-    // its own named page carrying its own footer.
+    // #620 — combined, every letter took the LAST record's footer. Since #683 a header or
+    // footer with {PageNumber}/{TotalPages} is a running element inside each record's body,
+    // so each record's own header and footer must stay in that record's section.
     @IsTest
     static void testAssembleHtmlSnippets_counterFooterStaysWithItsRecord() {
         List<String> names = new List<String>{ 'Northwind Traders', 'Rivers Alliance Foundation', 'Summit Components' };
@@ -2011,6 +2011,53 @@ private class DocGenBulkTests {
                     '<div>Header recipient: ' + n + '</div>',
                     '<div>Footer recipient: ' + n + ' | Page {PageNumber} of {TotalPages}</div>'
                 )
+            );
+        }
+
+        Test.startTest();
+        String html = DocGenMergeJob.assembleHtmlSnippets(raws);
+        Test.stopTest();
+
+        Integer bodyStart = html.indexOf('<body>');
+        System.assert(bodyStart != -1, 'Merged document has a body: ' + html);
+        System.assert(
+            !html.substring(0, bodyStart).contains('recipient:'),
+            'No record header or footer may sit in the shared style block: ' + html
+        );
+        Integer previousLetter = bodyStart;
+        for (Integer i = 0; i < names.size(); i++) {
+            Integer header = html.indexOf('Header recipient: ' + names[i]);
+            Integer footer = html.indexOf('Footer recipient: ' + names[i]);
+            Integer letter = html.indexOf('Dear ' + names[i]);
+            System.assert(header > previousLetter, names[i] + '\'s header must follow the previous letter: ' + html);
+            System.assert(footer > previousLetter, names[i] + '\'s footer must follow the previous letter: ' + html);
+            System.assert(
+                letter > header && letter > footer,
+                names[i] + '\'s letter must follow its own header and footer'
+            );
+            System.assertEquals(footer, html.lastIndexOf('Footer recipient: ' + names[i]), 'Each footer appears once');
+            previousLetter = letter;
+        }
+        System.assertEquals(
+            names.size() - 1,
+            html.countMatches('page-break-before:always'),
+            'Each letter after the first starts on a new page'
+        );
+    }
+
+    // #620 — when the records' @page rules really differ (a footer written into the @page
+    // rule itself), each record gets its own named page carrying its own footer.
+    @IsTest
+    static void testAssembleHtmlSnippets_distinctPageRulesGetNamedPages() {
+        List<String> names = new List<String>{ 'Northwind Traders', 'Rivers Alliance Foundation', 'Summit Components' };
+        List<String> raws = new List<String>();
+        for (String n : names) {
+            raws.add(
+                '<html><head><style>@page { size: letter; @bottom-center { content: "Footer recipient: ' +
+                    n +
+                    '"; } } p { margin: 0; }</style></head><body><p>Dear ' +
+                    n +
+                    '</p></body></html>'
             );
         }
 
