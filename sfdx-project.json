@@ -1,15 +1,15 @@
 {
   "packageDirectories": [
     {
-      "versionName": "v3.66.0 — Large-document signing, browser bulk PDFs, Excel formulas",
-      "versionNumber": "3.66.0.NEXT",
+      "versionName": "v3.67.0 — Signature request management, cancellable bulk jobs, Excel accuracy",
+      "versionNumber": "3.67.0.NEXT",
       "path": "force-app",
       "default": true,
       "definitionFile": "config/build-def.json",
       "postInstallScript": "DocGenEmailTemplateInstall",
       "package": "Portwood",
-      "ancestorId": "04tVx000001FJD3IAO",
-      "versionDescription": "Sign larger documents online, merge bulk PDFs in the browser or from a saved report, add PDF attachments to templates, and keep Excel formulas, merges and print areas in step with loop rows."
+      "ancestorId": "04tVx000001GPRhIAO",
+      "versionDescription": "See and manage signature requests on the record, correct a signer's email without starting over, cancel bulk jobs, keep each record's file when merging in the browser, and generate larger Excel and PowerPoint files with real dates, checkboxes and totals."
     },
     {
       "versionName": "v1.1.0 — No installation key",
