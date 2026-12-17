@@ -66,6 +66,7 @@ private class DocGenSignatureSnippetTest {
             SELECT Frozen_Document_CV_Id__c
             FROM DocGen_Signature_Request__c
             WHERE Template__c = :templateId
+            WITH SYSTEM_MODE
             LIMIT 1
         ];
         String json = [SELECT VersionData FROM ContentVersion WHERE Id = :req.Frozen_Document_CV_Id__c]
@@ -215,6 +216,7 @@ private class DocGenSignatureSnippetTest {
             SELECT Tag_Text__c, Placement_Type__c, Signer__r.Role_Name__c
             FROM DocGen_Signature_Placement__c
             WHERE Signature_Request__r.Template__c = :tplId
+            WITH SYSTEM_MODE
         ]) {
             System.assertEquals('Customer', p.Signer__r.Role_Name__c);
             typeBySentinel.put(p.Tag_Text__c, p.Placement_Type__c);
@@ -272,6 +274,7 @@ private class DocGenSignatureSnippetTest {
             SELECT Tag_Text__c, Placement_Type__c, Sequence_Order__c
             FROM DocGen_Signature_Placement__c
             WHERE Signature_Request__r.Template__c = :tplId
+            WITH SYSTEM_MODE
         ]) {
             bySentinel.put(p.Tag_Text__c, p);
         }
