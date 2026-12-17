@@ -5048,11 +5048,6 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                             strVal = dateOnlyGmt
                                 ? ((DateTime) val).formatGmt(dateFormat)
                                 : ((DateTime) val).format(dateFormat);
-                        } else if (dateFormat != null && val instanceof Date) {
-                            // Unreachable: the branch above now handles all plain Date values.
-                            // Kept as a safety fallback.
-                            DateTime dt = DateTime.newInstance((Date) val, Time.newInstance(0, 0, 0, 0));
-                            strVal = dt.format(dateFormat);
                         } else if (dateFormat != null && dateFormat.toLowerCase().trim() == 'checkbox') {
                             // {IsActive:checkbox} → [X] or [ ]
                             // Uses ASCII representation for universal font compatibility in PDF/DOCX
