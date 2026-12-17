@@ -21,6 +21,7 @@
         <members>DocGenAuthenticatorControllerTest</members>
         <members>DocGenBatch</members>
         <members>DocGenBatchErrorLogTest</members>
+        <members>DocGenBatchFailureLog</members>
         <members>DocGenBrandController</members>
         <members>DocGenBrandControllerTest</members>
         <members>DocGenBrandResolver</members>
@@ -76,6 +77,7 @@
         <members>DocGenErrorLogger</members>
         <members>DocGenErrorLoggerTest</members>
         <members>DocGenException</members>
+        <members>DocGenFieldWritebackCoverageTest</members>
         <members>DocGenFieldWritebackService</members>
         <members>DocGenFieldWritebackServiceTest</members>
         <members>DocGenFlowAction</members>
@@ -91,6 +93,7 @@
         <members>DocGenFontTest</members>
         <members>DocGenFontTestData</members>
         <members>DocGenGettingStartedController</members>
+        <members>DocGenGiantOfficeTest</members>
         <members>DocGenGiantQueryAssembler</members>
         <members>DocGenGiantQueryBatch</members>
         <members>DocGenGiantQueryFlowAction</members>
@@ -102,17 +105,22 @@
         <members>DocGenGuestRenderQueueable</members>
         <members>DocGenGuestRenderQueueableTest</members>
         <members>DocGenGuidedSigningTest</members>
+        <members>DocGenHtmlOutputTest</members>
         <members>DocGenHtmlRenderer</members>
         <members>DocGenHtmlRendererTest</members>
         <members>DocGenHtmlTemplateTest</members>
         <members>DocGenImageTagTests</members>
         <members>DocGenInlineImageTest</members>
+        <members>DocGenJobCancel</members>
+        <members>DocGenJobCancelTest</members>
+        <members>DocGenJobCleanup</members>
         <members>DocGenLargeSigningPdfTest</members>
         <members>DocGenMergeJob</members>
         <members>DocGenMigrationRest</members>
         <members>DocGenMigrationRestTest</members>
         <members>DocGenMiscTests</members>
         <members>DocGenNestedAggregateTest</members>
+        <members>DocGenNestedListScoutTest</members>
         <members>DocGenPageSetupTest</members>
         <members>DocGenParentKeyJoinTest</members>
         <members>DocGenPdfAttachments</members>
@@ -134,6 +142,7 @@
         <members>DocGenSetupControllerTest</members>
         <members>DocGenSharingTests</members>
         <members>DocGenSignatureController</members>
+        <members>DocGenSignatureControllerCoverageTest</members>
         <members>DocGenSignatureDateFormatter</members>
         <members>DocGenSignatureDateFormatterTest</members>
         <members>DocGenSignatureEmailService</members>
@@ -144,18 +153,25 @@
         <members>DocGenSignatureGuestSecurity</members>
         <members>DocGenSignatureImmutability</members>
         <members>DocGenSignatureImmutabilityTest</members>
+        <members>DocGenSignatureManagementController</members>
+        <members>DocGenSignatureManagementTest</members>
         <members>DocGenSignaturePdfFlowAction</members>
         <members>DocGenSignaturePdfTests</members>
         <members>DocGenSignaturePreparationController</members>
         <members>DocGenSignatureReminderSchedulable</members>
         <members>DocGenSignatureSenderController</members>
+        <members>DocGenSignatureSenderCoverageTest</members>
         <members>DocGenSignatureService</members>
+        <members>DocGenSignatureServiceCoverageTest</members>
         <members>DocGenSignatureSnapshotTest</members>
+        <members>DocGenSignatureSnippetTest</members>
         <members>DocGenSignatureSubmitter</members>
         <members>DocGenSignatureTests</members>
         <members>DocGenSignatureTypeOnlyTest</members>
         <members>DocGenSignatureValidator</members>
         <members>DocGenSigner</members>
+        <members>DocGenSignerConsent</members>
+        <members>DocGenSignerConsentTest</members>
         <members>DocGenSnippetController</members>
         <members>DocGenSnippetService</members>
         <members>DocGenSnippetTest</members>
@@ -165,6 +181,7 @@
         <members>DocGenTemplateManager</members>
         <members>DocGenTemplateRecordController</members>
         <members>DocGenTemplateRecordControllerTest</members>
+        <members>DocGenTemplateSigQueueableCoverageTest</members>
         <members>DocGenTests</members>
         <members>DocGenTimeFormatTest</members>
         <members>DocGenUploadedPdfFeatureTest</members>
@@ -191,6 +208,7 @@
     </types>
     <types>
         <members>DocGenAssetKeyTrigger</members>
+        <members>DocGenBatchErrorTrigger</members>
         <members>DocGenFieldWritebackTrigger</members>
         <members>DocGenFontFaceGuard</members>
         <members>DocGenGuestRenderTrigger</members>
@@ -292,6 +310,7 @@
         <members>DocGen_Guest_Render__e.Job_Id__c</members>
         <members>DocGen_Guest_Render__e.Record_Id__c</members>
         <members>DocGen_Guest_Render__e.Template_Id__c</members>
+        <members>DocGen_Job__c.Batch_Apex_Job_Id__c</members>
         <members>DocGen_Job__c.Browser_Batch_Id__c</members>
         <members>DocGen_Job__c.Browser_Merge__c</members>
         <members>DocGen_Job__c.Browser_Revision__c</members>
@@ -300,6 +319,7 @@
         <members>DocGen_Job__c.Error_Count__c</members>
         <members>DocGen_Job__c.Error_Log__c</members>
         <members>DocGen_Job__c.Giant_Query_Config__c</members>
+        <members>DocGen_Job__c.Keep_Individual_Files__c</members>
         <members>DocGen_Job__c.Label__c</members>
         <members>DocGen_Job__c.Merge_Only__c</members>
         <members>DocGen_Job__c.Merged_PDF_CV__c</members>
@@ -332,6 +352,7 @@
         <members>DocGen_Settings__c.Signature_Skip_Email_Verification__c</members>
         <members>DocGen_Settings__c.Signature_Type_Only__c</members>
         <members>DocGen_Signature_Audit__c.Consent_Captured__c</members>
+        <members>DocGen_Signature_Audit__c.Consent_Text__c</members>
         <members>DocGen_Signature_Audit__c.Contact__c</members>
         <members>DocGen_Signature_Audit__c.Document_Hash_SHA256__c</members>
         <members>DocGen_Signature_Audit__c.Error_Message__c</members>
@@ -344,6 +365,7 @@
         <members>DocGen_Signature_Audit__c.Signer__c</members>
         <members>DocGen_Signature_Audit__c.User_Agent__c</members>
         <members>DocGen_Signature_Audit__c.Verification_Method__c</members>
+        <members>DocGen_Signature_Consent__mdt.Consent_Text__c</members>
         <members>DocGen_Signature_PDF__e.Request_Id__c</members>
         <members>DocGen_Signature_PDF__e.Signer_Id__c</members>
         <members>DocGen_Signature_Placement__c.Date_Format__c</members>
@@ -392,6 +414,10 @@
         <members>DocGen_Signature_Request__c.Status__c</members>
         <members>DocGen_Signature_Request__c.Template_Ids__c</members>
         <members>DocGen_Signature_Request__c.Template__c</members>
+        <members>DocGen_Signer_Email_Change__c.Corrected_Email__c</members>
+        <members>DocGen_Signer_Email_Change__c.Previous_Email__c</members>
+        <members>DocGen_Signer_Email_Change__c.Signature_Request__c</members>
+        <members>DocGen_Signer_Email_Change__c.Signer__c</members>
         <members>DocGen_Signer__c.Consent_Captured__c</members>
         <members>DocGen_Signer__c.Contact__c</members>
         <members>DocGen_Signer__c.Decline_Reason__c</members>
@@ -458,6 +484,7 @@
         <members>DocGen_Template__c.Record_Filter__c</members>
         <members>DocGen_Template__c.Required_Permission_Sets__c</members>
         <members>DocGen_Template__c.Signature_Type_Only__c</members>
+        <members>DocGen_Template__c.Signer_Consent_Text__c</members>
         <members>DocGen_Template__c.Signer_Verification__c</members>
         <members>DocGen_Template__c.Sort_Order__c</members>
         <members>DocGen_Template__c.Specific_Record_Ids__c</members>
@@ -483,6 +510,7 @@
         <members>DocGenRunner_SelectRecord</members>
         <members>DocGenRunner_SelectTemplate</members>
         <members>DocGenRunner_Subtitle</members>
+        <members>DocGenSigner_ConsentDefault</members>
         <name>CustomLabel</name>
     </types>
     <types>
@@ -507,9 +535,11 @@
         <members>DocGen_Saved_Query__c</members>
         <members>DocGen_Settings__c</members>
         <members>DocGen_Signature_Audit__c</members>
+        <members>DocGen_Signature_Consent__mdt</members>
         <members>DocGen_Signature_PDF__e</members>
         <members>DocGen_Signature_Placement__c</members>
         <members>DocGen_Signature_Request__c</members>
+        <members>DocGen_Signer_Email_Change__c</members>
         <members>DocGen_Signer__c</members>
         <members>DocGen_Template_Version__c</members>
         <members>DocGen_Template__c</members>
@@ -551,6 +581,7 @@
         <members>DocGen_Signature_Audit__c-DocGen Signature Audit Layout</members>
         <members>DocGen_Signature_Placement__c-DocGen Signature Placement Layout</members>
         <members>DocGen_Signature_Request__c-DocGen Signature Request Layout</members>
+        <members>DocGen_Signer_Email_Change__c-DocGen Signer Email Change Layout</members>
         <members>DocGen_Signer__c-DocGen Signer Layout</members>
         <members>DocGen_Template_Version__c-DocGen Template Version Layout</members>
         <members>DocGen_Template__c-DocGen Template Layout</members>
@@ -577,6 +608,7 @@
         <members>docGenFontLoader</members>
         <members>docGenFontPicker</members>
         <members>docGenImageDatatable</members>
+        <members>docGenJobActions</members>
         <members>docGenParentRel</members>
         <members>docGenPreviewButton</members>
         <members>docGenQueryBuilder</members>
@@ -584,6 +616,7 @@
         <members>docGenSendEmailButton</members>
         <members>docGenSetupWizard</members>
         <members>docGenSharing</members>
+        <members>docGenSignatureManagement</members>
         <members>docGenSignatureSender</members>
         <members>docGenSignatureSettings</members>
         <members>docGenSnippetAssets</members>

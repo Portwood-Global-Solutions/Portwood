@@ -19,7 +19,7 @@ If email verification is required, request the code, check the intended inbox, a
 
 On the signing page you can edit the typed name with ink still on the pad. The drawing takes precedence when ink is present. Clear the pad to use the typed name. If the org or template requires typed signatures, type both signatures and initials.
 
-**Date signed** fields fill automatically. A **Date picker** field needs a date you select.
+**Date signed** fields fill automatically. A **Date picker** field needs a date you select. A **Title** field lets you type your title or role as plain text.
 
 ![The signer can type or draw in the signature dialog before moving to the next field](docs/images/userguide/v3.60/signer-enter-signature.png)
 
@@ -51,4 +51,4 @@ Some signing flows allow you to leave and resume through the same link while it 
 
 Ask the sender to check whether it expired, was revoked, was replaced by a resend, or has already been completed. Use the newest link after a resend. On a sequential request, your turn may not have started yet.
 
-The signing viewer redraws visible pages when you zoom. Korean and other non-Latin signer names and dates are supported in the signed PDF and certificate. The decline, waiting and final confirmation cards use a plain layout.
+The signing viewer redraws visible pages when you zoom. Korean and other non-Latin signer names, typed signatures, initials, and dates are embedded with standards-compliant font subsets so they render reliably in the signed PDF and completion certificate. The decline, waiting and final confirmation cards use a plain layout.

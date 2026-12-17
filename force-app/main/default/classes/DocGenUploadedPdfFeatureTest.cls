@@ -454,4 +454,52 @@ private class DocGenUploadedPdfFeatureTest {
         }
         System.assert(rejected);
     }
+
+    @IsTest
+    static void titleFieldsSaveAndSendAsTitlePlacements() {
+        Account record = account();
+        Map<String, Object> draft = draft(record.Id);
+        Id requestId = (Id) draft.get('draftId');
+        Map<String, Object> config = (Map<String, Object>) JSON.deserializeUntyped(preparation(draft));
+        ((List<Object>) config.get('fields'))
+            .add(
+                new Map<String, Object>{
+                    'id' => 't1',
+                    'recipientKey' => 'first',
+                    'type' => 'Title',
+                    'page' => 1,
+                    'x' => 350,
+                    'y' => 100,
+                    'width' => 160,
+                    'height' => 40
+                }
+            );
+        Integer rev = DocGenSignaturePreparationController.saveDraft(record.Id, requestId, 0, JSON.serialize(config));
+        Map<String, Object> sent = DocGenSignaturePreparationController.sendDraft(
+            record.Id,
+            requestId,
+            rev,
+            JSON.serialize(config)
+        );
+        System.assertNotEquals(null, sent);
+        DocGen_Signer__c firstSigner = signers(requestId)[0];
+        System.assertEquals(
+            'Prepared Agreement',
+            DocGenSignatureController.validateToken(firstSigner.Secure_Token__c).documentTitle
+        );
+        List<DocGen_Signature_Placement__c> titlePlcs = [
+            SELECT Id, Placement_Type__c, Status__c, Signed_Value__c
+            FROM DocGen_Signature_Placement__c
+            WHERE Signature_Request__c = :requestId AND Placement_Type__c = 'Title'
+        ];
+        System.assertEquals(1, titlePlcs.size(), 'Should persist Title placement from PDF preparation');
+        DocGenSignatureController.signPlacement(firstSigner.Secure_Token__c, titlePlcs[0].Id, 'Chief Legal Officer');
+        DocGen_Signature_Placement__c updated = [
+            SELECT Status__c, Signed_Value__c
+            FROM DocGen_Signature_Placement__c
+            WHERE Id = :titlePlcs[0].Id
+        ];
+        System.assertEquals('Signed', updated.Status__c);
+        System.assertEquals('Chief Legal Officer', updated.Signed_Value__c);
+    }
 }

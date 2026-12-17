@@ -1,7 +1,19 @@
 /** Load the exact Salesforce File version without routing font bytes through Apex. */
 const loaded = new Map();
-/** The same complete, unfiltered menu in every document editor. */
-export function fontPickerOptions(builtins, faces = []) {
+/**
+ * #747 — Custom fonts are retired: hidden everywhere an author picks, pastes or
+ * manages one. Font face data is still loaded so templates that ALREADY use a
+ * custom font keep previewing and rendering exactly as before; only new use is
+ * hidden. Flip to true to bring the feature back.
+ */
+export const CUSTOM_FONTS_ENABLED = false;
+
+/**
+ * The same menu in every document editor. While custom fonts are retired, a
+ * custom face is listed only when it is one of `inUse` (the current selection),
+ * so an existing selection still shows its name instead of "Choose a font".
+ */
+export function fontPickerOptions(builtins, faces = [], inUse = []) {
     const weights = {
         100: 'Thin',
         200: 'Extra light',
@@ -22,6 +34,7 @@ export function fontPickerOptions(builtins, faces = []) {
         })),
         ...faces
             .filter((face) => face.selectable && face.key && face.label)
+            .filter((face) => CUSTOM_FONTS_ENABLED || inUse.includes('face:' + face.key))
             .map((face) => ({
                 label: face.label,
                 value: 'face:' + face.key,
@@ -29,7 +42,7 @@ export function fontPickerOptions(builtins, faces = []) {
                 detail: [weights[face.weight] || face.weight, face.style === 'italic' ? 'Italic' : '']
                     .filter(Boolean)
                     .join(' '),
-                section: 'Approved custom fonts'
+                section: CUSTOM_FONTS_ENABLED ? 'Approved custom fonts' : 'Custom font in use'
             }))
     ];
 }

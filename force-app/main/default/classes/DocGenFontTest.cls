@@ -721,12 +721,16 @@ private class DocGenFontTest {
             }
             String comment = '<!-- ' + tag + ' -->';
             System.assertEquals(comment, DocGenFontService.expandTags(comment));
-            try {
-                DocGenService.wrapHtmlForPdf('<p>Body</p>', '', null, '<p style="' + tag + '">Page {PageNumber}</p>');
-                System.assert(false);
-            } catch (DocGenException e) {
-                System.assert(e.getMessage().contains('page-counter'));
-            }
+            // #683 — a counter band is now normal running-element HTML, so a font tag can
+            // share it: the font is applied and the counter still becomes its span.
+            String withCounter = DocGenService.wrapHtmlForPdf(
+                '<p>Body</p>',
+                '',
+                null,
+                '<p style="' + tag + '">Page {PageNumber}</p>'
+            );
+            System.assert(withCounter.contains(DocGenService.PAGE_NUMBER_CLASS), withCounter);
+            System.assert(!withCounter.contains('{PageNumber}'), withCounter);
         }
     }
     @IsTest

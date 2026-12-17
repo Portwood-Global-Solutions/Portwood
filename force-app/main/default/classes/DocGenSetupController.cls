@@ -511,4 +511,49 @@ public with sharing class DocGenSetupController {
         /* code-analyzer-suppress ApexFlsViolation */
         Database.upsert(settings, AccessLevel.SYSTEM_MODE);
     }
+
+    /**
+     * #719 — the org-wide consent text for the Signature Settings screen.
+     * orgDefault: the saved text ('' when none). builtIn: Portwood's own sentence,
+     * used when both the template and the org default are blank. canEdit: whether
+     * this user can save it here (a Metadata API deploy needs Customize Application
+     * or Modify Metadata); otherwise they edit it in Setup > Custom Metadata Types.
+     */
+    @AuraEnabled
+    public static Map<String, Object> getConsentSettings() {
+        String orgText = DocGenSignerConsent.orgDefaultText();
+        return new Map<String, Object>{
+            'orgDefault' => orgText == null ? '' : orgText,
+            'builtIn' => DocGenSignerConsent.builtInText(),
+            'maxLength' => DocGenSignerConsent.MAX_LENGTH,
+            'canEdit' => DocGenButtonAdminController.userCanModifyMetadata()
+        };
+    }
+
+    /**
+     * #719 — saves the org-wide consent text (blank = Portwood's built-in sentence)
+     * as the Org_Default custom metadata record. Asynchronous: it applies a few
+     * seconds later. Returns the deploy job Id (null in tests).
+     */
+    @AuraEnabled
+    public static Id saveConsentDefault(String consentText) {
+        if (
+            !FeatureManagement.checkPermission('DocGen_Admin_Access') &&
+            !Schema.sObjectType.DocGen_Settings__c.isUpdateable()
+        ) {
+            throw DocGenService.ahe('Insufficient privileges to modify Portwood settings.');
+        }
+        if (!DocGenButtonAdminController.userCanModifyMetadata()) {
+            throw DocGenService.ahe(
+                'Saving the consent text needs the "Customize Application" (or "Modify Metadata Through ' +
+                    'Metadata API Functions") permission. An administrator can also edit it in Setup > ' +
+                    'Custom Metadata Types > Portwood Signature Consent > Org_Default.'
+            );
+        }
+        try {
+            return DocGenSignerConsent.saveOrgDefault(consentText);
+        } catch (DocGenException e) {
+            throw DocGenService.ahe(e.getMessage());
+        }
+    }
 }

@@ -3,7 +3,7 @@
     <apiVersion>67.0</apiVersion>
     <isExposed>true</isExposed>
     <masterLabel>Portwood Font Library</masterLabel>
-    <description>Licensed native PDF font faces managed through Portwood Assets.</description>
+    <description>Retired: custom fonts are no longer available. Shows a notice where it is already placed.</description>
     <targets>
         <target>lightning__AppPage</target>
         <target>lightning__HomePage</target>

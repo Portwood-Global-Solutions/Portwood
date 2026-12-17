@@ -4,7 +4,6 @@ const outputName = 'merged.pdf';
 const checkpointName = 'checkpoint.json';
 const schemaVersion = 1;
 const bufferBytes = 1024 * 1024;
-const maxBatchBytes = 1024 * 1024;
 const maxBatchSources = 16;
 const maxCheckpointBytes = 128 * 1024 * 1024;
 const shaPattern = /^[a-f0-9]{64}$/;
@@ -149,7 +148,7 @@ function orderedSources(total) {
     };
 }
 
-function sourceBatches(next) {
+function sourceBatches(next, { maxSourceBytes, maxBatchBytes }) {
     let pending;
     return async function nextBatch() {
         const entries = [];
@@ -158,14 +157,15 @@ function sourceBatches(next) {
             const entry = pending ?? await next();
             pending = undefined;
             if (!entry) break;
-            require(Number.isSafeInteger(entry.bytes) && entry.bytes > 0 && entry.bytes <= maxBatchBytes,
-                `Source ${entry.ordinal} exceeds the 1 MiB file limit.`);
-            if (total + entry.bytes > maxBatchBytes) {
+            require(Number.isSafeInteger(entry.bytes) && entry.bytes > 0 && entry.bytes <= maxSourceBytes,
+                `Source ${entry.ordinal} has an invalid size or exceeds the per-PDF limit.`);
+            if (entries.length > 0 && total + entry.bytes > maxBatchBytes) {
                 pending = entry;
                 break;
             }
             entries.push(entry);
             total += entry.bytes;
+            if (total >= maxBatchBytes) break;
         }
         return entries;
     };
@@ -173,7 +173,7 @@ function sourceBatches(next) {
 
 async function fetchSources(entries, statistics) {
     const result = await requestPage('sources', { entries });
-    require(Array.isArray(result) && result.length === entries.length, 'Salesforce returned the wrong number of source PDFs.');
+    require(Array.isArray(result) && result.length === entries.length, 'Salesforce returned the wrong number of source documents.');
     for (let index = 0; index < entries.length; index++) {
         const entry = entries[index];
         const bytes = result[index];
@@ -190,7 +190,119 @@ function send(stage, statistics, extra = {}) {
     postMessage({ type: 'status', stage, statistics, ...extra });
 }
 
+async function mergeDocx({ revision, owner, jobId }) {
+    const count = revision.totalSources;
+    const docxOutputName = 'merged.docx';
+    const bodyTempName = 'docx-body.xml';
+    const concurrency = 6;
+    const statistics = {
+        sourcesAppended: 0, sourcesCommitted: 0, sourcesResumed: 0, pages: 0,
+        networkInputs: 0, networkBytes: 0, remotingBatches: 0, outputBytes: 0, verifiedOutputBytes: 0,
+    };
+    let handle;
+    let bodyHandle;
+    let output;
+    let terminal = 'complete';
+    let error;
+
+    try {
+        importScripts('merge-docx.js', 'md5.js');
+        const root = await navigator.storage.getDirectory();
+        const identity = await sha256(encoder.encode(JSON.stringify([owner, jobId, revision.revisionKey, count, 'docx'])));
+        const directoryName = `portwood-merge-v${schemaVersion}-${identity}`;
+        const directory = await root.getDirectoryHandle(directoryName, { create: true });
+        const outputFile = await directory.getFileHandle(docxOutputName, { create: true });
+        handle = await outputFile.createSyncAccessHandle();
+        handle.truncate(0);
+        const bodyFile = await directory.getFileHandle(bodyTempName, { create: true });
+        bodyHandle = await bodyFile.createSyncAccessHandle();
+        bodyHandle.truncate(0);
+
+        let bodyOffset = 0;
+        const bodyStorage = {
+            append(bytes) {
+                let written = 0;
+                while (written < bytes.length) {
+                    const writtenNow = bodyHandle.write(bytes.subarray(written), { at: bodyOffset + written });
+                    require(writtenNow > 0, 'Browser disk did not accept DOCX XML bytes.');
+                    written += writtenNow;
+                }
+                bodyOffset += bytes.length;
+            },
+            async *readChunks() {
+                bodyHandle.flush();
+                const chunkSize = 1024 * 1024;
+                const readBuf = new Uint8Array(chunkSize);
+                let cursor = 0;
+                while (cursor < bodyOffset) {
+                    const toRead = Math.min(chunkSize, bodyOffset - cursor);
+                    const readNow = bodyHandle.read(readBuf.subarray(0, toRead), { at: cursor });
+                    require(readNow > 0, 'The temporary DOCX body file ended unexpectedly.');
+                    cursor += readNow;
+                    yield readBuf.subarray(0, readNow);
+                }
+            },
+        };
+
+        const sink = bufferedSink(handle, 0);
+        const merger = self.createPortwoodDocxMerger({ sink, md5: self.portwoodMd5, bodyStorage });
+        const next = orderedSources(count);
+        send('running', statistics);
+
+        const pending = [];
+        const nextBatch = sourceBatches(next, revision);
+        async function fillQueue() {
+            // As for PDFs (#541): at most one large response in memory alongside the small batches.
+            while (!pauseRequested && pending.length < concurrency && !pending.at(-1)?.large) {
+                const entries = await nextBatch();
+                if (entries.length === 0 || pauseRequested) return;
+                pending.push({
+                    large: entries[0].bytes > revision.maxBatchBytes,
+                    result: fetchSources(entries, statistics).then(batch => ({ batch }), cause => ({ cause })),
+                });
+            }
+        }
+
+        await fillQueue();
+        while (pending.length > 0 && !pauseRequested) {
+            const { batch, cause } = await pending.shift().result;
+            if (pauseRequested) break;
+            if (cause) throw cause;
+            for (const bytes of batch) {
+                if (pauseRequested) break;
+                statistics.pages += await merger.append(bytes);
+                statistics.sourcesAppended += 1;
+                statistics.sourcesCommitted = statistics.sourcesAppended;
+                if (statistics.sourcesAppended % 25 === 0 || statistics.sourcesAppended === count) {
+                    send('running', statistics);
+                }
+            }
+            await fillQueue();
+        }
+
+        output = { directory: directoryName, name: docxOutputName, bytes: 0 };
+        if (statistics.sourcesAppended < count) {
+            terminal = 'paused';
+        } else {
+            const ready = await merger.finish();
+            statistics.outputBytes = ready.bytes;
+            statistics.verifiedOutputBytes = ready.bytes;
+            output.bytes = ready.bytes;
+        }
+    } catch (cause) {
+        terminal = 'error';
+        error = cause;
+    } finally {
+        bodyHandle?.close();
+        handle?.close();
+    }
+    send(terminal, statistics, terminal === 'error' ? { message: error.message } : { output });
+}
+
 async function merge({ revision, libraryUrl, owner, jobId }) {
+    if (revision?.outputFormat === 'Word') {
+        return mergeDocx({ revision, owner, jobId });
+    }
     const count = revision.totalSources;
     const checkpointEvery = Math.min(250, Math.max(1, Math.floor(count / 10)));
     const concurrency = 6;
@@ -246,17 +358,22 @@ async function merge({ revision, libraryUrl, owner, jobId }) {
             }
 
             const pending = [];
-            const nextBatch = sourceBatches(next);
-            async function queueNext() {
-                if (pauseRequested) return;
-                const entries = await nextBatch();
-                if (entries.length === 0 || pauseRequested) return;
-                pending.push(fetchSources(entries, statistics).then(batch => ({ batch }), cause => ({ cause })));
+            const nextBatch = sourceBatches(next, revision);
+            async function fillQueue() {
+                // Keep at most one large response in memory alongside the small batches.
+                while (!pauseRequested && pending.length < concurrency && !pending.at(-1)?.large) {
+                    const entries = await nextBatch();
+                    if (entries.length === 0 || pauseRequested) return;
+                    pending.push({
+                        large: entries[0].bytes > revision.maxBatchBytes,
+                        result: fetchSources(entries, statistics).then(batch => ({ batch }), cause => ({ cause })),
+                    });
+                }
             }
 
-            for (let slot = 0; slot < concurrency; slot += 1) await queueNext();
+            await fillQueue();
             while (pending.length > 0 && !pauseRequested) {
-                const { batch, cause } = await pending.shift();
+                const { batch, cause } = await pending.shift().result;
                 if (pauseRequested) break;
                 if (cause) throw cause;
                 for (const bytes of batch) {
@@ -270,7 +387,7 @@ async function merge({ revision, libraryUrl, owner, jobId }) {
                         send('running', statistics);
                     }
                 }
-                await queueNext();
+                await fillQueue();
             }
 
             if (statistics.sourcesAppended < count) {

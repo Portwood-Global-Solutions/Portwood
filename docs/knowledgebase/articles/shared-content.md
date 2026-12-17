@@ -66,9 +66,9 @@ Use **Revision history** to inspect an earlier version. **Restore as new revisio
 
 Use HTML body fragments with paragraphs, headings, lists, tables, links, alignment, page breaks, and inline styles. The editor keeps the content inside its frame when switching between Write, HTML source, and Preview. Pasted text keeps its meaningful spacing and paragraph breaks.
 
-Approved custom font tags can be used inside the fragment. PDF preview and generated PDF output use the approved embedded font. Native Word, Excel, and PowerPoint output carries the font family and formatting; recipients need the font installed in their Office application for the same typeface to display.
+Custom fonts are retired, so don't add font tags to a fragment. A fragment that already contains one keeps printing with that face in PDF output. Native Word, Excel, and PowerPoint output carries the font family and formatting; recipients need the font installed in their Office application for the same typeface to display.
 
-Images and other reusable assets can be referenced with their normal asset tags. Copy the real image or font tag from Assets rather than typing an unapproved key.
+Images and other reusable assets can be referenced with their normal asset tags. Copy the real image tag from Assets rather than typing an unapproved key.
 
 #### Supported templates and output
 

@@ -41,6 +41,7 @@ public with sharing class DocGenTemplateLinter {
         'NOW',
         'PAGENUMBER',
         'TOTALPAGES',
+        'PAGETOTAL', // #683 — alias of TotalPages
         'ROWNUMBER',
         'GROUPNAME'
     };
@@ -600,6 +601,7 @@ public with sharing class DocGenTemplateLinter {
                 (chartBucketDepth > 0 && CHART_BUCKET_TAGS.contains(upper)) ||
                 (chartColumnDepth > 0 && CHART_COLUMN_TAGS.contains(upper)) ||
                 upper.startsWith('RUNNINGUSER.') ||
+                upper.startsWith('INPUT.') ||
                 upper == 'CHART'
             ) {
                 continue;

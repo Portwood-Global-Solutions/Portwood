@@ -117,7 +117,7 @@ public with sharing class DocGenSignatureSenderController {
         @AuraEnabled
         public Integer sequence;
         @AuraEnabled
-        public String placementType; // Full, Initials, Date, DatePick
+        public String placementType; // Full, Initials, Date, DatePick, Title
         @AuraEnabled
         public String tagText; // Original tag for reference
         // true → render a compact in-place mark (no DocuSign stamp card) regardless of
@@ -262,7 +262,9 @@ public with sharing class DocGenSignatureSenderController {
                 WITH USER_MODE
                 LIMIT 1
             ];
-            return htmlCvs.isEmpty() || htmlCvs[0].VersionData == null ? null : htmlCvs[0].VersionData.toString();
+            return htmlCvs.isEmpty() || htmlCvs[0].VersionData == null
+                ? null
+                : expandSnippetsForPlacementScan(htmlCvs[0].VersionData.toString());
         }
 
         String xmlPrefix = 'docgen_tmpl_xml_' + activeVersion.Id + '_';
@@ -302,7 +304,50 @@ public with sharing class DocGenSignatureSenderController {
         while (wtMatch.find()) {
             plainText += wtMatch.group(1);
         }
-        return plainText;
+        return expandSnippetsForPlacementScan(plainText);
+    }
+
+    /**
+     * #587: signing tags placed inside a shared snippet ({%snippet:key}) only exist
+     * after expansion. Placement discovery must scan the same expanded content that
+     * generation produces; otherwise those tags get no placement (Initials/DatePick
+     * stay literal text) and the tag-less fallback's synthetic Full + Date tags are
+     * substituted at the snippet's first matching occurrence.
+     *
+     * A missing or inactive snippet keeps the unexpanded text: generation raises the
+     * real error, and the Sender can still list the template's own roles.
+     */
+    @TestVisible
+    private static String expandSnippetsForPlacementScan(String text) {
+        if (text == null || !text.toLowerCase().contains('{%snippet:')) {
+            return text;
+        }
+        try {
+            return DocGenSnippetService.expand(text);
+        } catch (DocGenException e) {
+            return text;
+        }
+    }
+
+    /**
+     * The placement types a signing tag may name, keyed lower-case → exact picklist value
+     * (DocGen_Signature_Placement__c.Placement_Type__c).
+     */
+    private static final Map<String, String> PLACEMENT_TYPES = new Map<String, String>{
+        'full' => 'Full',
+        'initials' => 'Initials',
+        'date' => 'Date',
+        'datepick' => 'DatePick',
+        'title' => 'Title'
+    };
+
+    /**
+     * Returns the exact picklist value for a tag's type token, or null when it is not a
+     * recognised type. Case-insensitive: ":title" and ":Title" both give "Title".
+     */
+    @TestVisible
+    private static String knownPlacementType(String raw) {
+        return String.isBlank(raw) ? null : PLACEMENT_TYPES.get(raw.trim().toLowerCase());
     }
 
     /**
@@ -334,10 +379,11 @@ public with sharing class DocGenSignatureSenderController {
                 pType = typeParts[0].trim();
             }
 
-            // Normalize type
-            if (pType != 'Full' && pType != 'Initials' && pType != 'Date' && pType != 'DatePick') {
-                pType = 'Full';
-            }
+            // Normalize type to its exact picklist spelling; an unrecognised type becomes Full.
+            // Apex string comparison ignores case, so without this a hand-typed ":title" would pass
+            // a != check but reach the sender LWC as "title", which its case-sensitive lookups miss.
+            String knownType = knownPlacementType(pType);
+            pType = knownType != null ? knownType : 'Full';
 
             String dateFormat = null;
             for (Integer ti = 1; ti < typeParts.size(); ti++) {
@@ -513,6 +559,11 @@ public with sharing class DocGenSignatureSenderController {
             // chip only cares about the base placement type.
             String pTypeRaw = sigMatch.group(3) != null ? sigMatch.group(3) : 'Full';
             String pType = pTypeRaw.contains(':') ? pTypeRaw.substringBefore(':').trim() : pTypeRaw.trim();
+            // Exact spelling for known types, so data-type matches the signing page's CSS selectors.
+            String knownType = knownPlacementType(pType);
+            if (knownType != null) {
+                pType = knownType;
+            }
             matchData.add(new List<String>{ role, order, pType, sigMatch.group(0) });
         }
 
@@ -532,6 +583,8 @@ public with sharing class DocGenSignatureSenderController {
                 label = 'INITIAL HERE';
             else if (pType == 'Date' || pType == 'DatePick')
                 label = 'DATE';
+            else if (pType == 'Title')
+                label = 'TITLE';
             else
                 label = 'SIGN HERE';
 
@@ -1325,10 +1378,27 @@ public with sharing class DocGenSignatureSenderController {
         if (String.isBlank(viewingHtml) || !viewingHtml.contains('{?')) {
             return viewingHtml;
         }
-        return viewingHtml.replaceAll(
-            '\\{\\?([A-Za-z0-9_]+)(?:\\|[^}]*)?\\}',
-            '<span style="color:#ffffff">@@FF-$1@@</span>'
-        );
+        // #601 — the sentinel is drawn at 1px so nothing lingers under the stamped
+        // value (at full size the hidden white text showed up as a highlighted bar
+        // behind the answer whenever the PDF text was selected or searched). An
+        // empty inline-block keeps the horizontal room the full-size sentinel used to
+        // take, so a stamped answer still does not run into the text that follows.
+        Matcher m = Pattern.compile('\\{\\?([A-Za-z0-9_]+)(?:\\|[^}]*)?\\}').matcher(viewingHtml);
+        String out = '';
+        Integer last = 0;
+        while (m.find()) {
+            String key = m.group(1);
+            Decimal roomEm = Math.max(6.0, (key.length() + 7) * 0.55).setScale(1);
+            out +=
+                viewingHtml.substring(last, m.start()) +
+                '<span style="color:#ffffff;font-size:1px">@@FF-' +
+                key +
+                '@@</span><span style="display:inline-block;width:' +
+                roomEm +
+                'em;height:1em"></span>';
+            last = m.end();
+        }
+        return out + viewingHtml.substring(last);
     }
 
     // 5-arg overload — existing Apex/test/script callers. No send-time message/subject
@@ -2937,6 +3007,7 @@ public with sharing class DocGenSignatureSenderController {
             WHERE Id = :requestId
             WITH SYSTEM_MODE
             LIMIT 1
+            FOR UPDATE
         ];
 
         if (req.Status__c == 'Signed' || req.Status__c == 'Cancelled') {
@@ -3057,6 +3128,7 @@ public with sharing class DocGenSignatureSenderController {
             WHERE Id = :requestId
             WITH SYSTEM_MODE
             LIMIT 1
+            FOR UPDATE
         ];
 
         if (req.Status__c == 'Signed') {

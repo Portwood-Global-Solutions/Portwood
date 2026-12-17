@@ -183,14 +183,25 @@ public without sharing class DocGenSignatureService {
                     'Signature_Request__c'
                 }
             );
+            // #719 — advisory: a field added in an upgrade must not drop the audit block.
+            DocGenFlsGuard.advisoryAssertAccessible(
+                DocGen_Signature_Audit__c.sObjectType,
+                new Set<String>{ 'Consent_Text__c' }
+            );
             /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
             List<DocGen_Signature_Audit__c> audits = [
-                SELECT Signer__c, IP_Address__c, User_Agent__c, Signed_Date__c, Consent_Captured__c
+                SELECT Signer__c, IP_Address__c, User_Agent__c, Signed_Date__c, Consent_Captured__c, Consent_Text__c
                 FROM DocGen_Signature_Audit__c
                 WHERE Signature_Request__c = :requestId AND Signer__c != NULL
                 WITH SYSTEM_MODE
             ]; // NOPMD
             for (DocGen_Signature_Audit__c a : audits) {
+                // A signer can have more than one audit row (an in-person PIN bypass
+                // writes its own). Keep the signing row that recorded the consent text.
+                DocGen_Signature_Audit__c kept = signerAuditMap.get(a.Signer__c);
+                if (kept != null && String.isNotBlank(kept.Consent_Text__c) && String.isBlank(a.Consent_Text__c)) {
+                    continue;
+                }
                 signerAuditMap.put(a.Signer__c, a);
             }
         } catch (Exception e) {
@@ -292,6 +303,13 @@ public without sharing class DocGenSignatureService {
                 }
                 if (audit.Consent_Captured__c) {
                     html += '<span style="color:#2e844a;">&#10003; Consent captured</span><br/>';
+                    // #719 — the exact sentence the signer agreed to, as plain text.
+                    if (String.isNotBlank(audit.Consent_Text__c)) {
+                        html +=
+                            '<span style="color:#555;font-style:italic;">Agreed to: &quot;' +
+                            audit.Consent_Text__c.escapeHtml4() +
+                            '&quot;</span><br/>';
+                    }
                 }
             }
             if (s.PIN_Verified_At__c != null) {
@@ -305,9 +323,9 @@ public without sharing class DocGenSignatureService {
         }
 
         // Form Field Responses — list configured fields flagged listOnCertificate,
-        // attributed PER SIGNER. Each signer fills the same template-scoped fields
-        // independently (their values live on DocGen_Signer__c.Field_Data_Json__c), so
-        // the certificate shows each signer's own answers. Single signer → a flat
+        // attributed PER SIGNER. Each input is owned by one signer (#601) and their
+        // values live on DocGen_Signer__c.Field_Data_Json__c, so the certificate
+        // shows each signer's own answers. Single signer → a flat
         // label:value list with no signer header (unchanged appearance). Multiple
         // signers → a per-signer sub-heading before each set. The merged formValues
         // param is intentionally not used here (it would be ambiguous across signers).
@@ -357,7 +375,15 @@ public without sharing class DocGenSignatureService {
                             who.escapeHtml4() +
                             '</td></tr>';
                     }
+                    String signerRows = '';
                     for (DocGenFieldWritebackService.FormFieldDef def : shown) {
+                        // #601 — list only the inputs this signer was given (their saved
+                        // payload carries exactly those keys). An input owned by another
+                        // signer, or one hidden because its {?key} tag is not placed in
+                        // the document, is not listed.
+                        if (!sVals.containsKey(def.key)) {
+                            continue;
+                        }
                         Object raw = sVals.get(def.key);
                         String display;
                         if (def.type == 'checkbox') {
@@ -369,13 +395,16 @@ public without sharing class DocGenSignatureService {
                             display = raw == null ? '' : String.valueOf(raw);
                         }
                         String fieldLabel = String.isNotBlank(def.label) ? def.label : def.key;
-                        fieldRows +=
+                        signerRows +=
                             '<tr><td style="width:140px;padding:3px 0;font-weight:bold;color:#555;vertical-align:top;">' +
                             fieldLabel.escapeHtml4() +
                             ':</td>';
-                        fieldRows += '<td style="padding:3px 0;">' + display.escapeHtml4() + '</td></tr>';
+                        signerRows += '<td style="padding:3px 0;">' + display.escapeHtml4() + '</td></tr>';
                     }
-                    anyRendered = true;
+                    if (signerRows.length() > 0) {
+                        fieldRows += signerRows;
+                        anyRendered = true;
+                    }
                 }
                 if (anyRendered) {
                     html += '<tr><td colspan="2" style="padding-top:16px;padding-bottom:6px;font-size:10pt;font-weight:bold;border-bottom:1px solid #ddd;">Form Field Responses</td></tr>';
@@ -1090,17 +1119,22 @@ public without sharing class DocGenSignatureService {
     /**
      * Builds the replacement text for a signed placement based on its type.
      */
+    @TestVisible
     private static String buildPlacementText(DocGen_Signature_Placement__c plc) {
         String value = plc.Signed_Value__c;
         String pType = plc.Placement_Type__c;
+        // #617 — a drawn mark is stored as a marker, not a name. Never print the marker itself.
+        Boolean drawn = value == DocGenSignatureController.DRAWN_MARKER;
 
         if (pType == 'Full') {
             String dateStr = plc.Signed_At__c != null
                 ? plc.Signed_At__c.format('yyyy-MM-dd HH:mm:ss z')
                 : System.now().format('yyyy-MM-dd HH:mm:ss z');
-            return 'Electronically signed by ' + value + ' on ' + dateStr;
+            return drawn
+                ? 'Electronically signed on ' + dateStr
+                : 'Electronically signed by ' + value + ' on ' + dateStr;
         } else if (pType == 'Initials') {
-            return value; // Just the initials
+            return drawn ? 'Initialed' : value; // Just the initials
         } else if (pType == 'Date') {
             // signPlacement already stamped the date in the signer's time zone and format (#549).
             // Re-formatting Signed_At__c here would use whichever user runs finalization (often the
@@ -1110,8 +1144,8 @@ public without sharing class DocGenSignatureService {
             }
             DateTime dt = plc.Signed_At__c != null ? plc.Signed_At__c : System.now();
             return dt.format('MMMM d, yyyy');
-        } else if (pType == 'DatePick') {
-            return value; // Signer-picked date string
+        } else if (pType == 'DatePick' || pType == 'Title') {
+            return value != null ? value : ''; // Signer-entered date or title string
         }
         return value != null ? value : '';
     }

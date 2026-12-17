@@ -9,7 +9,7 @@ import getAssets from '@salesforce/apex/DocGenController.getAssets';
 import activateVersion from '@salesforce/apex/DocGenController.activateVersion';
 import previewRecordData from '@salesforce/apex/DocGenController.previewRecordData';
 import { extractQueryShape } from 'c/docGenAuthoringKit';
-import { loadFontFace, fontPickerOptions } from 'c/docGenFontLoader';
+import { loadFontFace, fontPickerOptions, CUSTOM_FONTS_ENABLED } from 'c/docGenFontLoader';
 import { downloadBlob } from 'c/docGenUtils';
 import { loadScript } from 'lightning/platformResourceLoader';
 import CHARTJS_RESOURCE from '@salesforce/resourceUrl/DocGenChartJs';
@@ -186,11 +186,14 @@ export default class DocGenCanvas extends LightningElement {
             this.fontFaces = await getFontFaces();
             const previews = this.fontFaces.filter((f) => f.selectable).map((f) => loadFontFace(f));
             const results = await Promise.allSettled(previews);
-            if (results.some((result) => result.status === 'rejected')) {
+            if (CUSTOM_FONTS_ENABLED && results.some((result) => result.status === 'rejected')) {
                 this.statusText = 'Custom fonts are available, but one or more browser previews could not load.';
             }
         } catch (e) {
-            this.statusText = 'Font library could not load: ' + (e.body?.message || e.message);
+            // #747 — with custom fonts retired, a missing font library is not news to the author.
+            if (CUSTOM_FONTS_ENABLED) {
+                this.statusText = 'Font library could not load: ' + (e.body?.message || e.message);
+            }
         }
     }
     previewFont(st) {
@@ -2122,7 +2125,11 @@ export default class DocGenCanvas extends LightningElement {
     }
 
     get fontOptions() {
-        const options = fontPickerOptions(FONT_CHOICES, this.fontFaces);
+        const options = fontPickerOptions(FONT_CHOICES, this.fontFaces, [
+            this.selFont,
+            this.selHeaderFont,
+            this.selRowFont
+        ]);
         if (this.detectedPasteFont && !options.some((option) => option.value === this.detectedPasteFont.value)) {
             options.push(this.detectedPasteFont);
         }
@@ -2138,7 +2145,8 @@ export default class DocGenCanvas extends LightningElement {
         const normalized = pastedFontFamily(html);
         if (!normalized) return null;
         const display = fontFamilyDisplayName(html) || normalized;
-        const face = this.fontFaces.find((candidate) =>
+        // #747 — retired custom fonts: a pasted family is no longer bound to a registered face.
+        const face = (CUSTOM_FONTS_ENABLED ? this.fontFaces : []).find((candidate) =>
             [candidate.family, candidate.preferredFamily, candidate.label, candidate.previewFamily]
                 .filter(Boolean)
                 .some((value) => normalizeFontFamily(value) === normalized)
@@ -3381,7 +3389,13 @@ export default class DocGenCanvas extends LightningElement {
             const sig = model.signature || {};
             const wPx = Math.max(1, inToPx(model.w, this.zoom));
             const hPx = Math.max(1, inToPx(model.h, this.zoom));
-            const T = { Full: 'Signature', Initials: 'Initials', Date: 'Date signed', DatePick: 'Date picker' };
+            const T = {
+                Full: 'Signature',
+                Initials: 'Initials',
+                Date: 'Date signed',
+                DatePick: 'Date picker',
+                Title: 'Title'
+            };
             const label = (T[sig.type] || 'Signature') + ' · ' + (sig.role || 'Signer');
             // A signing line, because that is what the reader will see space for. The
             // tag itself is stripped from an ordinary render, so drawing the tag text

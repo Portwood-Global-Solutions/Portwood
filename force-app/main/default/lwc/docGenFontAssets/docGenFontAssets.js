@@ -1,5 +1,5 @@
 import { LightningElement } from 'lwc';
-import { loadFontFace } from 'c/docGenFontLoader';
+import { loadFontFace, CUSTOM_FONTS_ENABLED } from 'c/docGenFontLoader';
 import getFontFaces from '@salesforce/apex/DocGenFontController.getFontFaces';
 import importUploadedFontWithApiName from '@salesforce/apex/DocGenFontController.importUploadedFontWithApiName';
 import importUploadedFontArchive from '@salesforce/apex/DocGenFontController.importUploadedFontArchive';
@@ -61,8 +61,20 @@ export default class DocGenFontAssets extends LightningElement {
         clearTimeout(this.pollTimer);
         if (this.pollResolve) this.pollResolve();
     }
+    /**
+     * #747 — custom fonts are retired. This component stays in the package because
+     * it is exposed and may already sit on a subscriber's Lightning page; it shows
+     * a notice instead of the font library.
+     */
+    get customFontsEnabled() {
+        return CUSTOM_FONTS_ENABLED;
+    }
     async connectedCallback() {
         this._connected = true;
+        if (!CUSTOM_FONTS_ENABLED) {
+            this.loading = false;
+            return;
+        }
         await this.refresh();
     }
     async refresh() {

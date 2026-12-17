@@ -4552,6 +4552,120 @@ private class DocGenSignatureTests {
         System.assertEquals('Already Done', result[0].get('signedValue'));
     }
 
+    // #617 — a drawn placement stores only the marker; the image is lost if the signer reloads.
+    // While the signer is still signing, the page reopens the field and signPlacement must take
+    // the new value instead of keeping the marker.
+    private static DocGen_Signature_Placement__c insertSignedPlacement(
+        DocGen_Signer__c signer,
+        String placementType,
+        String signedValue
+    ) {
+        DocGen_Signature_Placement__c plc = new DocGen_Signature_Placement__c(
+            Signer__c = signer.Id,
+            Signature_Request__c = signer.Signature_Request__c,
+            Document_Index__c = 0,
+            Sequence_Order__c = 1,
+            Placement_Type__c = placementType,
+            Status__c = 'Signed',
+            Signed_Value__c = signedValue,
+            Tag_Text__c = '{@Signature_Signer:1:' + placementType + '}'
+        );
+        insert plc;
+        return plc;
+    }
+
+    @isTest
+    static void testSignPlacement_drawnMarkerCanBeRedrawnWhileSigning() {
+        DocGen_Signer__c signer = getTestSigner();
+        signer.PIN_Verified_At__c = System.now();
+        signer.Status__c = 'Viewed';
+        Database.update(signer, AccessLevel.SYSTEM_MODE);
+        DocGen_Signature_Placement__c plc = insertSignedPlacement(
+            signer,
+            'Full',
+            DocGenSignatureController.DRAWN_MARKER
+        );
+        String signerToken = [SELECT Secure_Token__c FROM DocGen_Signer__c WHERE Id = :signer.Id].Secure_Token__c;
+
+        Test.startTest();
+        List<Map<String, Object>> result = DocGenSignatureController.signPlacement(
+            signerToken,
+            plc.Id,
+            'Alice Johnson'
+        );
+        Test.stopTest();
+
+        System.assertEquals('Signed', result[0].get('status'));
+        System.assertEquals('Alice Johnson', result[0].get('signedValue'), 'A lost drawing must accept a new value');
+    }
+
+    @isTest
+    static void testSignPlacement_drawnMarkerKeptAfterSignerFinished() {
+        DocGen_Signer__c signer = getTestSigner();
+        signer.PIN_Verified_At__c = System.now();
+        signer.Status__c = 'Signed';
+        Database.update(signer, AccessLevel.SYSTEM_MODE);
+        DocGen_Signature_Placement__c plc = insertSignedPlacement(
+            signer,
+            'Full',
+            DocGenSignatureController.DRAWN_MARKER
+        );
+
+        System.assert(
+            !DocGenSignatureController.isRedrawableDrawnPlacement(plc, signer),
+            'A finished signer must not be able to change a placement'
+        );
+    }
+
+    @isTest
+    static void testSignPlacement_redrawOnlyForDrawnSignatureFields() {
+        DocGen_Signer__c signer = getTestSigner();
+        signer.Status__c = 'Pending';
+        DocGen_Signature_Placement__c typed = new DocGen_Signature_Placement__c(
+            Placement_Type__c = 'Full',
+            Signed_Value__c = 'Alice Johnson'
+        );
+        DocGen_Signature_Placement__c drawnInitials = new DocGen_Signature_Placement__c(
+            Placement_Type__c = 'Initials',
+            Signed_Value__c = DocGenSignatureController.DRAWN_MARKER
+        );
+        DocGen_Signature_Placement__c markerOnDate = new DocGen_Signature_Placement__c(
+            Placement_Type__c = 'Date',
+            Signed_Value__c = DocGenSignatureController.DRAWN_MARKER
+        );
+
+        System.assert(!DocGenSignatureController.isRedrawableDrawnPlacement(typed, signer), 'Typed stays');
+        System.assert(DocGenSignatureController.isRedrawableDrawnPlacement(drawnInitials, signer), 'Initials redraw');
+        System.assert(!DocGenSignatureController.isRedrawableDrawnPlacement(markerOnDate, signer), 'Date stays');
+    }
+
+    @isTest
+    static void testBuildPlacementText_neverPrintsDrawnMarker() {
+        DocGen_Signature_Placement__c full = new DocGen_Signature_Placement__c(
+            Placement_Type__c = 'Full',
+            Signed_Value__c = DocGenSignatureController.DRAWN_MARKER,
+            Signed_At__c = System.now()
+        );
+        DocGen_Signature_Placement__c initials = new DocGen_Signature_Placement__c(
+            Placement_Type__c = 'Initials',
+            Signed_Value__c = DocGenSignatureController.DRAWN_MARKER
+        );
+        DocGen_Signature_Placement__c typed = new DocGen_Signature_Placement__c(
+            Placement_Type__c = 'Full',
+            Signed_Value__c = 'Alice Johnson',
+            Signed_At__c = System.now()
+        );
+
+        String fullText = DocGenSignatureService.buildPlacementText(full);
+        System.assert(!fullText.contains(DocGenSignatureController.DRAWN_MARKER), fullText);
+        System.assert(fullText.startsWith('Electronically signed on '), fullText);
+        System.assertEquals('Initialed', DocGenSignatureService.buildPlacementText(initials));
+        System.assert(
+            DocGenSignatureService.buildPlacementText(typed).startsWith('Electronically signed by Alice Johnson on '),
+            'Typed signatures keep the signer name'
+        );
+    }
+
     @isTest
     static void testGetImageBase64_invalidToken() {
         Map<String, String> result = DocGenSignatureController.getImageBase64('bad', '068xx');
@@ -5004,6 +5118,103 @@ private class DocGenSignatureTests {
         Test.stopTest();
 
         System.assert(result.documentXml.contains('2026-05-15'), 'Should contain picked date');
+    }
+
+    @isTest
+    static void testTitlePlacement_parseSignStamp() {
+        String templateText = 'Signed: {@Signature_Buyer:1:Title} / Inline: {@Signature_Buyer:2:Title:inline}';
+        List<DocGenSignatureSenderController.PlacementInfo> parsed = DocGenSignatureSenderController.parseSignaturePlacements(
+            templateText
+        );
+        System.assertEquals(2, parsed.size(), 'Should parse both Title placements');
+        System.assertEquals('Title', parsed[0].placementType);
+        System.assertEquals(false, parsed[0].renderInline);
+        System.assertEquals('Title', parsed[1].placementType);
+        System.assertEquals(true, parsed[1].renderInline);
+
+        String spanned = DocGenSignatureSenderController.injectPlacementSpans(templateText);
+        System.assert(spanned.contains('data-type="Title"'), 'Preview span should preserve Title type');
+        System.assert(spanned.contains('>TITLE — Buyer</span>'), 'Preview span should label Title');
+
+        DocGen_Signer__c signer = getTestSigner();
+        DocGen_Signature_Request__c req = getTestRequest();
+        DocGen_Signature_Placement__c plc = new DocGen_Signature_Placement__c(
+            Signer__c = signer.Id,
+            Signature_Request__c = req.Id,
+            Document_Index__c = 0,
+            Sequence_Order__c = 1,
+            Placement_Type__c = 'Title',
+            Status__c = 'Pending',
+            Tag_Text__c = '{@Signature_Buyer:1:Title}'
+        );
+        DocGen_Signature_Placement__c inlinePlc = new DocGen_Signature_Placement__c(
+            Signer__c = signer.Id,
+            Signature_Request__c = req.Id,
+            Document_Index__c = 0,
+            Sequence_Order__c = 2,
+            Placement_Type__c = 'Title',
+            Render_Inline__c = true,
+            Status__c = 'Pending',
+            Tag_Text__c = '{@Signature_Buyer:2:Title:inline}'
+        );
+        insert new List<DocGen_Signature_Placement__c>{ plc, inlinePlc };
+
+        signer.PIN_Verified_At__c = System.now();
+        Database.update(signer, AccessLevel.SYSTEM_MODE);
+
+        Test.startTest();
+        DocGenSignatureController.signPlacement(signer.Secure_Token__c, plc.Id, 'Director of Operations');
+        DocGenSignatureController.signPlacement(signer.Secure_Token__c, inlinePlc.Id, 'VP Sales');
+
+        List<DocGen_Signature_Placement__c> signed = [
+            SELECT Id, Status__c, Signed_Value__c, Signed_At__c, Placement_Type__c, Tag_Text__c
+            FROM DocGen_Signature_Placement__c
+            WHERE Id IN :new Set<Id>{ plc.Id, inlinePlc.Id }
+            ORDER BY Sequence_Order__c ASC
+        ];
+        String xml = '<w:body><w:p><w:r><w:t>{@Signature_Buyer:1:Title}</w:t></w:r></w:p><w:p><w:r><w:t>{@Signature_Buyer:2:Title:inline}</w:t></w:r></w:p></w:body>';
+        DocGenSignatureService.StampResult stamped = DocGenSignatureService.stampSignaturesInXml(
+            xml,
+            '<Rels/>',
+            '<Types/>',
+            new List<DocGenSignatureService.SignerImageData>(),
+            signed
+        );
+        String htmlOut = DocGenSignatureService.stampSignaturesInHtml(
+            '<p>{@Signature_Buyer:1:Title} ({@Signature_Buyer:2:Title:inline})</p>',
+            signed
+        );
+        Test.stopTest();
+
+        System.assertEquals('Signed', signed[0].Status__c);
+        System.assertEquals('Director of Operations', signed[0].Signed_Value__c);
+        System.assertEquals('Signed', signed[1].Status__c);
+        System.assertEquals('VP Sales', signed[1].Signed_Value__c);
+        System.assert(stamped.documentXml.contains('Director of Operations'), 'XML should stamp Title as plain text');
+        System.assert(stamped.documentXml.contains('VP Sales'), 'XML should stamp inline Title as plain text');
+        System.assert(
+            !stamped.documentXml.contains('Electronically signed by'),
+            'Title should stamp plain text without signature attribution'
+        );
+        System.assertEquals('<p>Director of Operations (VP Sales)</p>', htmlOut);
+    }
+
+    @isTest
+    static void testPlacementType_lowercaseTagUsesExactPicklistSpelling() {
+        // Apex == ignores case, but the sender LWC's counts and the signing page's CSS
+        // selectors do not — a hand-typed ":title" must reach them as "Title".
+        List<DocGenSignatureSenderController.PlacementInfo> parsed = DocGenSignatureSenderController.parseSignaturePlacements(
+            '{@Signature_Buyer:1:title} {@Signature_Buyer:2:DATEPICK:inline} {@Signature_Buyer:3:JobTitle}'
+        );
+        System.assertEquals(3, parsed.size());
+        System.assert('Title'.equals(parsed[0].placementType), 'lowercase title → Title: ' + parsed[0].placementType);
+        System.assert('DatePick'.equals(parsed[1].placementType), 'DATEPICK → DatePick: ' + parsed[1].placementType);
+        System.assertEquals(true, parsed[1].renderInline, ':inline still parsed after a cased type');
+        System.assertEquals('Full', parsed[2].placementType, 'Unrecognised type still falls back to Full');
+
+        String spanned = DocGenSignatureSenderController.injectPlacementSpans('<p>{@Signature_Buyer:1:title}</p>');
+        System.assert(spanned.contains('data-type="Title"'), 'Preview chip data-type is exact: ' + spanned);
+        System.assert(spanned.contains('TITLE'), 'Preview chip labelled TITLE: ' + spanned);
     }
 
     @isTest
@@ -6598,28 +6809,116 @@ private class DocGenSignatureTests {
         signer.PIN_Verified_At__c = System.now();
         update signer;
 
-        Boolean threw = false;
         Test.startTest();
-        try {
-            DocGenSignatureController.saveSignature(
-                signer.Secure_Token__c,
-                ''.leftPad(256, 'X'),
-                true,
-                '1.2.3.4',
-                'UA',
-                '{}'
-            );
-        } catch (Exception e) {
-            threw = true;
-        }
+        DocGenSignatureController.SaveSignatureResult res = DocGenSignatureController.saveSignature(
+            signer.Secure_Token__c,
+            ''.leftPad(256, 'X'),
+            true,
+            '1.2.3.4',
+            'UA',
+            '{}'
+        );
         Test.stopTest();
 
-        System.assert(threw, 'A failed signer update must produce a visible error');
+        System.assertEquals(false, res.success, 'A failed signer update must fail gracefully');
+        System.assertEquals(
+            'Your signature could not be saved. Please try again or contact the sender.',
+            res.message,
+            'Technical DML errors must surface safe generic text instead of Script-thrown exception'
+        );
         System.assertNotEquals('Signed', [SELECT Status__c FROM DocGen_Signer__c WHERE Id = :signer.Id].Status__c);
         System.assertEquals(
             1,
             [SELECT COUNT() FROM DocGen_Error_Log__c WHERE Operation__c = 'Finalize signer'],
             'The failed DML result must be recorded for administrators'
+        );
+    }
+
+    @IsTest
+    static void pdfSignatureDmlFailure_returnsSafeMessageAndLogs() {
+        DocGen_Signer__c signer = getTestSigner();
+        signer.PIN_Verified_At__c = System.now();
+        update signer;
+
+        Test.startTest();
+        DocGenSignatureController.SavePdfSignatureResult res = DocGenSignatureController.savePdfSignature(
+            signer.Secure_Token__c,
+            ''.leftPad(256, 'X'),
+            true,
+            '1.2.3.4',
+            'UA',
+            '{}'
+        );
+        Test.stopTest();
+
+        System.assertEquals(false, res.success, 'Failed PDF save must set success=false');
+        System.assertEquals('Your signature could not be saved. Please try again or contact the sender.', res.message);
+        System.assertNotEquals('Signed', [SELECT Status__c FROM DocGen_Signer__c WHERE Id = :signer.Id].Status__c);
+        System.assertEquals(1, [SELECT COUNT() FROM DocGen_Error_Log__c WHERE Operation__c = 'Finalize PDF signer']);
+    }
+
+    @IsTest
+    static void compositedPdfDmlFailure_rollsBackSignerAuditAndLogsError() {
+        Account doomed = new Account(Name = 'Deleted Related Record');
+        insert doomed;
+        Id doomedId = doomed.Id;
+
+        DocGen_Signer__c signer = getTestSigner();
+        signer.PIN_Verified_At__c = System.now();
+        update signer;
+        update new DocGen_Signature_Request__c(
+            Id = signer.Signature_Request__c,
+            Related_Record_Id__c = String.valueOf(doomedId),
+            Status__c = 'Sent'
+        );
+        delete doomed;
+
+        String validB64 = EncodingUtil.base64Encode(Blob.valueOf('%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF'));
+
+        Test.startTest();
+        DocGenSignatureController.SavePdfSignatureResult res = DocGenSignatureController.saveCompositedSignedPdf(
+            signer.Secure_Token__c,
+            validB64,
+            true,
+            '1.2.3.4',
+            'UA',
+            '{}'
+        );
+        Test.stopTest();
+
+        System.assertEquals(false, res.success, 'Mid-transaction DML failure must return success=false');
+        System.assertEquals('Your signature could not be saved. Please try again or contact the sender.', res.message);
+        DocGen_Signer__c afterSigner = [
+            SELECT Status__c, Signature_Data__c
+            FROM DocGen_Signer__c
+            WHERE Id = :signer.Id
+        ];
+        System.assertNotEquals('Signed', afterSigner.Status__c, 'Signer status must roll back cleanly');
+        System.assertEquals(
+            0,
+            [SELECT COUNT() FROM DocGen_Signature_Audit__c WHERE Signer__c = :signer.Id],
+            'Audit row written before the failure must be rolled back so retry succeeds cleanly'
+        );
+        System.assertEquals(
+            'Sent',
+            [SELECT Status__c FROM DocGen_Signature_Request__c WHERE Id = :signer.Signature_Request__c].Status__c
+        );
+        System.assertEquals(
+            1,
+            [SELECT COUNT() FROM DocGen_Error_Log__c WHERE Operation__c = 'Save composited signed PDF'],
+            'Error log inserted after rollback must remain persisted'
+        );
+    }
+
+    @IsTest
+    static void formatSignerDmlMessage_surfacesCustomValidationAndMasksTechnical() {
+        System.assertEquals(
+            'Your signature could not be saved: TEST FLOW: Blocked.',
+            DocGenSignatureController.formatSignerDmlMessage(new List<String>{ 'TEST FLOW: Blocked.' })
+        );
+        System.assertEquals(
+            'Your signature could not be saved. Please try again or contact the sender.',
+            DocGenSignatureController.formatSignerDmlMessage(new List<String>())
         );
     }
 
@@ -6751,5 +7050,152 @@ private class DocGenSignatureTests {
 
         Account after = [SELECT Description FROM Account WHERE Id = :acc.Id];
         System.assertEquals('FROM EVENT', after.Description, 'writeback event subscriber updated the base record');
+    }
+
+    // #601 — a second signer (role Buyer) on the form-field request.
+    private static DocGen_Signer__c addBuyerSigner(Id reqId) {
+        DocGen_Signer__c buyer = new DocGen_Signer__c(
+            Signature_Request__c = reqId,
+            Signer_Name__c = 'FF Buyer',
+            Signer_Email__c = 'buyer@test.com',
+            Role_Name__c = 'Buyer',
+            Secure_Token__c = '9876543210abcdef9876543210abcdef9876543210abcdef9876543210abcdef',
+            Status__c = 'Viewed',
+            Sort_Order__c = 2,
+            PIN_Verified_At__c = System.now()
+        );
+        insert buyer;
+        return buyer;
+    }
+
+    @IsTest
+    static void validateToken_multiSigner_returnsOnlyOwnInputsPrefilled() {
+        Account acc = [SELECT Id FROM Account LIMIT 1];
+        update new Account(Id = acc.Id, Description = 'On the record');
+        String cfg =
+            '{"formFields":[' +
+            '{"key":"mine","label":"Mine","fieldApiName":"Description","type":"text","writeback":true},' +
+            '{"key":"theirs","label":"Theirs","type":"text","required":true,"signerRole":"Buyer"}]}';
+        Id reqId = setupFormFieldRequest(cfg);
+        addBuyerSigner(reqId);
+        Test.startTest();
+        DocGenSignatureController.SignatureInitResponse res = DocGenSignatureController.validateToken(FF_TOKEN);
+        Test.stopTest();
+        System.assertEquals(1, res.formFields.size(), 'signer 1 sees only the input assigned to them');
+        Map<String, Object> f = (Map<String, Object>) res.formFields[0];
+        System.assertEquals('mine', f.get('key'));
+        System.assertEquals('On the record', f.get('value'), 'mapped field pre-fills the input');
+        System.assert(!f.containsKey('fieldApiName'), 'mapped field API name never sent to the signer');
+    }
+
+    // An input whose {?key} tag is not placed in the frozen document is not shown and
+    // not required, whatever its Write Back or On Certificate settings.
+    private static final String PLACEMENT_CFG =
+        '{"formFields":[' +
+        '{"key":"shown","type":"text"},' +
+        '{"key":"hidden","type":"text","required":true},' +
+        '{"key":"wb","type":"text","fieldApiName":"Description","writeback":true,"listOnCertificate":true}]}';
+
+    private static Id setupPlacementRequest() {
+        Id reqId = setupFormFieldRequest(PLACEMENT_CFG);
+        update new DocGen_Signature_Request__c(
+            Id = reqId,
+            Frozen_Document__c = '{"v":1,"docs":[{"combinedDocumentXml":"<p>Title: {?shown}</p>"}]}'
+        );
+        return reqId;
+    }
+
+    @IsTest
+    static void validateToken_hidesInputWhoseTagIsNotPlaced() {
+        setupPlacementRequest();
+        Test.startTest();
+        DocGenSignatureController.SignatureInitResponse res = DocGenSignatureController.validateToken(FF_TOKEN);
+        Test.stopTest();
+        Set<String> keys = new Set<String>();
+        for (Object o : res.formFields) {
+            keys.add((String) ((Map<String, Object>) o).get('key'));
+        }
+        System.assertEquals(
+            new Set<String>{ 'shown' },
+            keys,
+            'unplaced inputs hidden, including one with Write Back and On Certificate on'
+        );
+    }
+
+    @IsTest
+    static void captureFormFieldData_unplacedRequiredInput_doesNotBlockSave() {
+        Id reqId = setupPlacementRequest();
+        DocGen_Signer__c s = [SELECT Id FROM DocGen_Signer__c WHERE Secure_Token__c = :FF_TOKEN LIMIT 1];
+        Test.startTest();
+        // "hidden" is required but was never shown, and a value sent for it is dropped.
+        // "wb" (Write Back + On Certificate) was never shown either, so it is not saved
+        // and so is never written back or listed on the certificate.
+        DocGenSignatureController.captureFormFieldData(
+            s.Id,
+            reqId,
+            FF_TOKEN,
+            '{"shown":"A","hidden":"SNEAK","wb":"SNEAK"}'
+        );
+        Test.stopTest();
+        Map<String, Object> stored = (Map<String, Object>) JSON.deserializeUntyped(
+            [SELECT Field_Data_Json__c FROM DocGen_Signer__c WHERE Id = :s.Id].Field_Data_Json__c
+        );
+        System.assertEquals('A', stored.get('shown'));
+        System.assert(!stored.containsKey('hidden'), 'an unplaced input is neither required nor saved');
+        System.assert(!stored.containsKey('wb'), 'an unplaced Write Back input is not saved');
+    }
+
+    @IsTest
+    static void keepSubmittedOrOptional_skipsOnlyAbsentRequiredInputs() {
+        List<DocGenFieldWritebackService.FormFieldDef> defs = DocGenFieldWritebackService.parseConfig(PLACEMENT_CFG);
+        Test.startTest();
+        List<DocGenFieldWritebackService.FormFieldDef> kept = DocGenSignatureController.keepSubmittedOrOptional(
+            defs,
+            '{"shown":"A"}'
+        );
+        List<DocGenFieldWritebackService.FormFieldDef> keptWhenSent = DocGenSignatureController.keepSubmittedOrOptional(
+            defs,
+            '{"hidden":""}'
+        );
+        Test.stopTest();
+        Set<String> keys = new Set<String>();
+        for (DocGenFieldWritebackService.FormFieldDef d : kept) {
+            keys.add(d.key);
+        }
+        System.assertEquals(new Set<String>{ 'shown', 'wb' }, keys, 'absent required input skipped');
+        System.assertEquals(3, keptWhenSent.size(), 'a required input that was submitted is still enforced');
+        System.assertEquals(3, DocGenSignatureController.keepSubmittedOrOptional(defs, '{bad').size());
+    }
+
+    @IsTest
+    static void captureFormFieldData_multiSigner_dropsOtherSignersKeys() {
+        String cfg =
+            '{"formFields":[' +
+            '{"key":"mine","type":"text"},' +
+            '{"key":"theirs","type":"text","required":true,"signerRole":"Buyer"}]}';
+        Id reqId = setupFormFieldRequest(cfg);
+        DocGen_Signer__c buyer = addBuyerSigner(reqId);
+        DocGen_Signer__c first = [SELECT Id FROM DocGen_Signer__c WHERE Secure_Token__c = :FF_TOKEN LIMIT 1];
+        Test.startTest();
+        // Signer 1 is not asked for the Buyer's required input, and cannot answer it.
+        DocGenSignatureController.captureFormFieldData(first.Id, reqId, FF_TOKEN, '{"mine":"A","theirs":"HIJACK"}');
+        DocGenSignatureController.captureFormFieldData(
+            buyer.Id,
+            reqId,
+            buyer.Secure_Token__c,
+            '{"mine":"OVERWRITE","theirs":"B"}'
+        );
+        Test.stopTest();
+        Map<String, Object> firstVals = (Map<String, Object>) JSON.deserializeUntyped(
+            [SELECT Field_Data_Json__c FROM DocGen_Signer__c WHERE Id = :first.Id].Field_Data_Json__c
+        );
+        Map<String, Object> buyerVals = (Map<String, Object>) JSON.deserializeUntyped(
+            [SELECT Field_Data_Json__c FROM DocGen_Signer__c WHERE Id = :buyer.Id].Field_Data_Json__c
+        );
+        System.assertEquals(new Set<String>{ 'mine' }, firstVals.keySet(), 'signer 1 saves only their own input');
+        System.assertEquals(new Set<String>{ 'theirs' }, buyerVals.keySet(), 'Buyer saves only their own input');
+        Map<String, Object> merged = DocGenFieldWritebackService.collectValues(reqId);
+        System.assertEquals('A', merged.get('mine'));
+        System.assertEquals('B', merged.get('theirs'), 'no answer overwrites another signer');
     }
 }

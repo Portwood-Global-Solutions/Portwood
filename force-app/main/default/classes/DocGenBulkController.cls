@@ -1163,12 +1163,105 @@ public with sharing class DocGenBulkController {
         String sortOrder,
         Boolean duplexPadding
     ) {
+        return submitBrowserReportJobWithIndividualFiles(
+            templateId,
+            reportId,
+            expectedCount,
+            allowTruncatedReport,
+            jobLabel,
+            batchSize,
+            sortOrder,
+            duplexPadding,
+            false
+        );
+    }
+
+    /** #740 — report-sourced browser merge that can also keep each record's PDF. */
+    @AuraEnabled
+    public static Id submitBrowserReportJobWithIndividualFiles(
+        Id templateId,
+        Id reportId,
+        Integer expectedCount,
+        Boolean allowTruncatedReport,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean keepIndividualFiles
+    ) {
         try {
             String condition = confirmedReportCondition(templateId, reportId, expectedCount, allowTruncatedReport);
-            return DocGenBrowserPdf.submit(templateId, condition, jobLabel, batchSize, sortOrder, duplexPadding);
+            return DocGenBrowserPdf.submit(
+                templateId,
+                condition,
+                jobLabel,
+                batchSize,
+                sortOrder,
+                duplexPadding,
+                keepIndividualFiles
+            );
         } catch (Exception e) {
             throw DocGenService.ahe(e, 'Error starting browser PDF generation from the report.');
         }
+    }
+
+    /**
+     * Catchable report entry point for Flow. Resolves a saved report into the same
+     * `Id IN (...)` condition the Bulk Generation screen uses. A Flow has no preview
+     * step, so it runs against the report's current results instead of a confirmed
+     * count, and a report over 2,000 rows needs an explicit opt-in. Throws
+     * DocGenException, never AuraHandledException, so the Flow action can report it.
+     */
+    public static String reportConditionInternal(Id templateId, Id reportId, Boolean allowTruncatedReport) {
+        // Running a report after uncommitted DML makes Flow fault the whole interview
+        // ("Invocable action released connection with pendingDML"), which bypasses the
+        // action's Error Message output. Refuse first, while the error is still catchable.
+        if (Limits.getDmlStatements() > 0) {
+            throw new DocGenException(
+                'A report cannot run after this Flow transaction has created, updated or deleted records. ' +
+                    'Run Generate Bulk Documents before those elements, or in a separate transaction such ' +
+                    'as a scheduled path.'
+            );
+        }
+        ReportSelection selection = resolveReportSelection(templateId, reportId);
+        if (selection.truncated && allowTruncatedReport != true) {
+            throw new DocGenException(
+                'The report returned more than 2,000 rows. Narrow its filters, or set Allow Truncated Report ' +
+                'to True to generate from the first 2,000 rows.'
+            );
+        }
+        if (String.isBlank(selection.condition) || selection.eligibleCount == 0) {
+            throw new DocGenException('The report has no records this template can generate.');
+        }
+        return selection.condition;
+    }
+
+    /**
+     * Catchable server-side submit for a report-sourced Flow job. Marks the job as
+     * report-based so a Print-Ready Packet retries with a smaller batch when it hits
+     * the SOQL query limit, as it does from the Bulk Generation screen.
+     */
+    public static Id submitReportJobInternal(
+        Id templateId,
+        String reportCondition,
+        String jobLabel,
+        Boolean mergePdf,
+        Integer batchSize,
+        Boolean mergeOnly,
+        String sortOrder,
+        Boolean duplexPadding
+    ) {
+        return submitJobInternal(
+            templateId,
+            reportCondition,
+            jobLabel,
+            mergePdf,
+            batchSize,
+            mergeOnly,
+            sortOrder,
+            duplexPadding,
+            true
+        );
     }
 
     public class ReportSelection {
@@ -1338,8 +1431,41 @@ public with sharing class DocGenBulkController {
         String sortOrder,
         Boolean duplexPadding
     ) {
+        return submitBrowserMergeJobWithIndividualFiles(
+            templateId,
+            condition,
+            jobLabel,
+            batchSize,
+            sortOrder,
+            duplexPadding,
+            false
+        );
+    }
+
+    /**
+     * #740 — Browser merge, optionally also keeping each record's PDF on that record and
+     * in the job's Files. One job, one render per record.
+     */
+    @AuraEnabled
+    public static Id submitBrowserMergeJobWithIndividualFiles(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean keepIndividualFiles
+    ) {
         try {
-            return submitBrowserMergeJobInternal(templateId, condition, jobLabel, batchSize, sortOrder, duplexPadding);
+            return submitBrowserMergeJobInternal(
+                templateId,
+                condition,
+                jobLabel,
+                batchSize,
+                sortOrder,
+                duplexPadding,
+                keepIndividualFiles
+            );
         } catch (Exception e) {
             throw DocGenService.ahe(e, 'Error starting browser PDF generation.');
         }
@@ -1364,7 +1490,35 @@ public with sharing class DocGenBulkController {
         String sortOrder,
         Boolean duplexPadding
     ) {
-        return DocGenBrowserPdf.submit(templateId, condition, jobLabel, batchSize, sortOrder, duplexPadding);
+        return submitBrowserMergeJobInternal(
+            templateId,
+            condition,
+            jobLabel,
+            batchSize,
+            sortOrder,
+            duplexPadding,
+            false
+        );
+    }
+
+    public static Id submitBrowserMergeJobInternal(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean keepIndividualFiles
+    ) {
+        return DocGenBrowserPdf.submit(
+            templateId,
+            condition,
+            jobLabel,
+            batchSize,
+            sortOrder,
+            duplexPadding,
+            keepIndividualFiles
+        );
     }
 
     @AuraEnabled
@@ -1384,6 +1538,109 @@ public with sharing class DocGenBulkController {
             throw DocGenService.ahe(e, 'Error opening the bulk PDF download.');
         }
     }
+
+    /**
+     * Cancels a running bulk job. Allowed for the job's owner or creator and for
+     * Portwood administrators. See DocGenJobCancel for how each step stops.
+     * @param jobId The DocGen_Job__c to cancel
+     */
+    @AuraEnabled
+    public static void cancelJob(Id jobId) {
+        try {
+            DocGenJobCancel.cancel(jobId);
+        } catch (Exception e) {
+            throw DocGenService.ahe(e);
+        }
+    }
+
+    /**
+     * Whether the current user can cancel other people's jobs (a Portwood administrator).
+     * The UI uses it to show Cancel on jobs the user did not start; cancelJob re-checks.
+     */
+    @AuraEnabled(cacheable=true)
+    public static Boolean canCancelAnyJob() {
+        return DocGenBrowserPdf.isAdministrator();
+    }
+
+    /** What the current user can do with one job right now. */
+    public class JobActions {
+        @AuraEnabled
+        public String status;
+        @AuraEnabled
+        public Boolean isRunning = false;
+        @AuraEnabled
+        public Boolean isBrowserMerge = false;
+        @AuraEnabled
+        public Boolean canCancel = false;
+        @AuraEnabled
+        public Boolean downloadReady = false;
+        @AuraEnabled
+        public Boolean retryReady = false;
+    }
+
+    /**
+     * The actions for one job, for the job record page: download the merged PDF,
+     * retry missing PDFs, or cancel. Download and retry stay owner-only, as on
+     * the Bulk Generation screen.
+     * @param jobId The DocGen_Job__c record ID
+     */
+    @AuraEnabled
+    public static JobActions getJobActions(Id jobId) {
+        try {
+            /* code-analyzer-suppress ApexFlsViolation */
+            List<DocGen_Job__c> jobs = [
+                SELECT
+                    OwnerId,
+                    CreatedById,
+                    Status__c,
+                    Parent_Record_Id__c,
+                    Browser_Merge__c,
+                    Total_Records__c,
+                    Success_Count__c,
+                    Error_Count__c
+                FROM DocGen_Job__c
+                WHERE Id = :jobId
+                WITH USER_MODE
+                LIMIT 1
+            ];
+            JobActions actions = new JobActions();
+            if (jobs.isEmpty()) {
+                return actions;
+            }
+            DocGen_Job__c job = jobs[0];
+            Id userId = UserInfo.getUserId();
+            Integer total = job.Total_Records__c == null ? 0 : job.Total_Records__c.intValue();
+            Integer success = job.Success_Count__c == null ? 0 : job.Success_Count__c.intValue();
+            Integer errors = job.Error_Count__c == null ? 0 : job.Error_Count__c.intValue();
+            actions.status = job.Status__c;
+            actions.isRunning = !FINISHED_JOB_STATUSES.contains(job.Status__c);
+            actions.isBrowserMerge = job.Browser_Merge__c == true;
+            actions.canCancel = DocGenJobCancel.canCancel(job);
+            Boolean owner = actions.isBrowserMerge && job.OwnerId == userId;
+            actions.downloadReady =
+                owner &&
+                job.Status__c == 'Completed' &&
+                total > 0 &&
+                success == total &&
+                errors == 0;
+            actions.retryReady =
+                owner &&
+                job.CreatedById == userId &&
+                total > 0 &&
+                (job.Status__c == 'Failed' ||
+                job.Status__c == 'Completed with Errors');
+            return actions;
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error reading the job.');
+        }
+    }
+
+    private static final Set<String> FINISHED_JOB_STATUSES = new Set<String>{
+        'Completed',
+        'Completed with Errors',
+        'Failed',
+        DocGenJobCancel.CANCELLED
+    };
 
     /**
      * The same work, throwing a CATCHABLE exception.
@@ -1469,6 +1726,8 @@ public with sharing class DocGenBulkController {
         Boolean fromReport
     ) {
         try {
+            // #718 — an .html file can only be downloaded from the record page.
+            DocGenService.assertTemplateNotHtmlOutput(templateId);
             Boolean isMergeOnly = (mergeOnly == true);
             Boolean isMergeMode = (mergePdf == true) || isMergeOnly;
             if (isMergeMode && isFillablePdfTemplate(templateId)) {
@@ -1668,7 +1927,8 @@ public with sharing class DocGenBulkController {
                 'Error_Count__c',
                 'Total_Records__c',
                 'Error_Log__c',
-                'Browser_Merge__c'
+                'Browser_Merge__c',
+                'Parent_Record_Id__c'
             }
         );
         /* code-analyzer-suppress ApexFlsViolation */
@@ -1683,7 +1943,10 @@ public with sharing class DocGenBulkController {
                 Error_Count__c,
                 Total_Records__c,
                 Error_Log__c,
-                Browser_Merge__c
+                Browser_Merge__c,
+                Parent_Record_Id__c,
+                Template__r.Type__c,
+                Template__r.Output_Format__c
             FROM DocGen_Job__c
             WHERE Id = :jobId
             WITH SYSTEM_MODE
@@ -1710,7 +1973,8 @@ public with sharing class DocGenBulkController {
                 'Error_Count__c',
                 'Total_Records__c',
                 'CreatedDate',
-                'Template__c'
+                'Template__c',
+                'Parent_Record_Id__c'
             }
         );
         /* code-analyzer-suppress ApexFlsViolation */
@@ -1727,7 +1991,9 @@ public with sharing class DocGenBulkController {
                 Error_Count__c,
                 Total_Records__c,
                 CreatedDate,
+                Parent_Record_Id__c,
                 Template__r.Name,
+                Template__r.Type__c,
                 Template__r.Output_Format__c
             FROM DocGen_Job__c
             WITH SYSTEM_MODE

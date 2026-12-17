@@ -1732,6 +1732,34 @@ private class DocGenGiantQueryTest {
     }
 
     @IsTest
+    static void testAssemblerResolvesInputSupplementalTags() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            Account acc = TestDataFactory.accountByName('Giant Query Test Account');
+            DocGen_Template__c tpl = [SELECT Id FROM DocGen_Template__c WHERE Name = 'Giant Query Test' LIMIT 1];
+
+            DocGenService.supplementalDataOverride = new Map<String, Object>{
+                'DocHeading' => 'FY27 Review',
+                'QuarterCount' => 4
+            };
+            DocGenGiantQueryAssembler assembler = new DocGenGiantQueryAssembler(null, tpl.Id, acc.Id, 'Contacts');
+
+            Test.startTest();
+            String resolved = assembler.resolveParentMergeTags(
+                '<p>{Name} | {Input.DocHeading} | Q{Input.QuarterCount} | {Input.Missing}</p>'
+            );
+            // Simulate next request in same transaction where supplementalDataOverride has been cleared
+            DocGenService.supplementalDataOverride = null;
+            DocGenGiantQueryAssembler cleanAssembler = new DocGenGiantQueryAssembler(null, tpl.Id, acc.Id, 'Contacts');
+            String cleanResolved = cleanAssembler.resolveParentMergeTags('<p>{Name} | {Input.DocHeading}</p>');
+            Test.stopTest();
+
+            System.assertEquals('<p>Giant Query Test Account | FY27 Review | Q4 | </p>', resolved);
+            System.assertEquals('<p>Giant Query Test Account | </p>', cleanResolved);
+        }
+    }
+
+    @IsTest
     static void testGiantAggregateNonMatchingRelationshipIgnored() {
         User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
         System.runAs(u) {

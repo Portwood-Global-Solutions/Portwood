@@ -280,6 +280,74 @@ try {
     Database.rollback(giantTest);
 }
 
+// #731 — through the real Excel merge, a Date in a date-formatted cell is a real date
+// serial, a Date in a General cell keeps its text, and a Checkbox is a real boolean.
+Savepoint xlTest = Database.setSavepoint();
+try {
+    Compression.ZipWriter zw = new Compression.ZipWriter();
+    zw.addEntry('[Content_Types].xml', Blob.valueOf('<?xml version="1.0"?><Types/>'));
+    zw.addEntry(
+        'xl/styles.xml',
+        Blob.valueOf(
+            '<styleSheet><numFmts><numFmt numFmtId="164" formatCode="d-mmm-yyyy"/></numFmts>' +
+            '<cellXfs><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>'
+        )
+    );
+    zw.addEntry(
+        'xl/worksheets/sheet1.xml',
+        Blob.valueOf(
+            '<worksheet><sheetData><row r="1">' +
+                '<c r="A1" s="1" t="inlineStr"><is><t>{CloseDate}</t></is></c>' +
+                '<c r="B1" t="inlineStr"><is><t>{CloseDate}</t></is></c>' +
+                '<c r="C1" t="inlineStr"><is><t>{IsWon}</t></is></c>' +
+                '</row></sheetData></worksheet>'
+        )
+    );
+    DocGen_Template__c t = new DocGen_Template__c(
+        Name = 'E2E 731',
+        Type__c = 'Excel',
+        Base_Object_API__c = 'Opportunity',
+        Query_Config__c = 'Name, CloseDate, IsWon'
+    );
+    insert t;
+    ContentVersion cv = new ContentVersion(
+        Title = 'E2E731',
+        PathOnClient = 'E2E731.xlsx',
+        VersionData = zw.getArchive()
+    );
+    insert cv;
+    insert new ContentDocumentLink(
+        LinkedEntityId = t.Id,
+        ContentDocumentId = [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :cv.Id]
+        .ContentDocumentId,
+        ShareType = 'V'
+    );
+    Opportunity o = new Opportunity(
+        Name = 'E2E 731',
+        StageName = 'Closed Won',
+        CloseDate = Date.newInstance(2026, 12, 10)
+    );
+    insert o;
+    Blob out = (Blob) DocGenService.processDocument(t.Id, o.Id).get('blob');
+    String x = new Compression.ZipReader(out).extract('xl/worksheets/sheet1.xml').toString();
+    Boolean ok =
+        x.contains('<c r="A1" s="1"><v>46366</v></c>') &&
+        x.contains('<c r="B1" t="inlineStr">') &&
+        x.contains('<c r="C1" t="b"><v>1</v></c>');
+    if (ok) {
+        pass++;
+        System.debug('EXCEL DATE AND CHECKBOX CELLS: PASS');
+    } else {
+        fail++;
+        System.debug('EXCEL DATE AND CHECKBOX CELLS: FAIL — ' + x);
+    }
+} catch (Exception e) {
+    fail++;
+    System.debug('EXCEL DATE AND CHECKBOX CELLS: FAIL — ' + e.getMessage());
+} finally {
+    Database.rollback(xlTest);
+}
+
 System.debug('========================================');
 System.debug(
     'E2E-07-SYNTAX6 — PASS: ' + pass + '  FAIL: ' + fail + (fail == 0 ? '  ALL TESTS PASSED' : '  FAILURES DETECTED')

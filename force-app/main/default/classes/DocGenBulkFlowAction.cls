@@ -31,6 +31,20 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
         global List<String> recordIds;
 
         @InvocableVariable(
+            label='Report ID'
+            required=false
+            description='Optional ID of a saved tabular Salesforce report to use as the record source, the same as choosing Salesforce Report in Bulk Generation. The report must include the record ID column of the template\'s object, for example Account ID for an Account template. Runs as the Flow user against the report\'s current results; records that user cannot access and records outside the template\'s filter are skipped. Combine with WHERE Condition to filter further. Cannot be combined with Record IDs.'
+        )
+        global String reportId;
+
+        @InvocableVariable(
+            label='Allow Truncated Report'
+            required=false
+            description='Salesforce returns at most 2,000 report rows. When the report has more, the action fails unless this is True, in which case it generates from the first 2,000 rows. Default: false.'
+        )
+        global Boolean allowTruncatedReport;
+
+        @InvocableVariable(
             label='Sort Order'
             required=false
             description='Optional SOQL ORDER BY clause controlling the order records are processed â€” and therefore the page order of the combined PDF. Field API names only, ASC/DESC and NULLS FIRST/LAST supported, up to 3 fields. Relationship fields work (e.g. Account.Name DESC). Leave blank to keep the previous behaviour (record creation order).'
@@ -48,13 +62,13 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
 
         @InvocableVariable(
             label='Also Keep Individual Files'
-            description='Generate a separate PDF per record in addition to the combined PDF. Uses more heap.'
+            description='Generate a separate PDF per record in addition to the combined PDF. Uses more heap. With Merge PDFs in Browser, each record\'s PDF is also saved to that record and to the job\'s Files â€” still one job.'
         )
         global Boolean keepIndividualFiles;
 
         @InvocableVariable(
-            label='Merge PDFs in Browser'
-            description='Save private PDFs for an authenticated download from the completed job. When enabled, this selects the browser output mode.'
+            label='Merge in Browser'
+            description='Save private documents (PDF or Word .docx) for an authenticated combined download from the completed job. When enabled, this selects the browser output mode.'
         )
         global Boolean browserMerge;
 
@@ -90,13 +104,14 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
 
     @InvocableMethod(
         label='Generate Bulk Documents'
-        description='Starts a batch job to generate documents for multiple records. Supports combined PDF, individual files, browser merge, batch sizing, WHERE filters, and sort order.'
+        description='Starts a batch job to generate documents for multiple records. Supports combined PDF, individual files, browser merge, batch sizing, WHERE filters, record ID collections, saved reports, and sort order.'
     )
     global static List<Response> generateBulkDocuments(List<Request> requests) {
         List<Response> responses = new List<Response>();
 
         for (Request req : requests) {
             Response res = new Response();
+
             String effectiveCondition;
             try {
                 // Allow addressing the template by its stable API Name, matching
@@ -116,10 +131,14 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
                 // generating a document for every record in the template's base
                 // object. A Flow action must never turn an empty selection into
                 // an all-records job.
+                Boolean fromReport = String.isNotBlank(req.reportId);
+                if (fromReport && req.recordIds != null) {
+                    throw new DocGenException('Provide Report ID or Record IDs, not both.');
+                }
                 if (req.recordIds != null && !hasNonBlankRecordId(req.recordIds)) {
                     throw new DocGenException('At least one record ID must be selected.');
                 }
-                if (req.recordIds == null && String.isBlank(req.queryCondition)) {
+                if (!fromReport && req.recordIds == null && String.isBlank(req.queryCondition)) {
                     throw new DocGenException('At least one record ID or a WHERE condition must be supplied.');
                 }
 
@@ -132,10 +151,21 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
                 // collection of IDs, fold them into an `Id IN (...)` clause so
                 // the bulk pipeline runs only against those records. Combines
                 // (AND) with any user-supplied queryCondition.
-                String filterObject = req.recordIds != null && String.isNotBlank(req.queryCondition)
+                // A saved report resolves to the same `Id IN (...)` clause the Bulk
+                // Generation screen uses, built only from typed IDs the report returned.
+                String filterObject = (req.recordIds != null || fromReport) && String.isNotBlank(req.queryCondition)
                     ? DocGenBulkController.templateBaseObject(req.templateId)
                     : null;
-                effectiveCondition = buildEffectiveCondition(filterObject, req.queryCondition, req.recordIds);
+                if (fromReport) {
+                    String reportCondition = DocGenBulkController.reportConditionInternal(
+                        req.templateId,
+                        toReportId(req.reportId),
+                        req.allowTruncatedReport
+                    );
+                    effectiveCondition = combineWithIdClause(filterObject, req.queryCondition, reportCondition);
+                } else {
+                    effectiveCondition = buildEffectiveCondition(filterObject, req.queryCondition, req.recordIds);
+                }
 
                 // submitJobInternal, NOT submitJob: the @AuraEnabled entry point
                 // raises AuraHandledException, which cannot be thrown outside an
@@ -144,15 +174,31 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
                 // interview and made these Success/Error Message outputs
                 // unreachable for the commonest failure of all â€” a bad template Id.
                 if (req.browserMerge == true) {
+                    // #740 â€” Also Keep Individual Files is honoured here too: the same
+                    // single job saves each record's PDF to that record and the job's
+                    // Files, and merges those PDFs in the browser. It used to be
+                    // silently dropped whenever Merge PDFs in Browser was on.
                     res.jobId = DocGenBulkController.submitBrowserMergeJobInternal(
                         req.templateId,
                         effectiveCondition,
                         req.jobLabel,
                         req.batchSize,
                         req.sortOrder,
-                        req.duplexPadding
+                        req.duplexPadding,
+                        req.keepIndividualFiles == true
                     );
                     res.downloadUrl = DocGenBrowserPdf.pageUrl(res.jobId);
+                } else if (fromReport) {
+                    res.jobId = DocGenBulkController.submitReportJobInternal(
+                        req.templateId,
+                        effectiveCondition,
+                        req.jobLabel,
+                        mergePdf,
+                        batchSize,
+                        mergeOnly,
+                        req.sortOrder,
+                        req.duplexPadding
+                    );
                 } else {
                     res.jobId = DocGenBulkController.submitJobInternal(
                         req.templateId,
@@ -207,7 +253,12 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
                 idClause = 'Id IN (' + String.join(quoted, ',') + ')';
             }
         }
+        return combineWithIdClause(objectName, userCondition, idClause);
+    }
 
+    /** ANDs a user WHERE condition with an `Id IN (...)` clause; either may be blank. */
+    @TestVisible
+    private static String combineWithIdClause(String objectName, String userCondition, String idClause) {
         Boolean hasUser = String.isNotBlank(userCondition);
         if (hasUser && idClause != null) {
             // Only a semi-join needs the parser; other conditions keep their shipped path (#600).
@@ -220,6 +271,23 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
             return idClause;
         }
         return userCondition;
+    }
+
+    /**
+     * Report ID arrives as text so a malformed value fails on the Error Message
+     * output instead of faulting the interview during Flow's type conversion.
+     */
+    @TestVisible
+    private static Id toReportId(String raw) {
+        String trimmed = raw.trim();
+        if (!Pattern.matches('[a-zA-Z0-9]{15}|[a-zA-Z0-9]{18}', trimmed)) {
+            throw new DocGenException('Invalid Report ID supplied: ' + trimmed);
+        }
+        Id reportId = (Id) trimmed;
+        if (reportId.getSObjectType() != Report.SObjectType) {
+            throw new DocGenException('Report ID must be the ID of a saved Salesforce report (00O...).');
+        }
+        return reportId;
     }
 
     @TestVisible

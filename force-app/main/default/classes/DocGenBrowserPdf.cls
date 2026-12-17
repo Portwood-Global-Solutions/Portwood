@@ -2,10 +2,14 @@
 public with sharing class DocGenBrowserPdf {
     public static final Integer MAX_SOURCES = 100000;
     public static final Integer MAX_BLOCK_SIZE = 40;
-    public static final Integer MAX_SOURCE_BYTES = 1048576;
+    // A 5.5 MiB singleton encodes to 7,689,560 base64 characters. Visualforce rejected a
+    // 6,000,000-byte file at its 15 MB response limit in a live remoting call.
+    public static final Integer MAX_SOURCE_BYTES = 5767168;
+    private static final Integer MAX_BATCH_BYTES = 1048576;
     private static final Integer MAX_SOURCES_PER_READ = 16;
     private static final Integer PAGE_SIZE = 100;
     private static final Set<String> PDF_TEMPLATE_TYPES = new Set<String>{ 'Word', 'HTML', 'Canvas' };
+    private static final Set<String> WORD_TEMPLATE_TYPES = new Set<String>{ 'Word' };
     private static final Set<String> INACTIVE_BATCH = new Set<String>{ 'Aborted', 'Completed', 'Failed' };
 
     public class JobDescription {
@@ -16,8 +20,11 @@ public with sharing class DocGenBrowserPdf {
         public Integer successCount;
         public Integer errorCount;
         public String filename;
+        public String outputFormat;
         public Boolean ready;
         public Boolean duplexPadding;
+        public Integer maxSourceBytes = MAX_SOURCE_BYTES;
+        public Integer maxBatchBytes = MAX_BATCH_BYTES;
     }
 
     public class ManifestPage {
@@ -44,6 +51,24 @@ public with sharing class DocGenBrowserPdf {
         Integer batchSize,
         String sortOrder,
         Boolean duplexPadding
+    ) {
+        return submit(templateId, condition, jobLabel, batchSize, sortOrder, duplexPadding, false);
+    }
+
+    /**
+     * #740 — keepIndividualFiles = true makes the one job ALSO the per-record delivery:
+     * each rendered PDF is saved under the template's document title, attached to its
+     * source record and linked to the job's Files. That same version is the pinned
+     * source the browser merges, so a record is rendered once and nothing is duplicated.
+     */
+    public static Id submit(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean keepIndividualFiles
     ) {
         if (templateId == null) {
             throw new DocGenException('Select an active PDF template.');
@@ -81,9 +106,11 @@ public with sharing class DocGenBrowserPdf {
             throw new DocGenException('Select an active PDF template.');
         }
         DocGen_Template__c template = templates[0];
-        if (template.Output_Format__c != 'PDF' || !PDF_TEMPLATE_TYPES.contains(template.Type__c)) {
+        Boolean isWord = isWordOutput(template);
+        Boolean isPdf = template.Output_Format__c == 'PDF' && PDF_TEMPLATE_TYPES.contains(template.Type__c);
+        if (!isPdf && !isWord) {
             throw new DocGenException(
-                'Browser PDF Download requires an HTML, Canvas, or Word template with PDF output.'
+                'Browser Merge requires an HTML, Canvas, or Word template with PDF output, or a Word template with Native (.docx) output.'
             );
         }
         String objectName = template.Base_Object_API__c;
@@ -104,7 +131,8 @@ public with sharing class DocGenBrowserPdf {
             Sort_Order__c = safeSort,
             Status__c = 'Queued',
             Browser_Merge__c = true,
-            Duplex_Padding__c = duplexPadding == true,
+            Keep_Individual_Files__c = keepIndividualFiles == true,
+            Duplex_Padding__c = !isWord && duplexPadding == true,
             Browser_Revision__c = newRevision()
         );
         DocGenFlsGuard.assertCreateable(
@@ -168,11 +196,13 @@ public with sharing class DocGenBrowserPdf {
         response.errorCount = count(job.Error_Count__c);
         response.ready = isReady(job);
         response.duplexPadding = job.Duplex_Padding__c;
+        response.outputFormat = isWordJob(job) ? 'Word' : 'PDF';
+        String ext = response.outputFormat == 'Word' ? '.docx' : '.pdf';
         response.filename =
             (String.isBlank(job.Label__c) ? job.Name : job.Label__c)
                 .replaceAll('[^a-zA-Z0-9 ._-]', '_')
                 .trim()
-                .left(140) + '.pdf';
+                .left(140) + ext;
         return response;
     }
 
@@ -205,7 +235,7 @@ public with sharing class DocGenBrowserPdf {
         }
         Integer last = Math.min(total, cursor + PAGE_SIZE);
         Map<Integer, Id> pins = pinnedVersions(jobId, cursor + 1, last);
-        Map<Id, ContentVersion> versions = readableVersions(new Set<Id>(pins.values()));
+        Map<Id, ContentVersion> versions = readableVersions(new Set<Id>(pins.values()), expectedExtension(job));
         ManifestPage response = new ManifestPage();
         for (Integer ordinal = cursor + 1; ordinal <= last; ordinal++) {
             ContentVersion version = versions.get(pins.get(ordinal));
@@ -250,7 +280,7 @@ public with sharing class DocGenBrowserPdf {
         for (Integer ordinal : ordinals) {
             versionIds.add(pins.get(ordinal));
         }
-        Map<Id, ContentVersion> metadata = readableVersions(versionIds);
+        Map<Id, ContentVersion> metadata = readableVersions(versionIds, expectedExtension(job));
         if (metadata.size() != versionIds.size()) {
             throw unavailable();
         }
@@ -258,19 +288,20 @@ public with sharing class DocGenBrowserPdf {
         for (Integer ordinal : ordinals) {
             bytesRequested += metadata.get(pins.get(ordinal)).ContentSize;
         }
-        if (bytesRequested > MAX_SOURCE_BYTES) {
-            throw new DocGenException('A request can read up to 1 MiB of PDF source data.');
+        String ext = expectedExtension(job);
+        if (bytesRequested > MAX_BATCH_BYTES) {
+            if (ordinals.size() != 1) {
+                throw new DocGenException('A multi-source request can read up to 1 MiB of PDF source data.');
+            }
+            Id versionId = pins.get(first);
+            return new List<String>{ EncodingUtil.base64Encode(readSingleBody(versionId, bytesRequested, ext)) };
         }
 
         Map<Id, ContentVersion> bodies = new Map<Id, ContentVersion>(
             [
                 SELECT Id, VersionData
                 FROM ContentVersion
-                WHERE
-                    Id IN :versionIds
-                    AND ContentSize > 0
-                    AND ContentSize <= :MAX_SOURCE_BYTES
-                    AND FileExtension = 'pdf'
+                WHERE Id IN :versionIds AND ContentSize > 0 AND ContentSize <= :MAX_BATCH_BYTES AND FileExtension = :ext
                 WITH USER_MODE
             ]
         );
@@ -288,6 +319,20 @@ public with sharing class DocGenBrowserPdf {
             result.add(EncodingUtil.base64Encode(body.VersionData));
         }
         return result;
+    }
+
+    // Release the queried row before allocating the larger base64 return value.
+    private static Blob readSingleBody(Id versionId, Integer expectedSize, String ext) {
+        List<ContentVersion> files = [
+            SELECT VersionData
+            FROM ContentVersion
+            WHERE Id = :versionId AND FileExtension = :ext AND ContentSize = :expectedSize
+            WITH USER_MODE
+        ];
+        if (files.isEmpty() || files[0].VersionData == null || files[0].VersionData.size() != expectedSize) {
+            throw unavailable();
+        }
+        return files[0].VersionData;
     }
 
     private static DocGen_Job__c authorizedJob(Id jobId) {
@@ -323,7 +368,9 @@ public with sharing class DocGenBrowserPdf {
                 Duplex_Padding__c,
                 Browser_Revision__c,
                 Browser_Batch_Id__c,
-                Label__c
+                Label__c,
+                Template__r.Type__c,
+                Template__r.Output_Format__c
             FROM DocGen_Job__c
             WHERE Id = :jobId AND Browser_Merge__c = TRUE
             WITH SYSTEM_MODE
@@ -335,7 +382,8 @@ public with sharing class DocGenBrowserPdf {
         return jobs[0];
     }
 
-    private static Boolean isAdministrator() {
+    /** A Portwood administrator: DocGen_Admin_Access, or Modify All Data on the profile. */
+    public static Boolean isAdministrator() {
         if (FeatureManagement.checkPermission('DocGen_Admin_Access')) {
             return true;
         }
@@ -357,6 +405,7 @@ public with sharing class DocGenBrowserPdf {
         if (
             String.isBlank(job.Browser_Batch_Id__c) ||
             job.Status__c == 'Completed' ||
+            job.Status__c == DocGenJobCancel.CANCELLED ||
             count(job.Total_Records__c) == 0
         ) {
             return false;
@@ -428,7 +477,7 @@ public with sharing class DocGenBrowserPdf {
         return pins;
     }
 
-    private static Map<Id, ContentVersion> readableVersions(Set<Id> versionIds) {
+    private static Map<Id, ContentVersion> readableVersions(Set<Id> versionIds, String fileExtension) {
         Map<Id, ContentVersion> versions = new Map<Id, ContentVersion>();
         if (versionIds.isEmpty()) {
             return versions;
@@ -436,7 +485,11 @@ public with sharing class DocGenBrowserPdf {
         for (ContentVersion version : [
             SELECT Id, ContentSize, Checksum
             FROM ContentVersion
-            WHERE Id IN :versionIds AND FileExtension = 'pdf' AND ContentSize > 0 AND ContentSize <= :MAX_SOURCE_BYTES
+            WHERE
+                Id IN :versionIds
+                AND FileExtension = :fileExtension
+                AND ContentSize > 0
+                AND ContentSize <= :MAX_SOURCE_BYTES
             WITH USER_MODE
         ]) {
             if (version.Checksum != null && Pattern.matches('[0-9A-Fa-f]{32}', version.Checksum)) {
@@ -444,6 +497,24 @@ public with sharing class DocGenBrowserPdf {
             }
         }
         return versions;
+    }
+
+    public static Boolean isWordOutput(String templateType, String outputFormat) {
+        return WORD_TEMPLATE_TYPES.contains(templateType) && (outputFormat == 'Native' || outputFormat == 'Word');
+    }
+
+    private static Boolean isWordOutput(DocGen_Template__c template) {
+        return template != null && isWordOutput(template.Type__c, template.Output_Format__c);
+    }
+
+    private static Boolean isWordJob(DocGen_Job__c job) {
+        return job != null &&
+            job.Template__r != null &&
+            isWordOutput(job.Template__r.Type__c, job.Template__r.Output_Format__c);
+    }
+
+    private static String expectedExtension(DocGen_Job__c job) {
+        return isWordJob(job) ? 'docx' : 'pdf';
     }
 
     public static Integer count(Decimal value) {
