@@ -74,7 +74,7 @@ A size token must contain an `x` (the width × height separator); a bare number 
 
 **Permissions:** administrators (Portwood Admin) create and manage assets; standard Portwood users get read-only access, which is all that is needed to generate documents that reference them.
 
-This article covers shared **image** assets. Shared fonts and reusable HTML sections have their own workflows: [Upload and approve a custom font](#custom-fonts) and [Reuse terms and HTML snippets](#shared-content). A snippet is a versioned body fragment, not an image asset.
+This article covers shared **image** assets. Reusable HTML sections have their own workflow: [Reuse terms and HTML snippets](#shared-content). A snippet is a versioned body fragment, not an image asset. Custom fonts are retired; see [Custom PDF fonts (retired)](#custom-fonts).
 
 #### Sizing images in HTML → PDF
 
@@ -170,17 +170,17 @@ Other limitations (apply to both options):
 - **Text watermarks** ("DRAFT", "CONFIDENTIAL" via Word's text watermark option) are not supported. Use a picture watermark with the text rendered into a PNG.
 - **DOCX output preserves whatever Word would render natively** — these constraints only apply to PDF output.
 
-#### Approved PDF font tags
+#### Existing PDF font tags (retired)
 
-Use the stable `{%font:api-name}` form for portable templates. Set the API name on the approved face and reuse it when importing that face into another environment. Existing `{%font:asset-key:revision}` tags remain supported for backward compatibility.
+Custom fonts are retired, so don't add new font tags. A template that already contains one keeps printing with that face. These rules still apply when you edit such a template.
 
-Use `{%font:asset-key:revision}` only inside a quoted inline `style` attribute, as a complete style declaration. Copy the real tag from the approved face in **Assets → Custom Fonts**; the revision pins the exact face instead of choosing a mutable latest font.
+A font tag takes one of two forms: the portable `{%font:api-name}` or the older revision-pinned `{%font:asset-key:revision}`. Either form goes only inside a quoted inline `style` attribute, as a complete style declaration.
 
 ```html
-<!-- Illustrative key/revision only: replace with the tag copied from your approved face. -->
+<!-- Illustrative key/revision only: an existing template carries its own tag. -->
 <p style="{%font:brand-body:0123456789abcdef};font-size:12pt;color:#193b57;">Prepared for {Name}</p>
 ```
 
-Use one font tag per element. Do not write `font-family:{%font:…}` or combine it with another font-family/weight/style override; the tag supplies those declarations. You can add font size, color, and other non-font-face styling. The face must have passed native PDF review; a missing, ambiguous, or unapproved revision can fail validation. Test retired/deleted font dependencies before changing them.
+Use one font tag per element. Do not write `font-family:{%font:…}` or combine it with another font-family/weight/style override; the tag supplies those declarations. You can add font size, color, and other non-font-face styling. A missing, ambiguous, or unapproved revision can fail validation; remove the tag to fall back to a built-in font.
 
-For page furniture, use [CSS page-counter spans](#running-headers-footers) rather than putting a font tag and literal page-number tokens in the same header/footer. This registry controls native PDF rendering, not a recipient's Office font installation. See [Upload and approve a custom font](#custom-fonts).
+For page furniture, use [CSS page-counter spans](#running-headers-footers) rather than putting a font tag and literal page-number tokens in the same header/footer. Font tags controlled native PDF rendering, not a recipient's Office font installation. See [Custom PDF fonts (retired)](#custom-fonts).

@@ -146,55 +146,55 @@ public with sharing class DocGenAcroFormService {
                 buttonOnValues.put(objectNumber, String.valueOf(field.get('buttonOnValue')));
             }
             Object value = resolvePdfFieldValue(data, fieldName);
-            if (value != null) {
-                String formatted = fieldType == 'Btn'
-                    ? buttonPdfValue(value, buttonOnValues.get(objectNumber))
-                    : formatValue(value);
-                fieldValues.put(objectNumber, formatted);
-                if (fieldType != 'Btn' && widgetObjectNumber != objectNumber && String.isNotBlank(widgetBody)) {
-                    widgetBodies.put(widgetObjectNumber, widgetBody);
-                    widgetTypes.put(widgetObjectNumber, fieldType);
-                    widgetValues.put(widgetObjectNumber, formatted);
-                }
-                if (fieldType == 'Btn') {
-                    List<Object> widgets = (List<Object>) field.get('widgets');
-                    if (widgets == null || widgets.isEmpty()) {
-                        if (String.isNotBlank(widgetBody)) {
-                            Map<String, Object> fallbackWidget = new Map<String, Object>{
-                                'objectNumber' => widgetObjectNumber,
-                                'body' => widgetBody,
-                                'exportValue' => buttonOnValues.get(objectNumber)
-                            };
-                            widgets = new List<Object>{ fallbackWidget };
-                        }
-                    }
-                    if (widgets != null) {
-                        for (Object widgetItem : widgets) {
-                            Map<String, Object> widget = (Map<String, Object>) widgetItem;
-                            if (widget.get('objectNumber') == null) {
-                                continue;
-                            }
-                            Integer widgetNum = Integer.valueOf(String.valueOf(widget.get('objectNumber')));
-                            String exportValue = widget.get('exportValue') == null
-                                ? buttonOnValues.get(objectNumber)
-                                : String.valueOf(widget.get('exportValue'));
-                            String widgetValue = formatted == 'Off' || formatted != exportValue ? 'Off' : exportValue;
-                            widgetBodies.put(
-                                widgetNum,
-                                widget.get('body') == null ? null : String.valueOf(widget.get('body'))
-                            );
-                            widgetTypes.put(widgetNum, 'Btn');
-                            widgetValues.put(widgetNum, widgetValue);
-                        }
+            // #649 — an explicitly mapped field whose source value is null must clear any
+            // prefilled sample text/state from the PDF rather than leaving it on the output.
+            String formatted = fieldType == 'Btn'
+                ? buttonPdfValue(value, buttonOnValues.get(objectNumber))
+                : formatValue(value);
+            fieldValues.put(objectNumber, formatted);
+            if (fieldType != 'Btn' && widgetObjectNumber != objectNumber && String.isNotBlank(widgetBody)) {
+                widgetBodies.put(widgetObjectNumber, widgetBody);
+                widgetTypes.put(widgetObjectNumber, fieldType);
+                widgetValues.put(widgetObjectNumber, formatted);
+            }
+            if (fieldType == 'Btn') {
+                List<Object> widgets = (List<Object>) field.get('widgets');
+                if (widgets == null || widgets.isEmpty()) {
+                    if (String.isNotBlank(widgetBody)) {
+                        Map<String, Object> fallbackWidget = new Map<String, Object>{
+                            'objectNumber' => widgetObjectNumber,
+                            'body' => widgetBody,
+                            'exportValue' => buttonOnValues.get(objectNumber)
+                        };
+                        widgets = new List<Object>{ fallbackWidget };
                     }
                 }
-                String xfaName = normalizeXfaFieldName((String) field.get('partialName'));
-                if (String.isBlank(xfaName)) {
-                    xfaName = normalizeXfaFieldName((String) field.get('name'));
+                if (widgets != null) {
+                    for (Object widgetItem : widgets) {
+                        Map<String, Object> widget = (Map<String, Object>) widgetItem;
+                        if (widget.get('objectNumber') == null) {
+                            continue;
+                        }
+                        Integer widgetNum = Integer.valueOf(String.valueOf(widget.get('objectNumber')));
+                        String exportValue = widget.get('exportValue') == null
+                            ? buttonOnValues.get(objectNumber)
+                            : String.valueOf(widget.get('exportValue'));
+                        String widgetValue = formatted == 'Off' || formatted != exportValue ? 'Off' : exportValue;
+                        widgetBodies.put(
+                            widgetNum,
+                            widget.get('body') == null ? null : String.valueOf(widget.get('body'))
+                        );
+                        widgetTypes.put(widgetNum, 'Btn');
+                        widgetValues.put(widgetNum, widgetValue);
+                    }
                 }
-                if (String.isNotBlank(xfaName)) {
-                    xfaValues.put(xfaName, formatted);
-                }
+            }
+            String xfaName = normalizeXfaFieldName((String) field.get('partialName'));
+            if (String.isBlank(xfaName)) {
+                xfaName = normalizeXfaFieldName((String) field.get('name'));
+            }
+            if (String.isNotBlank(xfaName)) {
+                xfaValues.put(xfaName, formatted);
             }
         }
         if (fieldValues.isEmpty()) {
@@ -407,7 +407,7 @@ public with sharing class DocGenAcroFormService {
                 continue;
             }
             Object value = resolvePdfFieldValue(data, fieldName);
-            if (value != null) {
+            if (value != null || hasMappedPath(data, fieldName)) {
                 String fieldType = extractName(fieldObj.body, '/FT');
                 String buttonOnValue = extractFirstButtonOnValue(fieldObj.body);
                 plan.fieldValues.put(
@@ -1700,16 +1700,59 @@ public with sharing class DocGenAcroFormService {
         return current;
     }
 
-    private static Object mapGetIgnoreCase(Map<String, Object> values, String key) {
+    private static Boolean hasMappedPath(Object data, String path) {
+        if (data == null || String.isBlank(path)) {
+            return false;
+        }
+        Object current = data;
+        List<String> segments = path.split('\\.');
+        for (Integer i = 0; i < segments.size(); i++) {
+            String segment = segments[i];
+            Boolean isLast = (i == segments.size() - 1);
+            if (current instanceof Map<String, Object>) {
+                Map<String, Object> m = (Map<String, Object>) current;
+                if (!mapContainsIgnoreCase(m, segment)) {
+                    return false;
+                }
+                current = mapGetIgnoreCase(m, segment);
+            } else if (current instanceof SObject) {
+                SObject sob = (SObject) current;
+                if (!sob.getPopulatedFieldsAsMap().containsKey(segment)) {
+                    return false;
+                }
+                current = sob.get(segment);
+            } else {
+                return false;
+            }
+            if (isLast || current == null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String findMapKeyIgnoreCase(Map<String, Object> values, String key) {
+        if (values == null || key == null) {
+            return null;
+        }
         if (values.containsKey(key)) {
-            return values.get(key);
+            return key;
         }
         for (String existing : values.keySet()) {
-            if (existing.equalsIgnoreCase(key)) {
-                return values.get(existing);
+            if (existing != null && existing.equalsIgnoreCase(key)) {
+                return existing;
             }
         }
         return null;
+    }
+
+    private static Boolean mapContainsIgnoreCase(Map<String, Object> values, String key) {
+        return findMapKeyIgnoreCase(values, key) != null;
+    }
+
+    private static Object mapGetIgnoreCase(Map<String, Object> values, String key) {
+        String matchedKey = findMapKeyIgnoreCase(values, key);
+        return matchedKey == null ? null : values.get(matchedKey);
     }
 
     private static String formatValue(Object value) {

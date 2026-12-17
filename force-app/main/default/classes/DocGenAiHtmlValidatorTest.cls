@@ -220,13 +220,12 @@ private class DocGenAiHtmlValidatorTest {
     }
 
     @isTest
-    static void pageCountersInBodyAreWarnedAbout() {
+    static void pageCountersInBodyAreLeftIntact() {
+        // #683 — body counters resolve in the PDF now, so they are neither warned about
+        // nor stripped.
         DocGenAiHtmlValidator.Result r = DocGenAiHtmlValidator.sanitize('<p>Page {PageNumber} of {TotalPages}</p>');
-        System.assertNotEquals(
-            null,
-            findRule(r, '{PageNumber} in the body'),
-            'must warn — they only resolve in header/footer'
-        );
+        System.assertEquals(null, findRule(r, '{PageNumber} in the body'), 'body counters are supported');
+        System.assert(r.html.contains('{PageNumber}') && r.html.contains('{TotalPages}'), r.html);
     }
 
     @isTest

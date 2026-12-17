@@ -67,8 +67,422 @@ public with sharing class DocGenDataRetriever {
         if (String.isBlank(baseObject) || String.isBlank(fieldsConfig) || recordId == null) {
             throw new DocGenException('Invalid parameters for data retrieval.');
         }
+        if (deferredRelationship == null) {
+            return readRecordData(recordId, baseObject, fieldsConfig);
+        }
 
-        // Strip outer SELECT / FROM if user pasted a full SOQL query (V1 flat strings only)
+        // Excel/PowerPoint Giant Query: the browser fetches the large relationship's rows
+        // itself, so leave it out of this read and put a stand-in in its place.
+        DeferredChildSpec spec = new DeferredChildSpec();
+        String config = withoutDeferredRelationship(stripOuterSelect(fieldsConfig), baseObject, spec);
+        Map<String, Object> data = readRecordData(recordId, baseObject, config);
+        if (data != null && spec.childObject != null) {
+            data.put(
+                spec.dataKey,
+                new Map<String, Object>{
+                    'totalSize' => deferredRowCount,
+                    'records' => new List<Object>(),
+                    DEFERRED_MARKER => true
+                }
+            );
+            deferredSpec = spec;
+            deferredParentId = recordId;
+            deferredColumnCache.clear();
+        }
+        return data;
+    }
+
+    // ---------------------------------------------------------------------------
+    // Deferred child relationship (Excel/PowerPoint Giant Query)
+    // ---------------------------------------------------------------------------
+
+    /**
+     * Key set on the stand-in wrapper of a relationship whose rows were not loaded
+     * because the browser renders them. The wrapper keeps `totalSize` (the real row
+     * count) and an empty `records` list, so a stray second loop over the same list
+     * renders nothing instead of a malformed row.
+     */
+    public static final String DEFERRED_MARKER = '__docgenDeferred';
+
+    private static String deferredRelationship;
+    private static Integer deferredRowCount = 0;
+    private static Id deferredParentId;
+    private static DeferredChildSpec deferredSpec;
+    private static Map<String, List<Object>> deferredColumnCache = new Map<String, List<Object>>();
+
+    /** Where the rows of a deferred relationship live, for aggregate tags that need them. */
+    private class DeferredChildSpec {
+        String dataKey;
+        String childObject;
+        String lookupField;
+        String whereClause;
+        String orderByClause;
+        String limitClause;
+    }
+
+    /** Reports whether a JSON rewrite removed the deferred relationship. */
+    private class DeferredRewrite {
+        Boolean removed = false;
+    }
+
+    /**
+     * Until cleared, getRecordData leaves out the named child relationship (a V1, V2 or V3
+     * child of the base record, matched by alias or relationship name) and stands in a
+     * wrapper carrying `rowCount` as its totalSize. Only the Excel/PowerPoint Giant Query
+     * parts call sets this, and it clears it in a finally block.
+     */
+    public static void deferChildRelationship(String relationshipName, Integer rowCount) {
+        deferredRelationship = String.isBlank(relationshipName) ? null : relationshipName.trim();
+        deferredRowCount = rowCount == null ? 0 : rowCount;
+        deferredSpec = null;
+        deferredParentId = null;
+        deferredColumnCache.clear();
+    }
+
+    public static void clearDeferredChildRelationship() {
+        deferChildRelationship(null, null);
+    }
+
+    /** True when the value is the stand-in for a relationship whose rows were not loaded. */
+    public static Boolean isDeferredWrapper(Object value) {
+        return value instanceof Map<String, Object> && ((Map<String, Object>) value).get(DEFERRED_MARKER) == true;
+    }
+
+    /**
+     * Rows of the deferred relationship carrying just `fieldPath` (plus `extraFields`, such
+     * as the currency code an aggregate needs), read with the relationship's own WHERE,
+     * ORDER BY and LIMIT. Returns null when `dataKey` is not the deferred relationship or
+     * the field does not exist on the child object. One query per distinct field set,
+     * cached for the rest of the transaction.
+     */
+    public static List<Object> loadDeferredChildColumn(String dataKey, String fieldPath, List<String> extraFields) {
+        if (deferredSpec == null || String.isBlank(dataKey) || !dataKey.equalsIgnoreCase(deferredSpec.dataKey)) {
+            return null;
+        }
+        SObjectType childType = validateObjectName(deferredSpec.childObject);
+        Map<String, SObjectField> fieldMap = childType.getDescribe().fields.getMap();
+        String field = validateField(fieldPath, fieldMap);
+        if (field == null) {
+            return null;
+        }
+        List<String> selectFields = new List<String>{ field };
+        Set<String> seen = new Set<String>{ field.toLowerCase() };
+        List<String> wanted = new List<String>();
+        if (extraFields != null) {
+            wanted.addAll(extraFields);
+        }
+        if (UserInfo.isMultiCurrencyOrganization() && fieldMap.containsKey('currencyisocode')) {
+            wanted.add('CurrencyIsoCode');
+        }
+        for (String extra : wanted) {
+            String v = validateField(extra, fieldMap);
+            if (v != null && !seen.contains(v.toLowerCase())) {
+                seen.add(v.toLowerCase());
+                selectFields.add(v);
+            }
+        }
+
+        String cacheKey = String.join(selectFields, ',').toLowerCase();
+        if (deferredColumnCache.containsKey(cacheKey)) {
+            return deferredColumnCache.get(cacheKey);
+        }
+
+        Integer expectedRows = Math.max(deferredRowCount, 1);
+        if (Limits.getQueryRows() + expectedRows > Limits.getLimitQueryRows()) {
+            throw new DocGenException(
+                'Too many totals over ' +
+                    deferredSpec.dataKey +
+                    ' in one template: each {SUM/AVG/MIN/MAX:' +
+                    deferredSpec.dataKey +
+                    '.Field} tag reads every row. Use a spreadsheet formula over the generated rows instead.'
+            );
+        }
+
+        String w = sanitizeClause(deferredSpec.whereClause, 'WHERE');
+        String o = sanitizeClause(deferredSpec.orderByClause, 'ORDER BY', fieldMap);
+        String l = sanitizeClause(deferredSpec.limitClause, 'LIMIT');
+        Id parentId = deferredParentId;
+        String soql =
+            'SELECT ' +
+            String.join(selectFields, ', ') +
+            ' FROM ' +
+            String.escapeSingleQuotes(deferredSpec.childObject) +
+            ' WHERE ' +
+            String.escapeSingleQuotes(deferredSpec.lookupField) +
+            ' = :parentId';
+        if (String.isNotBlank(w)) {
+            soql += ' AND (' + w + ')';
+        }
+        if (String.isNotBlank(o)) {
+            soql += ' ORDER BY ' + o;
+        }
+        if (String.isNotBlank(l)) {
+            soql += ' LIMIT ' + l;
+        }
+
+        List<Object> rows = new List<Object>();
+        // Object and fields allowlisted by Schema describe, lookup escaped, clauses via sanitizeClause, USER_MODE.
+        List<SObject> deferredRows = Database.query(soql, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection
+        for (SObject rec : deferredRows) {
+            Map<String, Object> row = new Map<String, Object>();
+            for (String f : selectFields) {
+                putFieldPath(row, rec, f);
+            }
+            rows.add(row);
+        }
+        deferredColumnCache.put(cacheKey, rows);
+        return rows;
+    }
+
+    /** Copies one (possibly dotted, e.g. Product2.ListPrice__c) field into a nested row map. */
+    private static void putFieldPath(Map<String, Object> row, SObject rec, String path) {
+        List<String> parts = path.split('\\.');
+        SObject current = rec;
+        Map<String, Object> target = row;
+        for (Integer i = 0; i < parts.size() - 1; i++) {
+            current = current == null ? null : current.getSObject(parts[i]);
+            if (current == null) {
+                return;
+            }
+            Object existing = target.get(parts[i]);
+            if (!(existing instanceof Map<String, Object>)) {
+                existing = new Map<String, Object>();
+                target.put(parts[i], existing);
+            }
+            target = (Map<String, Object>) existing;
+        }
+        target.put(parts[parts.size() - 1], current.get(parts[parts.size() - 1]));
+    }
+
+    /**
+     * Returns the config without the deferred relationship and fills `spec` with where its
+     * rows live. Leaves the config unchanged (spec.childObject null) when the relationship
+     * is not a plain child of the base record: V4 providers, junctions and parentKeyField
+     * joins keep loading the old way.
+     */
+    private static String withoutDeferredRelationship(String config, String baseObject, DeferredChildSpec spec) {
+        try {
+            String trimmed = config.trim();
+            if (!trimmed.startsWith('{')) {
+                return withoutDeferredV1(trimmed, baseObject, spec);
+            }
+            Map<String, Object> cfg = (Map<String, Object>) JSON.deserializeUntyped(trimmed);
+            Object versionObj = cfg.get('v');
+            Integer version = versionObj != null ? Integer.valueOf(String.valueOf(versionObj)) : 2;
+            if (version == 4) {
+                return config;
+            }
+            DeferredRewrite rw = new DeferredRewrite();
+            if (version >= 3) {
+                withoutDeferredV3(cfg, spec, rw);
+            } else {
+                withoutDeferredV2(cfg, baseObject, spec, rw);
+            }
+            return rw.removed ? JSON.serialize(cfg) : config;
+        } catch (Exception e) {
+            // Anything unexpected: load the relationship the ordinary way.
+            spec.childObject = null;
+            return config;
+        }
+    }
+
+    private static String withoutDeferredV1(String config, String baseObject, DeferredChildSpec spec) {
+        Integer depth = 0;
+        Integer groupStart = -1;
+        Boolean inQuote = false;
+        for (Integer i = 0; i < config.length(); i++) {
+            String ch = config.substring(i, i + 1);
+            if (ch == '\'' && (i == 0 || config.substring(i - 1, i) != '\\')) {
+                inQuote = !inQuote;
+            }
+            if (inQuote) {
+                continue;
+            }
+            if (ch == '(') {
+                if (depth == 0) {
+                    groupStart = i;
+                }
+                depth++;
+            } else if (ch == ')') {
+                depth--;
+                if (depth == 0 && groupStart >= 0) {
+                    String subquery = config.substring(groupStart + 1, i);
+                    if (matchV1Subquery(subquery, baseObject, spec)) {
+                        String rest = config.substring(0, groupStart) + config.substring(i + 1);
+                        rest = rest.replaceAll(',\\s*,', ',').trim();
+                        rest = rest.removeStart(',').removeEnd(',').trim();
+                        return String.isBlank(rest) ? 'Id' : rest;
+                    }
+                    groupStart = -1;
+                }
+            }
+        }
+        return config;
+    }
+
+    /** True (and fills spec) when a top-level subquery reads the deferred relationship. */
+    private static Boolean matchV1Subquery(String subquery, String baseObject, DeferredChildSpec spec) {
+        // Flatten nested groups so the FROM found is this subquery's own.
+        String flat = '';
+        Integer depth = 0;
+        for (Integer i = 0; i < subquery.length(); i++) {
+            String ch = subquery.substring(i, i + 1);
+            if (ch == '(') {
+                depth++;
+            } else if (ch == ')') {
+                depth--;
+            } else if (depth == 0) {
+                flat += ch;
+            }
+        }
+        Matcher m = Pattern.compile('(?is)^\\s*SELECT\\s+.*?\\s+FROM\\s+(\\w+)(.*)$').matcher(flat);
+        if (!m.matches() || !m.group(1).equalsIgnoreCase(deferredRelationship)) {
+            return false;
+        }
+        if (!resolveDeferredChild(baseObject, m.group(1), spec)) {
+            return false;
+        }
+        String clauses = m.group(2) == null ? '' : m.group(2).trim();
+        Matcher wm = Pattern.compile('(?is)^WHERE\\s+(.+?)(?:\\s+ORDER\\s+BY\\s|\\s+LIMIT\\s|$)').matcher(clauses);
+        if (wm.find()) {
+            spec.whereClause = wm.group(1).trim();
+        }
+        Matcher om = Pattern.compile('(?is)ORDER\\s+BY\\s+(.+?)(?:\\s+LIMIT\\s|$)').matcher(clauses);
+        if (om.find()) {
+            spec.orderByClause = om.group(1).trim();
+        }
+        Matcher lm = Pattern.compile('(?is)LIMIT\\s+(\\d+)').matcher(clauses);
+        if (lm.find()) {
+            spec.limitClause = lm.group(1);
+        }
+        return true;
+    }
+
+    private static void withoutDeferredV2(
+        Map<String, Object> cfg,
+        String baseObject,
+        DeferredChildSpec spec,
+        DeferredRewrite rw
+    ) {
+        List<Object> children = (List<Object>) cfg.get('children');
+        if (children == null) {
+            return;
+        }
+        List<Object> kept = new List<Object>();
+        for (Object childObj : children) {
+            Map<String, Object> child = (Map<String, Object>) childObj;
+            String rel = (String) child.get('rel');
+            if (
+                !rw.removed &&
+                String.isNotBlank(rel) &&
+                rel.equalsIgnoreCase(deferredRelationship) &&
+                resolveDeferredChild(baseObject, rel, spec)
+            ) {
+                spec.whereClause = (String) child.get('where');
+                spec.orderByClause = (String) child.get('orderBy');
+                spec.limitClause = child.get('limit') == null ? null : String.valueOf(child.get('limit'));
+                rw.removed = true;
+                continue;
+            }
+            kept.add(child);
+        }
+        cfg.put('children', kept);
+    }
+
+    private static void withoutDeferredV3(Map<String, Object> cfg, DeferredChildSpec spec, DeferredRewrite rw) {
+        List<Object> nodes = (List<Object>) cfg.get('nodes');
+        if (nodes == null) {
+            return;
+        }
+        String rootId = null;
+        for (Object nodeObj : nodes) {
+            Map<String, Object> n = (Map<String, Object>) nodeObj;
+            if (n.get('parentNode') == null) {
+                rootId = (String) n.get('id');
+                break;
+            }
+        }
+        Map<String, Object> target = null;
+        for (Object nodeObj : nodes) {
+            Map<String, Object> n = (Map<String, Object>) nodeObj;
+            String alias = (String) n.get('alias');
+            String key = String.isNotBlank(alias) ? alias : (String) n.get('relationshipName');
+            if (
+                rootId != null &&
+                rootId.equals(n.get('parentNode')) &&
+                String.isNotBlank(key) &&
+                key.equalsIgnoreCase(deferredRelationship) &&
+                n.get('junction') == null &&
+                supportsGiantQueryCollection(n)
+            ) {
+                target = n;
+                break;
+            }
+        }
+        if (target == null) {
+            return;
+        }
+        SObjectType childType = validateObjectName((String) target.get('object'));
+        String lookup = validateField((String) target.get('lookupField'), childType.getDescribe().fields.getMap());
+        if (lookup == null) {
+            return;
+        }
+        String alias = (String) target.get('alias');
+        spec.dataKey = String.isNotBlank(alias) ? alias : (String) target.get('relationshipName');
+        spec.childObject = String.valueOf(childType);
+        spec.lookupField = lookup;
+        spec.whereClause = (String) target.get('where');
+        spec.orderByClause = (String) target.get('orderBy');
+        spec.limitClause = target.get('limit') == null ? null : String.valueOf(target.get('limit'));
+
+        // Drop the node and everything beneath it.
+        Set<String> dropped = new Set<String>{ (String) target.get('id') };
+        Boolean grew = true;
+        while (grew) {
+            grew = false;
+            for (Object nodeObj : nodes) {
+                Map<String, Object> n = (Map<String, Object>) nodeObj;
+                String id = (String) n.get('id');
+                if (!dropped.contains(id) && dropped.contains((String) n.get('parentNode'))) {
+                    dropped.add(id);
+                    grew = true;
+                }
+            }
+        }
+        List<Object> kept = new List<Object>();
+        for (Object nodeObj : nodes) {
+            if (!dropped.contains((String) ((Map<String, Object>) nodeObj).get('id'))) {
+                kept.add(nodeObj);
+            }
+        }
+        cfg.put('nodes', kept);
+        rw.removed = true;
+    }
+
+    /** Resolves a child relationship of the base object by relationship (or object) name. */
+    private static Boolean resolveDeferredChild(String baseObject, String relName, DeferredChildSpec spec) {
+        SObjectType parentType = Schema.getGlobalDescribe().get(baseObject);
+        if (parentType == null) {
+            return false;
+        }
+        Schema.ChildRelationship match = null;
+        for (Schema.ChildRelationship cr : parentType.getDescribe().getChildRelationships()) {
+            if (cr.getRelationshipName() != null && cr.getRelationshipName().equalsIgnoreCase(relName)) {
+                match = cr;
+                break;
+            }
+        }
+        if (match == null) {
+            return false;
+        }
+        spec.dataKey = match.getRelationshipName();
+        spec.childObject = String.valueOf(match.getChildSObject());
+        spec.lookupField = String.valueOf(match.getField());
+        return true;
+    }
+
+    /** Strips an outer SELECT … FROM Object from a pasted full SOQL query (V1 only). */
+    private static String stripOuterSelect(String fieldsConfig) {
         fieldsConfig = fieldsConfig.trim();
         if (fieldsConfig.toUpperCase().startsWith('SELECT ') && !fieldsConfig.startsWith('{')) {
             fieldsConfig = fieldsConfig.substring(7).trim();
@@ -93,6 +507,12 @@ public with sharing class DocGenDataRetriever {
                 }
             }
         }
+        return fieldsConfig;
+    }
+
+    private static Map<String, Object> readRecordData(Id recordId, String baseObject, String fieldsConfig) {
+        // Strip outer SELECT / FROM if user pasted a full SOQL query (V1 flat strings only)
+        fieldsConfig = stripOuterSelect(fieldsConfig);
 
         // JSON config: route by version
         if (fieldsConfig.trim().startsWith('{')) {
@@ -621,10 +1041,110 @@ public with sharing class DocGenDataRetriever {
         }
     }
 
-    /** Whether the node can be harvested as a Giant Query collection of this record. */
+    /**
+     * Whether the node's own shape suits a Giant Query collection: joined by its parent's
+     * Id and not a single record. Says nothing about where the node sits in the tree; to
+     * pick a node for the Giant Query path use isGiantQueryCandidate, which also rules out
+     * nested lists.
+     */
     public static Boolean supportsGiantQueryCollection(Map<String, Object> node) {
         Object parentKey = node.get('parentKeyField');
         return (parentKey == null || String.isBlank(String.valueOf(parentKey))) && node.get('single') != true;
+    }
+
+    /**
+     * Whether the Giant Query path can harvest this V3 node: a plain collection directly
+     * under the root. The batch fetches rows WHERE lookupField = the record's Id, so it can
+     * only follow a node whose lookup points at the base record (#730).
+     */
+    public static Boolean isGiantQueryCandidate(Map<String, Object> node, List<Object> nodes) {
+        return supportsGiantQueryCollection(node) && !isNestedNode(node, nodes);
+    }
+
+    /**
+     * Whether a V3 node is a list inside another list, such as Cases under Contacts in
+     * {#Contacts}{#Cases}...{/Cases}{/Contacts}. Its lookup points at its parent node's
+     * records, not at the base record.
+     */
+    public static Boolean isNestedNode(Map<String, Object> node, List<Object> nodes) {
+        Object parent = node.get('parentNode');
+        String rootId = rootNodeId(nodes);
+        return parent != null && rootId != null && !rootId.equals(String.valueOf(parent));
+    }
+
+    /**
+     * #730: the nested lists of a V3 config, each data-map key mapped to the key of the
+     * list it sits inside. Empty for V1/V2 configs. A key that a direct child also uses
+     * belongs to the direct child and is left out, so callers that skip nested keys never
+     * skip a direct child by accident.
+     */
+    public static Map<String, String> nestedListParents(String queryConfigJson) {
+        Map<String, String> result = new Map<String, String>();
+        List<Object> nodes = v3Nodes(queryConfigJson);
+        if (nodes == null) {
+            return result;
+        }
+        Map<String, Map<String, Object>> byId = new Map<String, Map<String, Object>>();
+        for (Object o : nodes) {
+            Map<String, Object> n = (Map<String, Object>) o;
+            byId.put(String.valueOf(n.get('id')), n);
+        }
+        Set<String> directKeys = directChildKeys(nodes);
+        for (Object o : nodes) {
+            Map<String, Object> n = (Map<String, Object>) o;
+            String key = nodeKey(n);
+            if (!isNestedNode(n, nodes) || String.isBlank(key) || directKeys.contains(key)) {
+                continue;
+            }
+            Map<String, Object> parent = byId.get(String.valueOf(n.get('parentNode')));
+            result.put(key, parent == null ? '' : nodeKey(parent));
+        }
+        return result;
+    }
+
+    /** The nodes array of a V3 JSON config, or null for V1/V2 or unparseable config. */
+    private static List<Object> v3Nodes(String queryConfigJson) {
+        if (String.isBlank(queryConfigJson) || !queryConfigJson.trim().startsWith('{')) {
+            return null;
+        }
+        try {
+            Map<String, Object> config = (Map<String, Object>) JSON.deserializeUntyped(queryConfigJson.trim());
+            return (List<Object>) config.get('nodes');
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Id of the V3 root node (the one without a parentNode), or null. */
+    private static String rootNodeId(List<Object> nodes) {
+        if (nodes == null) {
+            return null;
+        }
+        for (Object o : nodes) {
+            Map<String, Object> n = (Map<String, Object>) o;
+            if (n.get('parentNode') == null) {
+                return String.valueOf(n.get('id'));
+            }
+        }
+        return null;
+    }
+
+    /** Data-map key of a V3 node: its alias when present, else its relationship name. */
+    private static String nodeKey(Map<String, Object> n) {
+        String alias = (String) n.get('alias');
+        return String.isNotBlank(alias) ? alias : (String) n.get('relationshipName');
+    }
+
+    /** Data-map keys of the nodes directly under the root. */
+    private static Set<String> directChildKeys(List<Object> nodes) {
+        Set<String> keys = new Set<String>();
+        for (Object o : nodes) {
+            Map<String, Object> n = (Map<String, Object>) o;
+            if (n.get('parentNode') != null && !isNestedNode(n, nodes)) {
+                keys.add(nodeKey(n));
+            }
+        }
+        return keys;
     }
 
     /**
@@ -2523,12 +3043,31 @@ public with sharing class DocGenDataRetriever {
         }
 
         Map<String, Schema.SObjectType> globalDescribe = Schema.getGlobalDescribe();
+        Map<String, Map<String, Object>> nodesById = new Map<String, Map<String, Object>>();
+        for (Object nodeObj : nodesJson) {
+            Map<String, Object> n = (Map<String, Object>) nodeObj;
+            nodesById.put(String.valueOf(n.get('id')), n);
+        }
+        Set<String> directKeys = directChildKeys(nodesJson);
         for (Object nodeObj : nodesJson) {
             Map<String, Object> n = (Map<String, Object>) nodeObj;
             String parentNodeId = (String) n.get('parentNode');
 
             if (parentNodeId == null) {
                 continue;
+            }
+
+            // #730: a nested list (Cases under Contacts) has a lookup that points at its
+            // parent list's records, so "lookup = recordId" always counted 0 and a large
+            // nested list never tripped the size check. Count it through its parent with a
+            // semi-join instead. Only one level down: SOQL cannot nest a semi-join inside
+            // another, so deeper lists stay uncounted, as they were.
+            String parentRecordsQuery = null;
+            if (isNestedNode(n, nodesJson)) {
+                parentRecordsQuery = parentRecordsSubquery(nodesById.get(parentNodeId), nodesJson, globalDescribe);
+                if (parentRecordsQuery == null || directKeys.contains(nodeKey(n))) {
+                    continue;
+                }
             }
 
             String childObject = (String) n.get('object');
@@ -2568,8 +3107,11 @@ public with sharing class DocGenDataRetriever {
             Map<String, Schema.SObjectField> childFieldMap = childType.getDescribe().fields.getMap();
             String validatedLookupField = validateField(lookupField, childFieldMap);
             if (validatedLookupField == null) {
-                // Unknown field — skip this node rather than concatenating untrusted input
-                counts.put(countsKey, 0);
+                // Unknown field — skip this node rather than concatenating untrusted input.
+                // A nested list is left out entirely rather than reported as an empty one.
+                if (parentRecordsQuery == null) {
+                    counts.put(countsKey, 0);
+                }
                 continue;
             }
 
@@ -2581,16 +3123,74 @@ public with sharing class DocGenDataRetriever {
                     String.escapeSingleQuotes(childObject) +
                     ' WHERE ' +
                     validatedLookupField +
-                    ' = :recordId';
+                    (parentRecordsQuery == null ? ' = :recordId' : ' IN (' + parentRecordsQuery + ')');
                 if (String.isNotBlank(whereClause)) {
                     countQuery += ' AND ' + sanitizeClause(whereClause, 'WHERE');
                 }
-                Integer cnt = Database.countQuery(countQuery, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection — childObject + lookupField allowlist-validated; whereClause sanitized; USER_MODE enforced
+                Integer cnt = Database.countQuery(countQuery, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection — childObject + lookupField (and the parent subquery's object + lookupField) allowlist-validated; whereClauses sanitized; USER_MODE enforced
                 counts.put(countsKey, cnt);
             } catch (Exception e) {
-                // Intentionally swallowed — skip relationships that fail to count
-                counts.put(countsKey, 0);
+                // Intentionally swallowed — skip relationships that fail to count. A nested
+                // list is left out rather than reported as empty (a semi-join can fail where
+                // a plain count would not, e.g. a list of the same object as its parent).
+                if (parentRecordsQuery == null) {
+                    counts.put(countsKey, 0);
+                }
             }
         }
+    }
+
+    /**
+     * #730: the semi-join subquery that selects a nested list's parent records for the
+     * scout, "SELECT Id FROM <parent object> WHERE <parent lookup> = :recordId [AND
+     * <parent where>]". Binds :recordId, so it only runs inside scoutFromJsonConfig.
+     *
+     * Null when the parent cannot be expressed that way, which leaves the nested list
+     * uncounted: a parent that is itself nested (SOQL cannot nest semi-joins), one joined
+     * through parentKeyField or merged as a single record, and one with a row limit, since
+     * a semi-join cannot carry LIMIT and counting every parent would overstate the list.
+     */
+    private static String parentRecordsSubquery(
+        Map<String, Object> parent,
+        List<Object> nodes,
+        Map<String, Schema.SObjectType> globalDescribe
+    ) {
+        if (parent == null || parent.get('parentNode') == null || isNestedNode(parent, nodes)) {
+            return null;
+        }
+        if (!supportsGiantQueryCollection(parent)) {
+            return null;
+        }
+        Object parentLimit = parent.get('limit');
+        if (parentLimit != null && String.isNotBlank(String.valueOf(parentLimit))) {
+            return null;
+        }
+        String parentObject = (String) parent.get('object');
+        Schema.SObjectType parentType = String.isBlank(parentObject) ? null : globalDescribe.get(parentObject);
+        if (parentType == null) {
+            return null;
+        }
+        String parentLookup = validateField(
+            (String) parent.get('lookupField'),
+            parentType.getDescribe().fields.getMap()
+        );
+        if (parentLookup == null) {
+            return null;
+        }
+        String query =
+            'SELECT Id FROM ' +
+            String.escapeSingleQuotes(parentObject) +
+            ' WHERE ' +
+            parentLookup +
+            ' = :recordId';
+        String parentWhere = (String) parent.get('where');
+        if (String.isNotBlank(parentWhere)) {
+            try {
+                query += ' AND ' + sanitizeClause(parentWhere, 'WHERE');
+            } catch (Exception e) {
+                return null;
+            }
+        }
+        return query;
     }
 }

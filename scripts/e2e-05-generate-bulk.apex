@@ -434,6 +434,39 @@ try {
     System.debug('DOCUMENT TITLE OVERRIDE: FAIL — ' + e.getMessage());
 }
 
+// ===== #620 — combined PDF keeps each record's numbered footer =====
+// Since #683 a {PageNumber} footer is a running element inside each record's body, so
+// each record's footer must sit in its own section, never in the shared <style>.
+try {
+    List<String> raws = new List<String>();
+    for (String n : new List<String>{ 'E2E Alpha', 'E2E Beta' }) {
+        raws.add(DocGenService.wrapHtmlForPdf('<p>' + n + '</p>', null, null, '<div>To ' + n + ' {PageNumber}</div>'));
+    }
+    String merged = DocGenMergeJob.assembleHtmlSnippets(raws);
+    Integer bodyStart = merged.indexOf('<body>');
+    Integer alphaFoot = merged.indexOf('To E2E Alpha');
+    Integer alphaBody = merged.indexOf('<p>E2E Alpha</p>');
+    Integer betaFoot = merged.indexOf('To E2E Beta');
+    Integer betaBody = merged.indexOf('<p>E2E Beta</p>');
+    Boolean ok =
+        bodyStart != -1 &&
+        bodyStart < alphaFoot &&
+        alphaFoot < alphaBody &&
+        alphaBody < betaFoot &&
+        betaFoot < betaBody &&
+        merged.lastIndexOf('To E2E Alpha') == alphaFoot;
+    if (ok) {
+        pass++;
+        System.debug('MERGED FOOTER PER RECORD: PASS');
+    } else {
+        fail++;
+        System.debug('MERGED FOOTER PER RECORD: FAIL — ' + merged.left(600));
+    }
+} catch (Exception e) {
+    fail++;
+    System.debug('MERGED FOOTER PER RECORD: FAIL — ' + e.getMessage());
+}
+
 // ===== Clean up job =====
 try {
     if (jobId != null) {

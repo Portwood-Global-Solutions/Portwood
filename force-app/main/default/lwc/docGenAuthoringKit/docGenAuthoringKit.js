@@ -505,9 +505,7 @@ export function buildAiPrompt(shape, options) {
     lines.push(
         '- NEVER use: flexbox, grid, gap, calc(), CSS variables, linear-gradient or any gradient, position:sticky, transforms. They are silently ignored and the layout collapses.'
     );
-    lines.push(
-        '- Use solid hex fills. For print, use Helvetica, Times or Courier, or a copied approved Portwood font tag in an inline style. Remote web fonts do not load.'
-    );
+    lines.push('- Use solid hex fills. For print, use Helvetica, Times or Courier. Remote web fonts do not load.');
     lines.push(
         "- No <svg> and no JavaScript — they are dropped. Images must be <img> with regular src URLs; don't invent image URLs."
     );
@@ -587,17 +585,17 @@ export function buildAiPrompt(shape, options) {
         '- Page numbers: {PageNumber} and {TotalPages} work ONLY in the template’s Header HTML / Footer HTML fields, never in the body — do not put them in the document you write; mention them to the user instead if they ask for page numbering.'
     );
     lines.push(
-        '- E-signature placeholders (only if asked for a signable document): {@Signature_RoleName:1:Full}, {@Signature_RoleName:1:Initials}, {@Signature_RoleName:1:Date}, {@Signature_RoleName:1:DatePick}. Role is any string (underscores become spaces), then the signing order, then the type. Add :inline as a final suffix for a compact in-place mark instead of a stamp card. On a Date tag, add :local to print the date in the format of each signer browser language (e.g. 13 November 2026 for a UK browser), or a locale code such as :en-GB to use one format for every signer. When the number of signers varies, use the {#Signatures} ... {/Signatures} loop instead of fixed role tags.'
+        '- E-signature placeholders (only if asked for a signable document): {@Signature_RoleName:1:Full}, {@Signature_RoleName:1:Initials}, {@Signature_RoleName:1:Date}, {@Signature_RoleName:1:DatePick}, {@Signature_RoleName:1:Title}. Role is any string (underscores become spaces), then the signing order, then the type. Add :inline as a final suffix for a compact in-place mark instead of a stamp card. On a Date tag, add :local to print the date in the format of each signer browser language (e.g. 13 November 2026 for a UK browser), or a locale code such as :en-GB to use one format for every signer. When the number of signers varies, use the {#Signatures} ... {/Signatures} loop instead of fixed role tags.'
     );
     lines.push(
-        '- Put each signature placement directly in the main template body. Portwood discovers signing fields before expanding shared snippets. Use the snippet for shared wording and record data, then put signature, initials and date tags alongside it in the template. Remove duplicate placement tags from the shared fragment.'
+        '- Signature, initials and date tags work in the main template body or inside a shared snippet. Portwood expands snippets before it finds signing fields. A tag that appears in both the snippet and the template becomes two signing fields, so place each tag once.'
     );
     lines.push('');
     lines.push(
         '- Reusable wording: {!$Label.Payment_Terms} resolves a Salesforce Custom Label in the running user’s language, including in document titles. Use {!$Label.namespace.Name} for a namespaced label. Missing labels render empty. In a giant-query parent shell the literal label tag can remain.'
     );
     lines.push(
-        '- Shared content: insert {%snippet:approved-key} as a body fragment. Ask for the real, active key from Assets and include all fields the fragment reads. A field such as {Name} inside the snippet resolves on the current record, or on the current child when inserted inside its loop. An inactive or missing snippet stops generation. For approved fonts, use the copied tag as a whole declaration, e.g. <p style="{%font:approved-face};font-size:12pt">. Existing revision-pinned tags also work.'
+        '- Shared content: insert {%snippet:approved-key} as a body fragment. Ask for the real, active key from Assets and include all fields the fragment reads. A field such as {Name} inside the snippet resolves on the current record, or on the current child when inserted inside its loop. An inactive or missing snippet stops generation.'
     );
     lines.push(
         '- Numeric precision: {Amount:#,##0.##} prints 100, 100.1 or 100.25; {Amount:#,##0.00} always prints two decimal places. In a mixed-currency sum request a supported :convert target and confirm rates, or group by currency.'
@@ -1567,6 +1565,12 @@ export function buildTagPalette(shape) {
                 label: 'Date picker (signer chooses)',
                 snippet: '{@Signature_Customer:1:DatePick}',
                 title: 'Signer picks a date instead of auto-fill'
+            },
+            {
+                key: 'sig_title',
+                label: 'Title / role (Customer)',
+                snippet: '{@Signature_Customer:1:Title}',
+                title: 'Signer enters their title or role as plain text'
             },
             {
                 key: 'sig_inline',

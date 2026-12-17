@@ -1481,6 +1481,18 @@ function extractDictionary(body, key) {
     return null;
 }
 
+export const PDF_NO_FILLABLE_FIELDS = 'PDF_NO_FILLABLE_FIELDS';
+
+function noFillableFieldsError() {
+    const err = new Error(
+        'This PDF has no fillable form fields. PDF templates need a fillable PDF: add form fields ' +
+            'in Adobe Acrobat (or another PDF editor) and upload it again, or use a Word or HTML template ' +
+            'for documents with merge tags.'
+    );
+    err.code = PDF_NO_FILLABLE_FIELDS;
+    return err;
+}
+
 export async function decomposePdfAcroFormBase64(base64) {
     const bytes = base64ToBytes(base64);
     const text = bytesToLatin1(bytes);
@@ -1497,6 +1509,10 @@ export async function decomposePdfAcroFormBase64(base64) {
         throw new Error('PDF root catalog could not be read.');
     }
     const acroFormObjectNumber = extractRef(root.body, '/AcroForm');
+    if (acroFormObjectNumber == null && findPdfKey(root.body, '/AcroForm') < 0) {
+        // Flat PDF (typed/hard-coded text only): there is no form to fill.
+        throw noFillableFieldsError();
+    }
     const acroForm = objects.get(acroFormObjectNumber);
     if (!acroForm) {
         throw new Error('PDF AcroForm dictionary could not be read.');
@@ -1509,6 +1525,10 @@ export async function decomposePdfAcroFormBase64(base64) {
     }
     await collectStandaloneWidgetFields(objects, fields, encryption, locations);
     const dedupedFields = dedupePdfFields(fields);
+    if (dedupedFields.length === 0 && !acroForm.body.includes('/XFA')) {
+        // Form dictionary present but empty: still nothing to fill.
+        throw noFillableFieldsError();
+    }
     dedupedFields.sort((a, b) => a.name.localeCompare(b.name));
     const fieldObjectNumbers = new Set();
     dedupedFields.forEach((field) => {
@@ -1568,42 +1588,40 @@ export function fillPdfAcroFormBase64(base64, snapshot, data) {
             return;
         }
         const value = resolveValue(data, mappedPath);
-        if (value != null) {
-            const formattedValue = formatPdfValue(value, field.fieldType || '', field.buttonOnValue || 'Yes');
-            fieldValues.set(objectNumber, formattedValue);
-            const widgetObjectNumber = Number(field.widgetObjectNumber || field.objectNumber);
-            if (
-                field.fieldType !== 'Btn' &&
-                widgetObjectNumber &&
-                widgetObjectNumber !== objectNumber &&
-                field.widgetBody
-            ) {
-                widgetUpdates.set(widgetObjectNumber, {
+        const formattedValue = formatPdfValue(value, field.fieldType || '', field.buttonOnValue || 'Yes');
+        fieldValues.set(objectNumber, formattedValue);
+        const widgetObjectNumber = Number(field.widgetObjectNumber || field.objectNumber);
+        if (
+            field.fieldType !== 'Btn' &&
+            widgetObjectNumber &&
+            widgetObjectNumber !== objectNumber &&
+            field.widgetBody
+        ) {
+            widgetUpdates.set(widgetObjectNumber, {
+                body: field.widgetBody,
+                fieldType: field.fieldType || '',
+                value: formattedValue
+            });
+        }
+        if (field.fieldType === 'Btn') {
+            const widgets = Array.isArray(field.widgets) && field.widgets.length ? field.widgets : [];
+            if (!widgets.length && widgetObjectNumber && field.widgetBody) {
+                widgets.push({
+                    objectNumber: widgetObjectNumber,
                     body: field.widgetBody,
-                    fieldType: field.fieldType || '',
-                    value: formattedValue
+                    exportValue: field.buttonOnValue || 'Yes'
                 });
             }
-            if (field.fieldType === 'Btn') {
-                const widgets = Array.isArray(field.widgets) && field.widgets.length ? field.widgets : [];
-                if (!widgets.length && widgetObjectNumber && field.widgetBody) {
-                    widgets.push({
-                        objectNumber: widgetObjectNumber,
-                        body: field.widgetBody,
-                        exportValue: field.buttonOnValue || 'Yes'
-                    });
-                }
-                widgets.forEach((widget) => {
-                    const widgetNum = Number(widget.objectNumber);
-                    if (!widgetNum || !widget.body) return;
-                    const exportValue = widget.exportValue || field.buttonOnValue || 'Yes';
-                    widgetUpdates.set(widgetNum, {
-                        body: widget.body,
-                        fieldType: 'Btn',
-                        value: formattedValue === 'Off' || formattedValue !== exportValue ? 'Off' : exportValue
-                    });
+            widgets.forEach((widget) => {
+                const widgetNum = Number(widget.objectNumber);
+                if (!widgetNum || !widget.body) return;
+                const exportValue = widget.exportValue || field.buttonOnValue || 'Yes';
+                widgetUpdates.set(widgetNum, {
+                    body: widget.body,
+                    fieldType: 'Btn',
+                    value: formattedValue === 'Off' || formattedValue !== exportValue ? 'Off' : exportValue
                 });
-            }
+            });
         }
     });
 

@@ -4,6 +4,7 @@ import getTemplatesForObject from '@salesforce/apex/DocGenController.getTemplate
 import generateDocumentParts from '@salesforce/apex/DocGenController.generateDocumentParts';
 import getContentVersionBase64 from '@salesforce/apex/DocGenController.getContentVersionBase64';
 import generatePdf from '@salesforce/apex/DocGenController.generatePdf';
+import generateHtmlDocument from '@salesforce/apex/DocGenController.generateHtmlDocument';
 import saveGeneratedDocument from '@salesforce/apex/DocGenController.saveGeneratedDocument';
 import generatePdfAsync from '@salesforce/apex/DocGenController.generatePdfAsync';
 import getPdfSampleGenerationStatus from '@salesforce/apex/DocGenController.getPdfSampleGenerationStatus';
@@ -15,6 +16,7 @@ import generateDocumentGiantQuery from '@salesforce/apex/DocGenController.genera
 import getGiantQueryJobStatus from '@salesforce/apex/DocGenController.getGiantQueryJobStatus';
 import getGiantQueryFragments from '@salesforce/apex/DocGenController.getGiantQueryFragments';
 import generateDocumentPartsGiantQuery from '@salesforce/apex/DocGenController.generateDocumentPartsGiantQuery';
+import generateOfficePartsGiantQuery from '@salesforce/apex/DocGenController.generateOfficePartsGiantQuery';
 import cleanupGiantQueryFragments from '@salesforce/apex/DocGenController.cleanupGiantQueryFragments';
 import getChildRecordPage from '@salesforce/apex/DocGenController.getChildRecordPage';
 import scoutChildCounts from '@salesforce/apex/DocGenController.scoutChildCounts';
@@ -22,7 +24,7 @@ import launchGiantQueryPdfBatch from '@salesforce/apex/DocGenController.launchGi
 import getSortedChildIds from '@salesforce/apex/DocGenController.getSortedChildIds';
 import getChildRecordsByIds from '@salesforce/apex/DocGenController.getChildRecordsByIds';
 import { NavigationMixin } from 'lightning/navigation';
-import { downloadBase64 as downloadBase64Util } from 'c/docGenUtils';
+import { downloadBase64 as downloadBase64Util, base64ToUtf8, utf8ToBase64, embedSalesforceFiles } from 'c/docGenUtils';
 import prepareChartImages from '@salesforce/apex/DocGenChartImageController.prepareChartImages';
 import getChartTagsForTemplate from '@salesforce/apex/DocGenChartImageController.getChartTagsForTemplate';
 import uploadChartImage from '@salesforce/apex/DocGenChartImageController.uploadChartImage';
@@ -40,6 +42,14 @@ import {
 import { buildDocx } from './docGenZipWriter';
 import { mergePdfs } from './docGenPdfMerger';
 import { extractFirstImageFromPdfBase64 } from './docGenPdfImageExtractor';
+import {
+    XL_NUM_OPEN,
+    XL_NUM_CLOSE,
+    cloneExcelRow,
+    finalizeExcelNumericCells,
+    stripInvalidXmlChars
+} from './docGenGiantOfficeRows';
+import { spreadRowsAcrossSlides } from './docGenGiantSlides';
 import renderImageAsPdfBase64 from '@salesforce/apex/DocGenController.renderImageAsPdfBase64';
 import OUT_FMT_FIELD from '@salesforce/schema/DocGen_Template__c.Output_Format__c';
 import TYPE_FIELD from '@salesforce/schema/DocGen_Template__c.Type__c';
@@ -315,6 +325,13 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     }
 
     get allowedOutputModes() {
+        // #718 — an HTML or Canvas template set to HTML output hands over the merged
+        // .html file to edit by hand. That is a download: saving it to the record
+        // is not offered, because orgs that block HTML uploads ("Don't allow HTML
+        // uploads as attachments or document records") would refuse the file.
+        if (this.isGenerateMode && this.isHtmlFileTemplate) {
+            return this.canDownload ? ['download'] : [];
+        }
         // Mobile Blob.toPdf has historical base64 + blob-URL download issues
         // (iOS Safari especially), so we restrict mobile to save-to-record only.
         if (this._isMobile) {
@@ -577,6 +594,12 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     get hasRecordPdfs() {
         return this.recordPdfOptions.length > 0;
     }
+    get recordPdfOptionsWithState() {
+        return this.recordPdfOptions.map((pdf) => ({
+            ...pdf,
+            checked: this.selectedPdfCvIds.includes(pdf.value)
+        }));
+    }
 
     get isGenerateDisabled() {
         return !this.selectedTemplateId || this.isLoading || this.modernOutputOptions.length === 0;
@@ -649,6 +672,7 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
                 ? data.filter((t) => (t[CATEGORY_FIELD.fieldApiName] || '__UNCATEGORIZED__') === this.selectedCategory)
                 : data;
         const defaultTemplate = filtered.find((t) => t[IS_DEFAULT_FIELD.fieldApiName]);
+        const previousTemplateId = this.selectedTemplateId;
         const stillSelected = filtered.some((t) => t.Id === this.selectedTemplateId);
         const selectedTemplateId = stillSelected
             ? this.selectedTemplateId
@@ -658,6 +682,9 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
                 ? filtered[0].Id
                 : '';
         this.selectedTemplateId = selectedTemplateId;
+        if (selectedTemplateId !== previousTemplateId) {
+            this.selectedPdfCvIds = [];
+        }
         this.templateOptions = filtered.map((t) => {
             const isDefault = !!t[IS_DEFAULT_FIELD.fieldApiName];
             const catVal = t[CATEGORY_FIELD.fieldApiName];
@@ -708,6 +735,18 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
         return this.templateOutputFormat;
     }
 
+    /** #718 — the selected template downloads its merged .html instead of a PDF. */
+    get isHtmlFileTemplate() {
+        const t = this.selectedTemplate;
+        const type = t ? t[TYPE_FIELD.fieldApiName] : null;
+        return this.effectiveOutputFormat === 'HTML' && (type === 'HTML' || type === 'Canvas');
+    }
+
+    /** #718 — the selected HTML-output template can't be downloaded here, so say why. */
+    get showHtmlDownloadUnavailable() {
+        return this.isGenerateMode && this.isHtmlFileTemplate && this.allowedOutputModes.length === 0;
+    }
+
     get showEmptyState() {
         return this._templateData && this._templateData.length === 0;
     }
@@ -744,7 +783,10 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
 
     async loadRecordPdfs() {
         try {
-            this.recordPdfOptions = await getRecordPdfs({ recordId: this.recordId });
+            const options = await getRecordPdfs({ recordId: this.recordId });
+            this.recordPdfOptions = options;
+            const validIds = new Set(options.map((opt) => opt.value));
+            this.selectedPdfCvIds = this.selectedPdfCvIds.filter((id) => validIds.has(id));
         } catch {
             this.showToast('Error', 'Failed to load record PDFs', 'error');
         }
@@ -774,18 +816,15 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
 
     handleMergeToggle(event) {
         this.mergeEnabled = event.target.checked;
-        if (this.mergeEnabled && this.recordPdfOptions.length === 0) {
-            this.loadRecordPdfs();
+        if (!this.mergeEnabled) {
+            this.selectedPdfCvIds = [];
+            return;
         }
+        this.loadRecordPdfs();
     }
 
     handlePdfSelectionInternal(event) {
-        const val = event.target.value;
-        if (event.target.checked) {
-            this.selectedPdfCvIds = [...this.selectedPdfCvIds, val];
-        } else {
-            this.selectedPdfCvIds = this.selectedPdfCvIds.filter((id) => id !== val);
-        }
+        this.selectedPdfCvIds = this._toggleSelection(this.selectedPdfCvIds, event.target.value, event.target.checked);
     }
 
     handlePacketTemplateSelection(event) {
@@ -851,12 +890,21 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     }
 
     handleChildPdfCheckbox(event) {
-        const cvId = event.target.dataset.cvid;
-        if (event.target.checked) {
-            this.selectedChildPdfCvIds = [...this.selectedChildPdfCvIds, cvId];
-        } else {
-            this.selectedChildPdfCvIds = this.selectedChildPdfCvIds.filter((id) => id !== cvId);
+        this.selectedChildPdfCvIds = this._toggleSelection(
+            this.selectedChildPdfCvIds,
+            event.target.dataset.cvid,
+            event.target.checked
+        );
+    }
+
+    _toggleSelection(selectedIds, id, isChecked) {
+        if (!id) {
+            return selectedIds;
         }
+        if (isChecked) {
+            return selectedIds.includes(id) ? selectedIds : [...selectedIds, id];
+        }
+        return selectedIds.filter((existing) => existing !== id);
     }
 
     // --- Core Logic ---
@@ -887,12 +935,23 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             const counts = scoutResult.counts || {};
             const childNodes = scoutResult.childNodes || {};
             const useGiantPath = scoutResult.useGiantPath || {};
+            const nestedLists = scoutResult.nestedLists || {};
 
             // Heap-aware routing (v1.54.0+): server estimates peak sync-path heap per
             // relationship and flags useGiantPath[rel]=true if the estimate exceeds
             // the safe ratio of the 6MB sync heap limit. No hardcoded record threshold.
-            const giantRel = Object.entries(counts).find(([rel]) => useGiantPath[rel]);
+            // Only a list directly on the record can take the giant path (#730): the
+            // batch harvests "lookup = record Id", which finds none of a nested list's rows.
+            const giantRel = Object.entries(counts).find(([rel]) => useGiantPath[rel] && !nestedLists[rel]);
             if (giantRel) {
+                if (this.isHtmlFileTemplate) {
+                    // #718 — the .html download is one synchronous merge; there is
+                    // no background path that builds it for a dataset this size.
+                    this.error =
+                        `This record has ${giantRel[1].toLocaleString()} ${giantRel[0]} records — ` +
+                        "too many to download as an HTML file. Set the template's Output Format to PDF to generate it.";
+                    return;
+                }
                 this.isGiantQueryMode = true;
                 this.outputMode = 'download';
                 const isPdf = this.templateOutputFormat === 'PDF';
@@ -904,16 +963,29 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
                     await this._assembleGiantQueryDocxClientSide(giantRel[0], counts, childNodes[giantRel[0]]);
                     return;
                 }
-                this.isLoading = false;
-                this.loadingMessage = '';
-                this.error =
-                    `This record has ${giantRel[1].toLocaleString()} ${giantRel[0]} records — ` +
-                    'too large for sync PowerPoint/Excel output. Please generate as DOCX (Word) or PDF.';
+                // Excel / PowerPoint: same chunked fetch as Word, the rows are
+                // rendered in the browser and injected into the server-merged shell.
+                await this._assembleGiantQueryOfficeClientSide(
+                    giantRel[0],
+                    counts,
+                    childNodes[giantRel[0]],
+                    isExcel ? 'xlsx' : 'pptx'
+                );
+                return;
+            }
+            // A nested list over the estimate (#730). PowerPoint and Excel have no
+            // background path for any list, so say so before the merge starts. Word and
+            // PDF still try the normal path: the per-row estimate is deliberately cautious
+            // (PDF passes it near 260 rows) and a nested list has no giant path to fall
+            // back to, so refusing here would block documents that build fine.
+            const nestedRel = Object.entries(counts).find(([rel]) => useGiantPath[rel] && nestedLists[rel]);
+            if (nestedRel && (isPPT || isExcel)) {
+                this.error = this._nestedListTooLargeMessage(nestedRel[0], nestedLists[nestedRel[0]], nestedRel[1]);
                 return;
             }
             // Stash scout data so the sync fallback branch can auto-retry if processXml
             // detects heap pressure mid-flight and returns the heapPressure signal.
-            this._scoutCache = { counts, childNodes };
+            this._scoutCache = { counts, childNodes, nestedLists };
         } catch (e) {
             // Scout failed — fall through to normal generation
             console.error('Portwood: SCOUT FAILED:', e.body ? e.body.message : e.message, e);
@@ -937,6 +1009,11 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             const isPDF = this.effectiveOutputFormat === 'PDF' && !isPPT && !isExcel;
             const saveToRecord = this.wantsSaveToRecord;
             const shouldMerge = isPDF && this.mergeEnabled && this.selectedPdfCvIds.length > 0;
+
+            if (this.isHtmlFileTemplate) {
+                await this._generateHtmlFile();
+                return;
+            }
 
             if (isPDF) {
                 // Pre-flight size check: attached images >30MB will fail the
@@ -1046,6 +1123,53 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     }
 
     /**
+     * #718 — downloads the merged .html of an HTML or Canvas template set to HTML
+     * output, every merge tag resolved, for the user to edit before making the PDF.
+     * Charts get the same prepared context as the PDF path. Pictures, chart
+     * images, the watermark and custom fonts are embedded in the file, so it
+     * shows them anywhere, not only in a browser logged in to Salesforce. The
+     * embedding runs before the temporary chart images are deleted.
+     */
+    async _generateHtmlFile() {
+        this.showToast('Info', 'Generating HTML file...', 'info');
+        const chartContext = await this._prepareCharts();
+        let result;
+        let embedded;
+        try {
+            result = await generateHtmlDocument({
+                templateId: this.selectedTemplateId,
+                recordId: this.recordId,
+                chartCvMap: chartContext.map,
+                chartBucketMap: chartContext.bucketMap || null
+            });
+            if (!result || !result.base64) {
+                throw new Error('HTML generation returned an empty result.');
+            }
+            this.loadingMessage = 'Embedding pictures...';
+            embedded = await embedSalesforceFiles(base64ToUtf8(result.base64), (contentVersionId) =>
+                getContentVersionBase64({ contentVersionId })
+            );
+        } finally {
+            await this._cleanupCharts(chartContext.cvIds);
+        }
+        await this._deliverGeneratedDocument({
+            base64: utf8ToBase64(embedded.html),
+            fileName: result.title || 'Document',
+            extension: 'html',
+            mimeType: 'text/html',
+            label: 'HTML file'
+        });
+        if (embedded.failed > 0) {
+            this.showToast(
+                'Some pictures are linked, not embedded',
+                `${embedded.failed} picture(s) could not be embedded in the file. They still link to Salesforce, ` +
+                    'so they show only while you are logged in to Salesforce in the same browser.',
+                'warning'
+            );
+        }
+    }
+
+    /**
      * In-flight heap-pressure fallback (v1.54.0+). When sync PDF generation returns
      * { heapPressure: true, giantRelationship: 'OpportunityLineItems' }, transparently
      * re-route to the giant-query batch path using scout data cached during handleGenerate.
@@ -1059,7 +1183,7 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             this.error = 'Dataset exceeds sync heap limit — open the Command Hub and generate via the bulk pipeline.';
             return true;
         }
-        const { counts, childNodes } = this._scoutCache;
+        const { counts, childNodes, nestedLists = {} } = this._scoutCache;
         // If the server couldn't identify the giant relationship (e.g. Blob.toPdf
         // heap OOM — thrown from deep in the PDF engine, not our typed exception),
         // pick the relationship with the most records. It's almost always the one
@@ -1074,6 +1198,13 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
                 }
             }
         }
+        // A nested list (#730) has no giant path: the batch harvests "lookup = record
+        // Id", so it either finds no rows ("No data to render") or, retried on the
+        // outer list, renders every nested row as empty. Stop with a clear message.
+        if (rel && nestedLists[rel]) {
+            this.error = this._nestedListTooLargeMessage(rel, nestedLists[rel], counts ? counts[rel] : 0);
+            return true;
+        }
         if (!rel || !childNodes[rel]) {
             this.error = 'Dataset exceeds sync heap limit — open the Command Hub and generate via the bulk pipeline.';
             return true;
@@ -1083,6 +1214,20 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
         this.outputMode = 'download';
         await this._assembleGiantQueryPdf(rel, counts, childNodes[rel]);
         return true;
+    }
+
+    /**
+     * #730: the error for a list inside another list that is too large to build. The
+     * giant-query path cannot take a nested list, so the only remedies are fewer rows.
+     */
+    _nestedListTooLargeMessage(rel, parentRel, count) {
+        const howMany = count > 0 ? `${Number(count).toLocaleString()} ` : '';
+        const inside = parentRel ? ` inside its ${parentRel} list` : '';
+        return (
+            `This record has ${howMany}${rel} records${inside}, too many to build into one document. ` +
+            "A list inside another list can't switch to large-dataset mode. Add a filter or a row limit " +
+            `to the ${rel} list in the template's query, or generate from a record with fewer rows.`
+        );
     }
 
     /**
@@ -1440,6 +1585,7 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     resetState() {
         // Keep selectedTemplateId so it persists when switching back to generate mode
         this.selectedPdfCvIds = [];
+        this.mergeEnabled = false;
         this.packetTemplateIds = [];
         this.mergeOnlyCvIds = [];
         this.selectedChildPdfCvIds = [];
@@ -1495,6 +1641,34 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             resolvedMimeType = OFFICE_MIME_BY_EXT.xlsm;
         }
 
+        const allImages = await this._collectOfficeImages(parts);
+
+        const fileBytes = buildDocx(parts.allXmlParts, allImages);
+        const fileBase64 = this._uint8ArrayToBase64(fileBytes);
+        // Apex can stitch chunked uploads up to ~5 MB binary into a single CV
+        // before the 12 MB queueable heap (binary + base64 round-trip) OOMs.
+        // Above 5 MB we download the file and surface a drag-to-attach
+        // affordance instead — lightning-file-upload chunks internally up to
+        // 2 GB, so the user does the upload themselves with platform-native
+        // progress feedback. No new chunked Apex required.
+        // The 5 MB ceiling and its drag-to-attach fallback now live in
+        // _deliverGeneratedDocument, which every generation path shares.
+        await this._deliverGeneratedDocument({
+            base64: fileBase64,
+            fileName: docTitle,
+            extension: resolvedExtension,
+            mimeType: resolvedMimeType,
+            byteLength: fileBytes.length,
+            label: resolvedExtension.toUpperCase()
+        });
+    }
+
+    /**
+     * Media for a client-assembled Office file: template-embedded images, dynamic
+     * image ContentVersions (fetched once per unique CV) and Lightning rich text
+     * inline images, keyed by package path.
+     */
+    async _collectOfficeImages(parts) {
         const allImages = { ...(parts.imageBase64Map || {}) };
         if (parts.imageCvIdMap) {
             const uniqueCvIds = new Map();
@@ -1506,6 +1680,7 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             }
             for (const [cvId, mediaPaths] of uniqueCvIds) {
                 try {
+                    // eslint-disable-next-line no-await-in-loop
                     const b64 = await getContentVersionBase64({ contentVersionId: cvId });
                     if (b64) {
                         for (const mp of mediaPaths) {
@@ -1540,25 +1715,7 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
                 }
             }
         }
-
-        const fileBytes = buildDocx(parts.allXmlParts, allImages);
-        const fileBase64 = this._uint8ArrayToBase64(fileBytes);
-        // Apex can stitch chunked uploads up to ~5 MB binary into a single CV
-        // before the 12 MB queueable heap (binary + base64 round-trip) OOMs.
-        // Above 5 MB we download the file and surface a drag-to-attach
-        // affordance instead — lightning-file-upload chunks internally up to
-        // 2 GB, so the user does the upload themselves with platform-native
-        // progress feedback. No new chunked Apex required.
-        // The 5 MB ceiling and its drag-to-attach fallback now live in
-        // _deliverGeneratedDocument, which every generation path shares.
-        await this._deliverGeneratedDocument({
-            base64: fileBase64,
-            fileName: docTitle,
-            extension: resolvedExtension,
-            mimeType: resolvedMimeType,
-            byteLength: fileBytes.length,
-            label: resolvedExtension.toUpperCase()
-        });
+        return allImages;
     }
 
     @track _oversizedSaveToRecord = null;
@@ -1770,11 +1927,8 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
                 throw new Error('Could not find child node configuration for ' + giantRelationship);
             }
 
-            const childObject = serverChildNode.object;
-            const lookupField = serverChildNode.lookupField;
             const childFields = serverChildNode.fields || [];
             const parentFields = serverChildNode.parentFields || [];
-            const allFields = ['Id', ...childFields.filter((f) => f !== 'Id'), ...parentFields].join(', ');
 
             // 3. Get the loop body XML from the template (extracted by generateDocumentPartsGiantQuery)
             const innerXml = parts.giantLoopBodyXml || '';
@@ -1783,71 +1937,12 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             }
 
             // 4. Page through child records and render XML client-side
-            const orderBy = serverChildNode.orderBy || '';
-            const whereClause = serverChildNode.where || '';
             let allRenderedXml = '';
-            let fetched = 0;
-            const pageSize = 500;
-
-            if (orderBy) {
-                // Sorted path: pre-query all IDs in sort order, then fetch by chunk
-                this.loadingMessage = 'Sorting records...';
-                const sortedIds = await getSortedChildIds({
-                    childObject,
-                    lookupField,
-                    parentId: this.recordId,
-                    orderByClause: orderBy,
-                    whereClause: whereClause || null
+            const fetched = await this._fetchGiantChildRecords(serverChildNode, totalRecords, (records) => {
+                this._renderGiantDocxRows(records, innerXml, childFields, parentFields, (xml) => {
+                    allRenderedXml += xml;
                 });
-
-                for (let i = 0; i < sortedIds.length; i += pageSize) {
-                    const chunk = sortedIds.slice(i, i + pageSize);
-                    this.loadingMessage = `Loading records (${fetched.toLocaleString()} / ${totalRecords.toLocaleString()})...`;
-
-                    // eslint-disable-next-line no-await-in-loop
-                    const records = await getChildRecordsByIds({
-                        childObject,
-                        fields: allFields,
-                        recordIds: chunk
-                    });
-
-                    fetched += records.length;
-                    this._renderGiantDocxRows(records, innerXml, childFields, parentFields, (xml) => {
-                        allRenderedXml += xml;
-                    });
-
-                    this.progressPercent = Math.round((fetched / totalRecords) * 80);
-                }
-            } else {
-                // Unsorted cursor path (original behavior)
-                let lastCursorId = null;
-                let hasMore = true;
-
-                while (hasMore) {
-                    this.loadingMessage = `Loading records (${fetched.toLocaleString()} / ${totalRecords.toLocaleString()})...`;
-
-                    // eslint-disable-next-line no-await-in-loop
-                    const page = await getChildRecordPage({
-                        childObject,
-                        lookupField,
-                        parentId: this.recordId,
-                        lastCursorId,
-                        fields: allFields,
-                        pageSize
-                    });
-
-                    const records = page.records || [];
-                    lastCursorId = page.lastId;
-                    hasMore = page.hasMore;
-                    fetched += records.length;
-
-                    this._renderGiantDocxRows(records, innerXml, childFields, parentFields, (xml) => {
-                        allRenderedXml += xml;
-                    });
-
-                    this.progressPercent = Math.round((fetched / totalRecords) * 80);
-                }
-            }
+            });
 
             this.loadingMessage = `Loaded ${fetched.toLocaleString()} records. Building document...`;
 
@@ -1929,6 +2024,206 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     }
 
     /**
+     * Pages through a giant relationship's child records, 500 at a time, handing
+     * each page to onRecords. Honours the node's ORDER BY (IDs pre-sorted on the
+     * server, then fetched by chunk) and otherwise walks an Id cursor.
+     * @returns {Promise<number>} Records fetched
+     */
+    async _fetchGiantChildRecords(serverChildNode, totalRecords, onRecords) {
+        const childObject = serverChildNode.object;
+        const lookupField = serverChildNode.lookupField;
+        const childFields = serverChildNode.fields || [];
+        const parentFields = serverChildNode.parentFields || [];
+        const allFields = ['Id', ...childFields.filter((f) => f !== 'Id'), ...parentFields].join(', ');
+        const orderBy = serverChildNode.orderBy || '';
+        const whereClause = serverChildNode.where || '';
+        const pageSize = 500;
+        let fetched = 0;
+
+        if (orderBy) {
+            // Sorted path: pre-query all IDs in sort order, then fetch by chunk
+            this.loadingMessage = 'Sorting records...';
+            const sortedIds = await getSortedChildIds({
+                childObject,
+                lookupField,
+                parentId: this.recordId,
+                orderByClause: orderBy,
+                whereClause: whereClause || null
+            });
+
+            for (let i = 0; i < sortedIds.length; i += pageSize) {
+                const chunk = sortedIds.slice(i, i + pageSize);
+                this.loadingMessage = `Loading records (${fetched.toLocaleString()} / ${totalRecords.toLocaleString()})...`;
+
+                // eslint-disable-next-line no-await-in-loop
+                const records = await getChildRecordsByIds({
+                    childObject,
+                    fields: allFields,
+                    recordIds: chunk
+                });
+
+                fetched += records.length;
+                onRecords(records);
+                this.progressPercent = Math.round((fetched / totalRecords) * 80);
+            }
+        } else {
+            // Unsorted cursor path (original behavior)
+            let lastCursorId = null;
+            let hasMore = true;
+
+            while (hasMore) {
+                this.loadingMessage = `Loading records (${fetched.toLocaleString()} / ${totalRecords.toLocaleString()})...`;
+
+                // eslint-disable-next-line no-await-in-loop
+                const page = await getChildRecordPage({
+                    childObject,
+                    lookupField,
+                    parentId: this.recordId,
+                    lastCursorId,
+                    fields: allFields,
+                    pageSize
+                });
+
+                const records = page.records || [];
+                lastCursorId = page.lastId;
+                hasMore = page.hasMore;
+                fetched += records.length;
+                onRecords(records);
+                this.progressPercent = Math.round((fetched / totalRecords) * 80);
+            }
+        }
+        return fetched;
+    }
+
+    /**
+     * Client-side Giant Query assembly for Excel (XLSX/XLSM) and PowerPoint
+     * (PPTX) — the counterpart of _assembleGiantQueryDocxClientSide.
+     *
+     * Records are fetched first, because an Excel sheet's layout depends on how
+     * many rows the loop produces: the server shifts every row, total, merged
+     * range, table and defined name below the loop by that count, and returns
+     * the loop row already placed as the first record's row. The browser then
+     * renders one row per record (Excel: each one the first row filled down) and
+     * injects them at the placeholder before zipping. Record rows never pass
+     * through Apex heap, so the 6 MB sync ceiling no longer applies.
+     *
+     * @param {string} giantRelationship Child relationship (or alias) of the loop
+     * @param {Object} childCounts Scout counts by relationship
+     * @param {Object} serverChildNode Scout child node metadata
+     * @param {string} extension 'xlsx' or 'pptx'
+     */
+    async _assembleGiantQueryOfficeClientSide(giantRelationship, childCounts, serverChildNode, extension) {
+        this.isLoading = true;
+        this.error = null;
+        const isExcel = extension === 'xlsx';
+        try {
+            if (!serverChildNode) {
+                throw new Error('Could not find child node configuration for ' + giantRelationship);
+            }
+            const totalRecords = childCounts ? childCounts[giantRelationship] || 0 : 0;
+            const childFields = serverChildNode.fields || [];
+            const parentFields = serverChildNode.parentFields || [];
+
+            // 1. Fetch every child record in chunks (the row count fixes the sheet layout).
+            const records = [];
+            const fetched = await this._fetchGiantChildRecords(serverChildNode, totalRecords, (page) => {
+                for (const rec of page) {
+                    records.push(rec);
+                }
+            });
+
+            // 2. Template shell: parent data merged, loop row replaced by a placeholder.
+            this.loadingMessage = 'Preparing template...';
+            const parts = await generateOfficePartsGiantQuery({
+                templateId: this.selectedTemplateId,
+                recordId: this.recordId,
+                giantRelationshipName: giantRelationship,
+                rowCount: fetched
+            });
+            if (!parts || !parts.allXmlParts) {
+                throw new Error('Template parts generation returned empty result.');
+            }
+            const entryName = parts.giantEntryName;
+            const bodyXml = parts.giantLoopBodyXml || '';
+            const placeholder = parts.placeholder || '<!--DOCGEN_GIANT_LOOP_PLACEHOLDER-->';
+            if (!entryName || !bodyXml || !parts.allXmlParts[entryName]) {
+                throw new Error('Could not extract the loop row from the template for ' + giantRelationship);
+            }
+
+            // 3. Render one row per record, in order.
+            this.loadingMessage = `Rendering ${fetched.toLocaleString()} rows...`;
+            const startRow = parts.giantStartRow;
+            const rows = new Array(records.length);
+            for (let k = 0; k < records.length; k++) {
+                const rowTemplate = isExcel ? cloneExcelRow(bodyXml, startRow, k) : bodyXml;
+                let rowXml = this._mergeGiantRowTags(rowTemplate, records[k], childFields, parentFields, {
+                    office: true,
+                    markNumbers: isExcel
+                });
+                if (isExcel) {
+                    rowXml = finalizeExcelNumericCells(rowXml);
+                }
+                rows[k] = rowXml;
+                records[k] = null; // release as we go
+            }
+            this.progressPercent = 85;
+
+            // 4. Inject at the placeholder. Function replacer: '$' in data stays literal.
+            // PowerPoint: a slide can't grow, so its slide repeats until every record fits.
+            let slideCount = 0;
+            if (isExcel) {
+                const renderedXml = rows.join('');
+                parts.allXmlParts[entryName] = parts.allXmlParts[entryName].replace(placeholder, () => renderedXml);
+            } else {
+                parts.imageBase64Map = parts.imageBase64Map || {};
+                slideCount = spreadRowsAcrossSlides(
+                    parts.allXmlParts,
+                    entryName,
+                    placeholder,
+                    rows,
+                    parts.imageBase64Map
+                );
+            }
+            rows.length = 0;
+
+            // 5. Media, then the package.
+            this.loadingMessage = 'Fetching images...';
+            const allImages = await this._collectOfficeImages(parts);
+
+            let resolvedExtension = extension;
+            let resolvedMimeType = OFFICE_MIME_BY_EXT[extension];
+            if (isExcel && parts.isMacroEnabled) {
+                resolvedExtension = 'xlsm';
+                resolvedMimeType = OFFICE_MIME_BY_EXT.xlsm;
+            }
+            this.loadingMessage = `Building ${resolvedExtension.toUpperCase()}...`;
+            const fileBytes = buildDocx(parts.allXmlParts, allImages);
+            const fileBase64 = this._uint8ArrayToBase64(fileBytes);
+            this.progressPercent = 100;
+
+            // 6. Same exit as every other path: Download / Save to Record / Save &
+            // Download as chosen; files over the save ceiling download with the
+            // drag-to-attach fallback.
+            await this._deliverGeneratedDocument({
+                base64: fileBase64,
+                fileName: parts.title || 'Document',
+                extension: resolvedExtension,
+                mimeType: resolvedMimeType,
+                byteLength: fileBytes.length,
+                label:
+                    `${resolvedExtension.toUpperCase()} (${fetched.toLocaleString()} ${giantRelationship} rows` +
+                    (slideCount > 1 ? ` on ${slideCount.toLocaleString()} slides)` : ')')
+            });
+        } catch (e) {
+            this.error = 'Giant Query Error: ' + (e.body ? e.body.message : e.message || 'Unknown error');
+        } finally {
+            this.isLoading = false;
+            this.loadingMessage = '';
+            this.isGiantQueryMode = false;
+        }
+    }
+
+    /**
      * Giant Query PDF: launches server batch that renders XML fragments, then
      * assembles into a single PDF server-side via Blob.toPdf() in finish().
      * Client just polls, fetches the final PDF, and downloads.
@@ -1942,47 +2237,70 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
      */
     _renderGiantDocxRows(records, innerXml, childFields, parentFields, appendFn) {
         for (const rec of records) {
-            let rowXml = innerXml;
-            for (const field of [...childFields, ...parentFields]) {
-                let value = '';
-                if (field.includes('.')) {
-                    const fieldParts = field.split('.');
-                    let current = rec;
-                    for (let i = 0; i < fieldParts.length && current; i++) {
-                        current = current[fieldParts[i]];
-                    }
-                    value = current != null ? String(current) : '';
-                } else {
-                    value = rec[field] != null ? String(rec[field]) : '';
-                }
-                const escaped = value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                rowXml = rowXml.split('{' + field + '}').join(escaped);
-                rowXml = rowXml.split('{*' + field + '}').join(escaped);
-                rowXml = rowXml.split('{%QR:' + field + '}').join(escaped);
-                rowXml = rowXml.split('{%BARCODE:' + field + '}').join(escaped);
-                rowXml = rowXml.split('{%' + field + '}').join(escaped);
-            }
-            rowXml = rowXml.replace(/\{(\w[\w.]*?)(?::([^}]+))?\}/g, (match, fieldName, format) => {
-                let val = rec[fieldName];
-                if (fieldName.includes('.')) {
-                    const parts = fieldName.split('.');
-                    let cur = rec;
-                    for (let i = 0; i < parts.length && cur; i++) {
-                        cur = cur[parts[i]];
-                    }
-                    val = cur;
-                }
-                if (val == null) return '';
-                if (format === 'currency' && typeof val === 'number') {
-                    return val.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
-                }
-                if (format === 'number' && typeof val === 'number') {
-                    return val.toLocaleString();
-                }
-                return String(val).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-            });
-            appendFn(rowXml);
+            appendFn(this._mergeGiantRowTags(innerXml, rec, childFields, parentFields));
         }
+    }
+
+    /**
+     * Resolves one record's merge tags in a giant-query loop row.
+     * @param {Object} [options]
+     * @param {boolean} [options.office] Strip characters XML 1.0 forbids (Excel and
+     *        PowerPoint refuse the whole file over one of them).
+     * @param {boolean} [options.markNumbers] Excel: wrap an unformatted numeric value
+     *        in the numeric-cell markers so finalizeExcelNumericCells can store it as
+     *        a number, as the server does for the sync path (#639).
+     */
+    _mergeGiantRowTags(rowTemplate, rec, childFields, parentFields, options = {}) {
+        const office = !!options.office;
+        const markNumbers = !!options.markNumbers;
+        const escapeValue = (raw) => {
+            const text = raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            return office ? stripInvalidXmlChars(text) : text;
+        };
+        const numberValue = (val) => XL_NUM_OPEN + String(val).toUpperCase() + XL_NUM_CLOSE;
+        let rowXml = rowTemplate;
+        for (const field of [...childFields, ...parentFields]) {
+            let raw;
+            if (field.includes('.')) {
+                const fieldParts = field.split('.');
+                let current = rec;
+                for (let i = 0; i < fieldParts.length && current; i++) {
+                    current = current[fieldParts[i]];
+                }
+                raw = current;
+            } else {
+                raw = rec[field];
+            }
+            const escaped = escapeValue(raw != null ? String(raw) : '');
+            const plain = markNumbers && typeof raw === 'number' ? numberValue(raw) : escaped;
+            rowXml = rowXml.split('{' + field + '}').join(plain);
+            rowXml = rowXml.split('{*' + field + '}').join(escaped);
+            rowXml = rowXml.split('{%QR:' + field + '}').join(escaped);
+            rowXml = rowXml.split('{%BARCODE:' + field + '}').join(escaped);
+            rowXml = rowXml.split('{%' + field + '}').join(escaped);
+        }
+        return rowXml.replace(/\{(\w[\w.]*?)(?::([^}]+))?\}/g, (match, fieldName, format) => {
+            let val = rec[fieldName];
+            if (fieldName.includes('.')) {
+                const parts = fieldName.split('.');
+                let cur = rec;
+                for (let i = 0; i < parts.length && cur; i++) {
+                    cur = cur[parts[i]];
+                }
+                val = cur;
+            }
+            if (val == null) return '';
+            if (format === 'currency' && typeof val === 'number') {
+                return val.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+            }
+            if (format === 'number' && typeof val === 'number') {
+                return val.toLocaleString();
+            }
+            if (markNumbers && format === undefined && typeof val === 'number') {
+                return numberValue(val);
+            }
+            return escapeValue(String(val));
+        });
     }
 
     async _assembleGiantQueryPdf(giantRelationship, childCounts, childNodeConfig) {

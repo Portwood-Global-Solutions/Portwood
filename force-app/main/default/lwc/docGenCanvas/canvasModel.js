@@ -910,7 +910,8 @@ export const SIGNATURE_TYPES = [
     { label: 'Signature', value: 'Full' },
     { label: 'Initials', value: 'Initials' },
     { label: 'Date signed', value: 'Date' },
-    { label: 'Date picker', value: 'DatePick' }
+    { label: 'Date picker', value: 'DatePick' },
+    { label: 'Title', value: 'Title' }
 ];
 
 export const DEFAULT_SIGNATURE = { role: 'Signer', order: 1, type: 'Full', inline: false };
@@ -921,7 +922,7 @@ export function signatureBoxSize(sig) {
     if (t === 'Initials') {
         return { w: 1, h: 0.5 };
     }
-    if (t === 'Date' || t === 'DatePick') {
+    if (t === 'Date' || t === 'DatePick' || t === 'Title') {
         return { w: 1.6, h: 0.4 };
     }
     return { w: 2.6, h: 0.6 };
@@ -3541,7 +3542,7 @@ function blockToBox(node, geo, cursorIn, report, measure) {
 
 /** Tags that resolve without being queried, so they must never reach the SELECT. */
 const NON_FIELD_TAGS =
-    /^(Today|Now|PageNumber|TotalPages|RowNumber|RunningUser(\.[A-Za-z0-9_]+)?|SUM|COUNT|AVG|MIN|MAX|IF|ELSE)/i;
+    /^(Today|Now|PageNumber|TotalPages|PageTotal|RowNumber|RunningUser(\.[A-Za-z0-9_]+)?|SUM|COUNT|AVG|MIN|MAX|IF|ELSE)/i;
 
 /**
  * Matches a merge tag, capturing an optional structural prefix (#, /, ^, %) and the

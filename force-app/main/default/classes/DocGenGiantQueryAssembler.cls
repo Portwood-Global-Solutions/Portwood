@@ -25,6 +25,8 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
     // repeat-header row ({RepeatHeader} / Word's tblHeader). Reproduced in each chunk-break
     // table so the column headers reprint at the top of every page.
     private String theadHtml = '';
+    @TestVisible
+    private Map<String, Object> supplementalData;
 
     public DocGenGiantQueryAssembler(Id jobId, Id templateId, Id recordId, String giantRelationshipName) {
         this(jobId, templateId, recordId, giantRelationshipName, null, null, null);
@@ -52,6 +54,7 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
         this.childObjectName = childObjectName;
         this.lookupFieldName = lookupFieldName;
         this.whereClauseOverride = whereClauseOverride;
+        this.supplementalData = DocGenService.supplementalDataOverride;
     }
 
     public void execute(QueueableContext ctx) {
@@ -772,9 +775,9 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
                 fullMatches.add(m.group(0));
                 matchedPaths.add(path);
                 matchedFormats.add(m.group(2));
-                // Built-ins and {RunningUser.X} bypass schema validation; resolved separately.
+                // Built-ins, {RunningUser.X}, and {Input.X} (#707) bypass schema validation.
                 String upper = path.toUpperCase();
-                if (!builtins.contains(upper) && !upper.startsWith('RUNNINGUSER.')) {
+                if (!builtins.contains(upper) && !upper.startsWith('RUNNINGUSER.') && !upper.startsWith('INPUT.')) {
                     fieldPaths.add(path);
                 }
                 // {Field:currency:auto[=SourceField]} needs the currency source field
@@ -827,21 +830,45 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
                     }
                 }
             }
-            if (validFields.isEmpty()) {
-                return html;
+            Map<String, Object> inputData = DocGenService.supplementalDataOverride != null
+                ? DocGenService.supplementalDataOverride
+                : this.supplementalData;
+            if (inputData != null && fieldMap != null) {
+                if (fieldMap.containsKey('input')) {
+                    throw new DocGenException(
+                        'Additional Merge Data uses the reserved {Input.*} namespace, which conflicts with an existing "Input" field or relationship on ' +
+                            baseObj +
+                            '.'
+                    );
+                }
+                for (Schema.SObjectField sof : fieldMap.values()) {
+                    if (
+                        sof.getDescribe().getRelationshipName() != null &&
+                        sof.getDescribe().getRelationshipName().equalsIgnoreCase('Input')
+                    ) {
+                        throw new DocGenException(
+                            'Additional Merge Data uses the reserved {Input.*} namespace, which conflicts with an existing "Input" field or relationship on ' +
+                                baseObj +
+                                '.'
+                        );
+                    }
+                }
             }
 
-            String soql =
-                'SELECT ' +
-                String.join(validFields, ', ') +
-                ' FROM ' +
-                String.escapeSingleQuotes(baseObj) +
-                ' WHERE Id = :recordId LIMIT 1';
-            List<SObject> recs = Database.query(soql, AccessLevel.USER_MODE);
-            if (recs.isEmpty()) {
-                return html;
+            SObject rec = null;
+            if (!validFields.isEmpty()) {
+                String soql =
+                    'SELECT ' +
+                    String.join(validFields, ', ') +
+                    ' FROM ' +
+                    String.escapeSingleQuotes(baseObj) +
+                    ' WHERE Id = :recordId LIMIT 1';
+                List<SObject> recs = Database.query(soql, AccessLevel.USER_MODE);
+                if (recs.isEmpty()) {
+                    return html;
+                }
+                rec = recs[0];
             }
-            SObject rec = recs[0];
 
             // Resolve + format each matched tag. For format-suffix tags we build a
             // 1-field data map and hand the tag to DocGenService.processXmlForTest
@@ -871,8 +898,24 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
                     }
                     html = html.replace(fullMatches.get(i), resolved);
                     continue;
+                } else if (upperPath.startsWith('INPUT.')) {
+                    // #707 — delegate {Input.X} to processXml so formatting and HTML escaping stay identical.
+                    String tag = String.isBlank(fmt) ? '{' + path + '}' : '{' + path + ':' + fmt + '}';
+                    String resolved = '';
+                    if (inputData != null) {
+                        try {
+                            resolved = DocGenService.processXmlForTest(
+                                tag,
+                                new Map<String, Object>{ 'Input' => inputData }
+                            );
+                        } catch (Exception inputErr) {
+                            resolved = '';
+                        }
+                    }
+                    html = html.replace(fullMatches.get(i), resolved);
+                    continue;
                 } else {
-                    if (!validFieldSet.contains(path)) {
+                    if (rec == null || !validFieldSet.contains(path)) {
                         continue;
                     }
                     try {

@@ -2,6 +2,7 @@ public without sharing class DocGenSignatureImmutability {
     private static final String AUDIT_DELETE_LOCK_MESSAGE = 'Signature audit records cannot be deleted after creation.';
     private static final String AUDIT_HASH_LOCK_MESSAGE = 'Document Hash (SHA-256) cannot be changed after it is filled.';
     private static final String AUDIT_IP_LOCK_MESSAGE = 'IP Address cannot be changed after it is recorded.';
+    private static final String AUDIT_CONSENT_LOCK_MESSAGE = 'Consent Text cannot be changed after it is recorded.';
     private static final String FILE_LOCK_MESSAGE = 'Signed document files are immutable after creation. Create a new signature request instead of editing, versioning, or deleting this file.';
     private static final String SNAPSHOT_LOCK_MESSAGE = 'Snapshot Hash cannot be changed after the signature request is finalized.';
     private static final String FROZEN_DOC_LOCK_MESSAGE = 'Frozen Document CV Id cannot be changed after the signature request is finalized.';
@@ -31,6 +32,9 @@ public without sharing class DocGenSignatureImmutability {
             }
             if (ipAddressChanged(audit, oldAudit)) {
                 audit.addError(AUDIT_IP_LOCK_MESSAGE);
+            }
+            if (consentTextChanged(audit, oldAudit)) {
+                audit.addError(AUDIT_CONSENT_LOCK_MESSAGE);
             }
         }
     }
@@ -161,6 +165,15 @@ public without sharing class DocGenSignatureImmutability {
             return true;
         }
         return audit.IP_Address__c != oldAudit.IP_Address__c;
+    }
+
+    // #719 — the consent text the signer agreed to is fixed once recorded. equals()
+    // because Apex's != on Strings ignores case, and a case change is still a change.
+    private static Boolean consentTextChanged(DocGen_Signature_Audit__c audit, DocGen_Signature_Audit__c oldAudit) {
+        if (oldAudit == null || String.isBlank(oldAudit.Consent_Text__c)) {
+            return false;
+        }
+        return !oldAudit.Consent_Text__c.equals(audit.Consent_Text__c);
     }
 
     private static Boolean isFinalized(DocGen_Signature_Request__c req) {

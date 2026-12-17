@@ -20,6 +20,11 @@
                 <default>false</default>
                 <label>PDF</label>
             </value>
+            <value>
+                <fullName>HTML</fullName>
+                <default>false</default>
+                <label>HTML (.html)</label>
+            </value>
         </valueSetDefinition>
     </valueSet>
 </CustomField>

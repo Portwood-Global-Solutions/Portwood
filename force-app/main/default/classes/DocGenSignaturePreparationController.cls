@@ -548,7 +548,7 @@ global with sharing class DocGenSignaturePreparationController {
                 String.isBlank(key) ||
                 !fieldKeys.add(key) ||
                 !recipientKeys.contains(owner) ||
-                !new Set<String>{ 'Full', 'Initials', 'Date', 'DatePick' }.contains(type) ||
+                !new Set<String>{ 'Full', 'Initials', 'Date', 'DatePick', 'Title' }.contains(type) ||
                 pageNumber == null ||
                 pageNumber < 1 ||
                 pageNumber > pages.size()

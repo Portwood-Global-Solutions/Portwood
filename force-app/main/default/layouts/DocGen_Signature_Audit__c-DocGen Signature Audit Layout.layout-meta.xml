@@ -50,6 +50,10 @@
                 <field>Consent_Captured__c</field>
             </layoutItems>
             <layoutItems>
+                <behavior>Readonly</behavior>
+                <field>Consent_Text__c</field>
+            </layoutItems>
+            <layoutItems>
                 <behavior>Edit</behavior>
                 <field>Verification_Method__c</field>
             </layoutItems>
