@@ -1587,6 +1587,22 @@ public with sharing class DocGenBulkController {
     @AuraEnabled
     public static JobActions getJobActions(Id jobId) {
         try {
+            // Per-field FLS check, then SYSTEM_MODE (sharing still applies: the class is
+            // `with sharing`). WITH USER_MODE drops namespaced fields in the package build
+            // org and fails with "No such column" (see DocGenFlsGuard).
+            DocGenFlsGuard.assertAccessible(
+                DocGen_Job__c.sObjectType,
+                new Set<String>{
+                    'OwnerId',
+                    'CreatedById',
+                    'Status__c',
+                    'Parent_Record_Id__c',
+                    'Browser_Merge__c',
+                    'Total_Records__c',
+                    'Success_Count__c',
+                    'Error_Count__c'
+                }
+            );
             /* code-analyzer-suppress ApexFlsViolation */
             List<DocGen_Job__c> jobs = [
                 SELECT
@@ -1600,7 +1616,7 @@ public with sharing class DocGenBulkController {
                     Error_Count__c
                 FROM DocGen_Job__c
                 WHERE Id = :jobId
-                WITH USER_MODE
+                WITH SYSTEM_MODE
                 LIMIT 1
             ];
             JobActions actions = new JobActions();
