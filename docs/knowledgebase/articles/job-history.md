@@ -11,8 +11,30 @@ Open **Portwood → Bulk Generation** and its job-history area. Open the job to 
 | **Completed**             | Review the files and counts                                         |
 | **Completed with Errors** | Read the errors and identify which records still need work          |
 | **Failed**                | Read the error before starting another run                          |
+| **Cancelled**             | Someone stopped the job; its generated documents were deleted       |
 
 ![The practice bulk job completed with three successful records and zero errors](docs/images/userguide/v3.60/bulk-completed.png)
+
+#### Act from the job record
+
+Add **Portwood Job Actions** to the Portwood Job record page once:
+
+1. Open any Portwood Job record.
+2. Choose the gear icon, then **Edit Page**.
+3. Drag **Portwood Job Actions** onto the page.
+4. Choose **Save**, then **Activate**.
+
+The component shows only the actions that apply to the job:
+
+- **Download merged PDF** when every PDF of a browser merge is ready, for the person who started the job.
+- **Retry missing PDFs** when some browser-merge PDFs failed.
+- **Cancel Job** while the job is running, for the person who started it and for Portwood administrators.
+
+It refreshes while the job runs.
+
+#### Cancel a job
+
+Cancel stops the job and deletes every document it generated, including documents saved to records. A cancelled job cannot be restarted or retried. See [Make documents for many records](#bulk-generation).
 
 #### Check a partially successful job
 

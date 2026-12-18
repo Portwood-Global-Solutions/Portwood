@@ -15,18 +15,22 @@
     const idPattern = /^[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?$/;
     const versionPattern = /^068[A-Za-z0-9]{15}$/;
     const number = new Intl.NumberFormat();
-    const maxSourceBytes = 1024 * 1024;
     const maxBatchSources = 16;
+    const heading = document.querySelector('h1');
     let worker;
     let revision;
     let finishedFile;
+
+    function isWordJob() {
+        return revision && revision.outputFormat === 'Word';
+    }
 
     function call(action, ...args) {
         return new Promise((resolve, reject) => {
             Visualforce.remoting.Manager.invokeAction(action, ...args, (result, event) => {
                 if (event.status) resolve(result);
                 else reject(new Error('Salesforce could not verify access to this bulk PDF.'));
-            }, { buffer: false, escape: false, timeout: 30000 });
+            }, { buffer: false, escape: false, timeout: action === page.dataset.sources ? 120000 : 30000 });
         });
     }
 
@@ -45,28 +49,38 @@
         try {
             const result = await call(page.dataset.describe, jobId);
             if (!result || !result.ready || typeof result.revisionKey !== 'string' || !result.revisionKey ||
-                !Number.isSafeInteger(result.totalSources) || result.totalSources < 1) {
-                throw new Error('This bulk job does not have a completed combined PDF to prepare.');
+                !Number.isSafeInteger(result.totalSources) || result.totalSources < 1 ||
+                !Number.isSafeInteger(result.maxBatchBytes) || result.maxBatchBytes < 1 ||
+                !Number.isSafeInteger(result.maxSourceBytes) || result.maxSourceBytes < result.maxBatchBytes) {
+                throw new Error('This bulk job does not have a completed combined document to prepare.');
             }
             revision = result;
+            const word = isWordJob();
+            const docLabel = word ? 'Word document' : 'PDF';
+            const pluralLabel = word ? 'source Word documents' : 'source PDFs';
+            if (heading) heading.textContent = word ? 'Download combined Word document' : 'Download combined PDF';
+            document.title = word ? 'Download combined Word document' : 'Download combined PDF';
+            start.textContent = word ? 'Prepare Word document' : 'Prepare PDF';
+            download.textContent = word ? 'Download Word (.docx)' : 'Download PDF';
+
             page.dataset.totalSources = result.totalSources;
             progress.max = result.totalSources;
-            details.textContent = `${number.format(result.totalSources)} source PDFs`;
+            details.textContent = `${number.format(result.totalSources)} ${pluralLabel}`;
             details.hidden = false;
             if (window.self !== window.top) {
                 const target = new URL(window.location.pathname, window.location.origin);
                 target.searchParams.set('jobId', jobId);
                 newTab.href = target.href;
                 newTab.hidden = false;
-                update('unsupported', 'Open this page in its own tab to prepare the combined PDF.');
+                update('unsupported', `Open this page in its own tab to prepare the combined ${docLabel}.`);
                 return;
             }
             if (typeof navigator.storage?.getDirectory !== 'function' || typeof Worker !== 'function' || !crypto.subtle) {
-                update('unsupported', 'Use an up-to-date desktop Chrome or Edge browser to prepare this PDF.');
+                update('unsupported', `Use an up-to-date desktop Chrome or Edge browser to prepare this ${docLabel}.`);
                 return;
             }
             if (!idPattern.test(page.dataset.owner)) throw new Error('The Salesforce user could not be verified.');
-            update('ready', 'Ready to prepare your combined PDF.');
+            update('ready', `Ready to prepare your combined ${docLabel}.`);
         } catch (error) {
             update('error', error.message);
         }
@@ -82,13 +96,14 @@
 
     function validFile(entry) {
         return entry && versionPattern.test(entry.versionId) && Number.isSafeInteger(entry.ordinal) &&
-            Number.isSafeInteger(entry.bytes) && entry.bytes > 0 && entry.bytes <= maxSourceBytes &&
+            Number.isSafeInteger(entry.bytes) && entry.bytes > 0 && entry.bytes <= revision.maxSourceBytes &&
             /^[a-f0-9]{32}$/i.test(entry.checksum);
     }
 
     async function readSources(entries) {
         if (!Array.isArray(entries) || entries.length === 0 || entries.length > maxBatchSources ||
-            entries.some(entry => !validFile(entry)) || entries.reduce((size, entry) => size + entry.bytes, 0) > maxSourceBytes) {
+            entries.some(entry => !validFile(entry)) ||
+            (entries.length > 1 && entries.reduce((size, entry) => size + entry.bytes, 0) > revision.maxBatchBytes)) {
             throw new Error('A source batch has an invalid File version, size, or checksum.');
         }
         const ordinals = entries.map(entry => entry.ordinal);
@@ -138,18 +153,20 @@
             progress.value = stats.sourcesAppended;
             for (const [key, value] of Object.entries(stats)) page.dataset[key] = value;
         }
+        const pluralLabel = isWordJob() ? 'source Word documents' : 'source PDFs';
         if (message.stage === 'running') {
-            update('working', `Prepared ${number.format(stats.sourcesAppended)} of ${number.format(revision.totalSources)} source PDFs.`);
+            update('working', `Prepared ${number.format(stats.sourcesAppended)} of ${number.format(revision.totalSources)} ${pluralLabel}.`);
         } else if (message.stage === 'paused') {
             start.textContent = 'Resume';
-            update('paused', `Paused after ${number.format(stats.sourcesCommitted)} source PDFs.`);
+            update('paused', `Paused after ${number.format(stats.sourcesCommitted)} ${pluralLabel}.`);
             endWorker(client);
         } else if (message.stage === 'complete') {
             finishedFile = message.output;
-            update('complete', `Ready to download ${number.format(stats.pages)} pages.`);
+            const unit = isWordJob() ? 'documents' : 'pages';
+            update('complete', `Ready to download ${number.format(stats.pages)} ${unit}.`);
             endWorker(client);
         } else if (message.stage === 'error') {
-            update('error', message.message || 'The combined PDF could not be prepared.');
+            update('error', message.message || `The combined ${isWordJob() ? 'Word document' : 'PDF'} could not be prepared.`);
             endWorker(client);
         }
     }
@@ -183,23 +200,27 @@
     async function savePdf() {
         download.disabled = true;
         try {
+            const word = isWordJob();
+            const docLabel = word ? 'Word document' : 'PDF';
             const checked = await call(page.dataset.describe, jobId);
-            if (!checked?.ready || checked.revisionKey !== revision.revisionKey) throw new Error('This bulk PDF revision is unavailable.');
+            if (!checked?.ready || checked.revisionKey !== revision.revisionKey) throw new Error(`This bulk ${docLabel} revision is unavailable.`);
             const root = await navigator.storage.getDirectory();
             const directory = await root.getDirectoryHandle(finishedFile.directory);
             const handle = await directory.getFileHandle(finishedFile.name);
             const file = await handle.getFile();
-            if (file.size !== finishedFile.bytes) throw new Error('The saved PDF does not match the finished revision.');
-            const name = String(checked.filename || 'Portwood combined PDF').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_');
+            if (file.size !== finishedFile.bytes) throw new Error(`The saved ${docLabel} does not match the finished revision.`);
+            const ext = word ? '.docx' : '.pdf';
+            const fallbackName = word ? 'Portwood combined Word' : 'Portwood combined PDF';
+            const name = String(checked.filename || fallbackName).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_');
             const url = URL.createObjectURL(file);
             const anchor = document.createElement('a');
             anchor.href = url;
-            anchor.download = name.toLowerCase().endsWith('.pdf') ? name : name + '.pdf';
+            anchor.download = name.toLowerCase().endsWith(ext) ? name : name + ext;
             document.body.appendChild(anchor);
             anchor.click();
             anchor.remove();
             window.setTimeout(() => URL.revokeObjectURL(url), 120000);
-            status.textContent = 'PDF sent to Downloads.';
+            status.textContent = `${docLabel} sent to Downloads.`;
         } catch (error) {
             status.textContent = error.message;
         } finally {

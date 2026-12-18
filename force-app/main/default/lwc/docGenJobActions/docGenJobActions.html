@@ -1,0 +1,48 @@
+<template>
+    <lightning-card title="Job Actions" icon-name="standard:document">
+        <div class="slds-var-p-horizontal_medium">
+            <template lwc:if={errorMessage}>
+                <p class="slds-text-color_error slds-text-body_small">{errorMessage}</p>
+            </template>
+            <template lwc:elseif={hasActions}>
+                <div class="slds-grid slds-wrap slds-gutters_x-small">
+                    <template lwc:if={actions.downloadReady}>
+                        <div class="slds-col slds-var-m-bottom_x-small">
+                            <lightning-button
+                                label="Download merged PDF"
+                                icon-name="utility:download"
+                                variant="brand"
+                                onclick={handleDownload}
+                                disabled={isBusy}
+                            ></lightning-button>
+                        </div>
+                    </template>
+                    <template lwc:if={actions.retryReady}>
+                        <div class="slds-col slds-var-m-bottom_x-small">
+                            <lightning-button
+                                label="Retry missing PDFs"
+                                icon-name="utility:refresh"
+                                onclick={handleRetry}
+                                disabled={isBusy}
+                            ></lightning-button>
+                        </div>
+                    </template>
+                    <template lwc:if={actions.canCancel}>
+                        <div class="slds-col slds-var-m-bottom_x-small">
+                            <lightning-button
+                                label="Cancel Job"
+                                icon-name="utility:close"
+                                variant="destructive"
+                                onclick={handleCancel}
+                                disabled={isBusy}
+                            ></lightning-button>
+                        </div>
+                    </template>
+                </div>
+            </template>
+            <template lwc:elseif={loaded}>
+                <p class="slds-text-color_weak slds-text-body_small">{emptyMessage}</p>
+            </template>
+        </div>
+    </lightning-card>
+</template>

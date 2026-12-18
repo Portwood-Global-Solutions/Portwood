@@ -1,4 +1,6 @@
-public with sharing class DocGenBatch implements Database.Batchable<SObject>, Database.Stateful, Database.AllowsCallouts {
+// Database.RaisesPlatformEvents (#728): a chunk stopped by an error Apex can't catch
+// publishes a BatchApexErrorEvent with its record Ids; see DocGenBatchFailureLog.
+public with sharing class DocGenBatch implements Database.Batchable<SObject>, Database.Stateful, Database.AllowsCallouts, Database.RaisesPlatformEvents {
     public Id jobId;
     public Id templateId;
     public String baseObject;
@@ -39,6 +41,17 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
     private Integer oversizedOverflowCount = 0;
     @TestVisible
     private static final Integer MAX_FALLBACK_RECORDS = 100;
+
+    // #728: lines DocGenBatchFailureLog wrote for chunks Salesforce stopped. Those
+    // failures never reach errorLog, so they are read back from the job before each
+    // log write; otherwise the write would erase them.
+    private List<String> platformFailureLines = new List<String>();
+    private Integer platformFailureRecords = 0;
+
+    // Test-only: stop execute() with an exception no record handler catches, the way
+    // a heap LimitException does, so tests can drive the BatchApexErrorEvent path.
+    @TestVisible
+    private static Boolean failChunkForTest = false;
 
     // Bulk data cache — populated in start(), read in execute()
     public Id dataCacheCvId;
@@ -210,8 +223,17 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
     }
 
     public Database.QueryLocator start(Database.BatchableContext bc) {
-        // Update Status to Processing
-        update new DocGen_Job__c(Id = jobId, Status__c = 'Processing'); // NOPMD ApexCRUDViolation — package-internal; CRUD controlled by permission sets
+        // Cancelled while still queued: run no records and keep the Cancelled status.
+        if (DocGenJobCancel.isCancelled(jobId)) {
+            return Database.getQueryLocator([SELECT Id FROM DocGen_Job__c WHERE Id = NULL WITH SYSTEM_MODE]);
+        }
+        // Update Status to Processing. The Apex job Id lets DocGenBatchFailureLog find
+        // this job from a BatchApexErrorEvent (#728).
+        update new DocGen_Job__c(
+            Id = jobId,
+            Status__c = 'Processing',
+            Batch_Apex_Job_Id__c = bc == null ? null : bc.getJobId()
+        ); // NOPMD ApexCRUDViolation — package-internal; CRUD controlled by permission sets
 
         // Validate object name against Schema to prevent injection
         if (Schema.getGlobalDescribe().get(baseObject) == null) {
@@ -474,8 +496,15 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
         // this scope's DML even when its in-memory counters have already advanced.
         if (bc != null) {
             DocGen_Job__c progress = readCommittedProgress();
+            if (progress.Status__c == DocGenJobCancel.CANCELLED) {
+                stopForCancel(bc.getJobId());
+                return;
+            }
             successCount = progress.Success_Count__c == null ? 0 : progress.Success_Count__c.intValue();
             failCount = progress.Error_Count__c == null ? 0 : progress.Error_Count__c.intValue();
+        }
+        if (Test.isRunningTest() && failChunkForTest) {
+            throw new DocGenException('Test: chunk stopped before any record was logged');
         }
 
         // Lazy-load cache from ContentVersion if Stateful string was lost
@@ -594,12 +623,19 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
         }
 
         // Update Job record incrementally for real-time progress tracking
+        keepPlatformFailures();
         update new DocGen_Job__c( // NOPMD ApexCRUDViolation — package-internal; CRUD controlled by permission sets
             Id = jobId,
             Success_Count__c = successCount,
             Error_Count__c = failCount,
             Error_Log__c = buildErrorLog()
         );
+
+        // Cancelled while this chunk was rendering: its files were saved after the
+        // cancel, so queue the cleanup again to remove them too.
+        if (bc != null && DocGenJobCancel.isCancelled(jobId)) {
+            DocGenJobCleanup.start(jobId);
+        }
     }
 
     /**
@@ -647,7 +683,7 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
      */
     @TestVisible
     private String buildErrorLog() {
-        if (errorLog.isEmpty()) {
+        if (errorLog.isEmpty() && platformFailureLines.isEmpty()) {
             return null;
         }
         List<String> lines = new List<String>();
@@ -669,8 +705,9 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
                     ' more must be generated individually by hand.'
             );
         }
+        lines.addAll(platformFailureLines);
         lines.addAll(errorLog);
-        Integer extra = failCount - errorLog.size();
+        Integer extra = failCount - errorLog.size() - platformFailureRecords;
         if (extra > 0) {
             lines.add('… and ' + extra + ' more failure(s) not shown.');
         }
@@ -682,9 +719,48 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
         return log;
     }
 
+    /**
+     * #728: reads back the lines DocGenBatchFailureLog wrote for chunks Salesforce
+     * stopped, so the next log write keeps them. Locks the job row until this
+     * transaction commits; the event handler takes the same lock, so whichever writes
+     * second sees the other's lines.
+     */
+    @TestVisible
+    private void keepPlatformFailures() {
+        platformFailureLines = new List<String>();
+        platformFailureRecords = 0;
+        List<DocGen_Job__c> jobs = [
+            SELECT Error_Log__c
+            FROM DocGen_Job__c
+            WHERE Id = :jobId
+            WITH SYSTEM_MODE
+            FOR UPDATE
+        ];
+        if (jobs.isEmpty() || String.isBlank(jobs[0].Error_Log__c)) {
+            return;
+        }
+        for (String line : jobs[0].Error_Log__c.split('\n')) {
+            if (line.contains(DocGenBatchFailureLog.MARKER)) {
+                platformFailureLines.add(line);
+                platformFailureRecords += line.substringBefore(DocGenBatchFailureLog.MARKER).split(',').size();
+            }
+        }
+    }
+
+    /**
+     * The job was cancelled (DocGenJobCancel): abort the batch so no further chunk
+     * runs, and queue the deletion of every file this job generated (DocGenJobCleanup).
+     */
+    private void stopForCancel(Id batchJobId) {
+        DocGenJobCleanup.start(jobId);
+        if (batchJobId != null) {
+            DocGenJobCancel.abortQuietly(String.valueOf(batchJobId));
+        }
+    }
+
     private DocGen_Job__c readCommittedProgress() {
         return [
-            SELECT Success_Count__c, Error_Count__c, Total_Records__c
+            SELECT Status__c, Success_Count__c, Error_Count__c, Total_Records__c
             FROM DocGen_Job__c
             WHERE Id = :jobId
             WITH SYSTEM_MODE
@@ -766,6 +842,12 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
      * @param bc The batch context provided by the platform
      */
     public void finish(Database.BatchableContext bc) {
+        // Cancelled: keep the Cancelled status, chain nothing, and delete what was generated.
+        if (DocGenJobCancel.isCancelled(jobId)) {
+            DocGenJobCleanup.start(jobId);
+            return;
+        }
+        keepPlatformFailures();
         String finalErrorLog = buildErrorLog();
         if (bc != null) {
             AsyncApexJob batchJob = [

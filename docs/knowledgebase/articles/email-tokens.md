@@ -2,7 +2,7 @@ Signing-email tokens belong to the **Email Templates** editor. They are not the 
 
 #### Choose the email before choosing a token
 
-Open **Portwood → Email Templates**, pick the **Brand**, then the email type. The editor offers these insertable tokens for each type:
+Open **Portwood → Email Templates**, pick the **Brand**, then the email type. Under **Merge tokens for this email**, the editor lists clickable token badges for that email type along with inline guidance showing widget tokens (`{ActionButton}`, `{DocumentInfo}`, `{SecurityNote}`, `{VerificationCode}`) and, when **Layout** is **Full custom HTML**, branding tokens (`{CompanyName}`, `{BrandColor}`). The editor offers these insertable tokens for each type:
 
 | Email                     | Editor tokens                                                                                                                                                                                           |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

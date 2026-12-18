@@ -94,7 +94,9 @@ global with sharing class DocGenChartCvReaper implements Schedulable { // NOPMD 
             for (DocGen_Job__c j : [
                 SELECT Id
                 FROM DocGen_Job__c
-                WHERE Id IN :partJobIds AND Status__c NOT IN ('Completed', 'Completed with Errors', 'Failed')
+                WHERE
+                    Id IN :partJobIds
+                    AND Status__c NOT IN ('Completed', 'Completed with Errors', 'Failed', 'Cancelled')
                 WITH SYSTEM_MODE
             ]) {
                 liveJobIds.add(j.Id);

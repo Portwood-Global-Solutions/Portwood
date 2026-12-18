@@ -176,7 +176,7 @@ export default class DocGenTemplateSignatureSender extends NavigationMixin(Light
         if (!this.detectedPlacements || this.detectedPlacements.length === 0) return [];
         const roleMap = {};
         for (const p of this.detectedPlacements) {
-            if (!roleMap[p.role]) roleMap[p.role] = { Full: 0, Initials: 0, Date: 0, DatePick: 0 };
+            if (!roleMap[p.role]) roleMap[p.role] = { Full: 0, Initials: 0, Date: 0, DatePick: 0, Title: 0 };
             roleMap[p.role][p.placementType] = (roleMap[p.role][p.placementType] || 0) + 1;
         }
         const result = [];
@@ -187,6 +187,7 @@ export default class DocGenTemplateSignatureSender extends NavigationMixin(Light
             if (c.Initials > 0) parts.push(c.Initials + ' initial' + (c.Initials > 1 ? 's' : ''));
             if (c.Date > 0) parts.push(c.Date + ' date' + (c.Date > 1 ? 's' : ''));
             if (c.DatePick > 0) parts.push(c.DatePick + ' date picker' + (c.DatePick > 1 ? 's' : ''));
+            if (c.Title > 0) parts.push(c.Title + ' title' + (c.Title > 1 ? 's' : ''));
             result.push({ role, summary: parts.join(', ') || '1 signature' });
         }
         return result;
@@ -340,7 +341,7 @@ export default class DocGenTemplateSignatureSender extends NavigationMixin(Light
             }
 
             // Build placement summary string
-            const counts = { Full: 0, Initials: 0, Date: 0, DatePick: 0 };
+            const counts = { Full: 0, Initials: 0, Date: 0, DatePick: 0, Title: 0 };
             for (const p of placements || []) {
                 counts[p.placementType] = (counts[p.placementType] || 0) + 1;
             }
@@ -349,6 +350,7 @@ export default class DocGenTemplateSignatureSender extends NavigationMixin(Light
             if (counts.Initials > 0) parts.push(counts.Initials + ' initial' + (counts.Initials > 1 ? 's' : ''));
             if (counts.Date > 0) parts.push(counts.Date + ' date' + (counts.Date > 1 ? 's' : ''));
             if (counts.DatePick > 0) parts.push(counts.DatePick + ' date picker' + (counts.DatePick > 1 ? 's' : ''));
+            if (counts.Title > 0) parts.push(counts.Title + ' title' + (counts.Title > 1 ? 's' : ''));
             const placementSummary = parts.length > 0 ? parts.join(', ') : 'No signature placements detected';
 
             // Re-check selectedTemplates after the await — defense-in-depth in case

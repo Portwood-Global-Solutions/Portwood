@@ -22,13 +22,13 @@ Uploaded PDFs use **sequential** signing: the second person waits for the first,
 
 1. In **Assign fields to**, select the recipient.
 2. Choose **Signature**, then click the PDF where that person's signature belongs.
-3. Add **Initials**, **Date signed**, or **Date picker** fields if needed.
+3. Add **Initials**, **Date signed**, **Date picker**, or **Title** fields if needed.
 4. Repeat for every recipient.
 5. Use the page controls to inspect every PDF page.
 
 Drag a field to move it. Select it to change **Width** and **Height**, move it with arrow keys, or remove it. Every recipient needs at least one Signature field. Keep all fields inside their pages; the request supports up to **100 fields**.
 
-**Date signed** fills automatically. **Date picker** asks the signer to choose a date.
+**Date signed** fills automatically. **Date picker** asks the signer to choose a date. **Title** asks the signer to type their title or role as plain text.
 
 ![PDF preparation shows fields assigned to Jordan Rivera and placed on the document](docs/images/userguide/v3.60/signature-fields.png)
 
@@ -38,11 +38,11 @@ Click **Review request**. Check the document, assigned people, positions, title,
 
 Choose delivery:
 
-| Delivery                          | What happens                                                                                                                                |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Delivery                          | What happens                                                                                                                                                                                                                                       |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Preview signing in Salesforce** | Creates an actual practice request whose signing links require Salesforce login. Authenticated signing requires a Portwood site license. This route suppresses invitation, reminder and completion emails. [Signing license guide](#user-licenses) |
-| **Create public signing links**   | Creates external signing links through your configured public site                                                                          |
-| **Email invitations**             | Sends invitations through your configured site and sender, in signing order                                                                 |
+| **Create public signing links**   | Creates external signing links through your configured public site                                                                                                                                                                                 |
+| **Email invitations**             | Sends invitations through your configured site and sender, in signing order                                                                                                                                                                        |
 
 The internal preview is useful for learning in a test org. Completing it still creates a signed file on the record.
 

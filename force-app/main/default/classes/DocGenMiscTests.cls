@@ -537,6 +537,86 @@ private class DocGenMiscTests {
         System.assertEquals(0, linkCount, 'Document must NOT be linked when saveToRecord=false');
     }
 
+    @IsTest
+    static void testFlowAction_jsonData_saveToRecord_true_withoutRecordId_failsCleanly() {
+        TestDataFactory.attachRealDocxToTestTemplate();
+        DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+
+        DocGenFlowAction.Request req = new DocGenFlowAction.Request();
+        req.templateId = tpl.Id;
+        req.jsonData = '{"Name":"Repro Co"}';
+        req.saveToRecord = true;
+        req.recordId = null;
+
+        Integer beforeCvCount = [SELECT COUNT() FROM ContentVersion];
+        Test.startTest();
+        List<DocGenFlowAction.Response> responses = DocGenFlowAction.generateDocument(
+            new List<DocGenFlowAction.Request>{ req }
+        );
+        Test.stopTest();
+
+        System.assertEquals(1, responses.size());
+        System.assertEquals(
+            false,
+            responses[0].success,
+            'Blank recordId with saveToRecord=true must return success=false'
+        );
+        System.assert(
+            responses[0].errorMessage != null && responses[0].errorMessage.contains('Record ID'),
+            'Error message must name Record ID: ' + responses[0].errorMessage
+        );
+        System.assertEquals(null, responses[0].contentDocumentId, 'Must not render a file when validation fails');
+        System.assertEquals(beforeCvCount, [SELECT COUNT() FROM ContentVersion], 'No ContentVersion should be created');
+    }
+
+    @IsTest
+    static void testFlowAction_jsonData_saveToRecord_true_withoutRecordId_bulkIsolatesFailure() {
+        TestDataFactory.attachRealDocxToTestTemplate();
+        DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+        Account acc = TestDataFactory.getTestAccount();
+
+        DocGenFlowAction.Request invalidReq = new DocGenFlowAction.Request();
+        invalidReq.templateId = tpl.Id;
+        invalidReq.jsonData = '{"Name":"Invalid Row"}';
+        invalidReq.saveToRecord = true;
+        invalidReq.recordId = null;
+
+        DocGenFlowAction.Request validReq = new DocGenFlowAction.Request();
+        validReq.templateId = tpl.Id;
+        validReq.jsonData = '{"Name":"Valid Row"}';
+        validReq.saveToRecord = true;
+        validReq.recordId = acc.Id;
+
+        Test.startTest();
+        List<DocGenFlowAction.Response> responses = DocGenFlowAction.generateDocument(
+            new List<DocGenFlowAction.Request>{ invalidReq, validReq }
+        );
+        Test.stopTest();
+
+        System.assertEquals(2, responses.size());
+        System.assertEquals(false, responses[0].success, 'Invalid request should fail cleanly');
+        System.assert(
+            responses[0].errorMessage != null && responses[0].errorMessage.contains('Record ID'),
+            'Invalid request should explain Record ID requirement: ' + responses[0].errorMessage
+        );
+        System.assertEquals(
+            true,
+            responses[1].success,
+            'Valid sibling request must still succeed: ' + responses[1].errorMessage
+        );
+        System.assertNotEquals(
+            null,
+            responses[1].contentDocumentId,
+            'Valid sibling should still return ContentDocumentId'
+        );
+        Integer linkCount = [
+            SELECT COUNT()
+            FROM ContentDocumentLink
+            WHERE LinkedEntityId = :acc.Id AND ContentDocumentId = :responses[1].contentDocumentId
+        ];
+        System.assert(linkCount > 0, 'Valid sibling document should still attach to its record');
+    }
+
     // Regression: GitHub #90 — standard recordId path (no JSON Data) must honor saveToRecord=false.
     @IsTest
     static void testFlowAction_recordId_saveToRecord_false_doesNotAttach() {
@@ -605,6 +685,153 @@ private class DocGenMiscTests {
             responses[0].errorMessage != null && responses[0].errorMessage.contains('object'),
             'Should reject array roots, got: ' + responses[0].errorMessage
         );
+    }
+
+    @IsTest
+    static void testFlowAction_additionalDataJson_supplementsRecordDataAndTitle() {
+        Account acc = TestDataFactory.getTestAccount();
+        acc.Industry = 'Technology';
+        update acc;
+        Contact con = new Contact(FirstName = 'Asha', LastName = 'Verma', AccountId = acc.Id);
+        insert con;
+
+        DocGen_Template__c tpl = new DocGen_Template__c(
+            Name = 'Additional Data Test',
+            Type__c = 'HTML',
+            Output_Format__c = 'PDF',
+            Base_Object_API__c = 'Account',
+            Query_Config__c = 'Name, Industry, (SELECT LastName FROM Contacts)',
+            Document_Title_Format__c = '{Name}-{Input.DocLabel}'
+        );
+        insert tpl;
+        String htmlBody =
+            '<html><body>' +
+            '<h1>{Input.DocLabel}</h1>' +
+            '<p>{Name}|{Industry}|{Input.Count}|{Input.IsRush}|{Input.Nullable}</p>' +
+            '<ul>{#Contacts}<li>{LastName}:{~Tag}{Input.DocLabel}{/Tag}</li>{/Contacts}</ul>' +
+            '</body></html>';
+        DocGenController.saveHtmlTemplateBody(tpl.Id, 'additional.html', htmlBody);
+
+        String extraJson = '{"DocLabel":"ExecutiveBrief","Count":7,"IsRush":true,"Nullable":null}';
+
+        DocGenFlowAction.Request req = new DocGenFlowAction.Request();
+        req.templateId = tpl.Id;
+        req.recordId = acc.Id;
+        req.saveToRecord = false;
+        req.additionalDataJson = extraJson;
+
+        Test.startTest();
+        List<DocGenFlowAction.Response> responses = DocGenFlowAction.generateDocument(
+            new List<DocGenFlowAction.Request>{ req }
+        );
+        // Also verify merged HTML content via generateHtmlForRecord + supplementalDataOverride
+        DocGenService.supplementalDataOverride = DocGenService.parseAdditionalDataJson(extraJson);
+        String mergedHtml = DocGenService.generateHtmlForRecord(tpl.Id, acc.Id, null);
+        Test.stopTest();
+
+        System.assertEquals(null, DocGenService.supplementalDataOverride, 'Static override must clear after merge');
+        System.assertEquals(true, responses[0].success, 'Should succeed: ' + responses[0].errorMessage);
+        ContentVersion cv = [
+            SELECT Title
+            FROM ContentVersion
+            WHERE Id = :responses[0].contentVersionId
+            LIMIT 1
+        ];
+        System.assertEquals(acc.Name + '-ExecutiveBrief', cv.Title, 'Document title must resolve {Input.DocLabel}');
+        System.assert(mergedHtml.contains('<h1>ExecutiveBrief</h1>'), 'Parent {Input.DocLabel} should render');
+        System.assert(
+            mergedHtml.contains(acc.Name + '|Technology|7|true|'),
+            'Queried fields and scalar Input values must render together: ' + mergedHtml
+        );
+        System.assert(
+            mergedHtml.contains('<li>Verma:ExecutiveBrief</li>'),
+            'Root anchor {~Tag}{Input.DocLabel}{/Tag} inside child loop must resolve: ' + mergedHtml
+        );
+    }
+
+    @IsTest
+    static void testFlowAction_additionalDataJson_combinesWithJsonDataAndIsolatesBatch() {
+        TestDataFactory.attachRealDocxToTestTemplate();
+        DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+        tpl.Document_Title_Format__c = '{Name}-{Input.DocLabel}';
+        update tpl;
+
+        DocGenFlowAction.Request req1 = new DocGenFlowAction.Request();
+        req1.templateId = tpl.Id;
+        req1.jsonData = '{"Name":"CustomCo","Amount":500}';
+        req1.additionalDataJson = '{"DocLabel":"BoardDeck"}';
+
+        DocGenFlowAction.Request req2 = new DocGenFlowAction.Request();
+        req2.templateId = tpl.Id;
+        req2.jsonData = '{"Name":"PlainCo","Amount":100}';
+
+        Test.startTest();
+        List<DocGenFlowAction.Response> responses = DocGenFlowAction.generateDocument(
+            new List<DocGenFlowAction.Request>{ req1, req2 }
+        );
+        Test.stopTest();
+
+        System.assertEquals(true, responses[0].success, 'req1 failed: ' + responses[0].errorMessage);
+        System.assertEquals(true, responses[1].success, 'req2 failed: ' + responses[1].errorMessage);
+
+        Map<Id, ContentVersion> cvById = new Map<Id, ContentVersion>(
+            [
+                SELECT Id, Title
+                FROM ContentVersion
+                WHERE Id IN :new List<Id>{ responses[0].contentVersionId, responses[1].contentVersionId }
+            ]
+        );
+        System.assertEquals('CustomCo-BoardDeck', cvById.get(responses[0].contentVersionId).Title);
+        System.assertEquals(
+            'PlainCo-',
+            cvById.get(responses[1].contentVersionId).Title,
+            'Second request in batch must not inherit first request supplemental data'
+        );
+        System.assertEquals(null, DocGenService.supplementalDataOverride);
+    }
+
+    @IsTest
+    static void testFlowAction_additionalDataJson_validationAndConflictErrors() {
+        TestDataFactory.attachRealDocxToTestTemplate();
+        DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+        Account acc = TestDataFactory.getTestAccount();
+
+        List<String> badPayloads = new List<String>{
+            '{bad json',
+            '[1,2,3]',
+            '{"Items":["a","b"]}',
+            '{"Nested":{"Key":"Val"}}'
+        };
+        for (String payload : badPayloads) {
+            DocGenFlowAction.Request badReq = new DocGenFlowAction.Request();
+            badReq.templateId = tpl.Id;
+            badReq.recordId = acc.Id;
+            badReq.saveToRecord = false;
+            badReq.additionalDataJson = payload;
+
+            List<DocGenFlowAction.Response> res = DocGenFlowAction.generateDocument(
+                new List<DocGenFlowAction.Request>{ badReq }
+            );
+            System.assertEquals(false, res[0].success, 'Payload should fail cleanly: ' + payload);
+            System.assertNotEquals(null, res[0].errorMessage, 'Error message required for: ' + payload);
+            System.assertEquals(null, DocGenService.supplementalDataOverride, 'Static override must be cleared');
+        }
+
+        // Case-insensitive reserved 'Input' collision inside caller dataMap
+        DocGenFlowAction.Request conflictReq = new DocGenFlowAction.Request();
+        conflictReq.templateId = tpl.Id;
+        conflictReq.jsonData = '{"Name":"Acme","input":{"DocLabel":"Existing"}}';
+        conflictReq.additionalDataJson = '{"DocLabel":"Override"}';
+
+        List<DocGenFlowAction.Response> conflictRes = DocGenFlowAction.generateDocument(
+            new List<DocGenFlowAction.Request>{ conflictReq }
+        );
+        System.assertEquals(false, conflictRes[0].success, 'Reserved Input key conflict must fail');
+        System.assert(
+            conflictRes[0].errorMessage != null && conflictRes[0].errorMessage.contains('Input'),
+            'Error should mention reserved Input namespace: ' + conflictRes[0].errorMessage
+        );
+        System.assertEquals(null, DocGenService.supplementalDataOverride);
     }
 
     @IsTest
@@ -4873,6 +5100,242 @@ private class DocGenMiscTests {
             !result.contains(String.fromCharArray(new List<Integer>{ 57345 })),
             'No internal markers leak: ' + result
         );
+    }
+
+    @IsTest
+    static void testExcelDateAndCheckboxMergeValuesAreTypedCells() {
+        // #731: dates and checkboxes were written as inline text, so formulas re-parsed
+        // them in the reader's locale (12/10/2026 became 12 October in en-GB).
+        // Style 3 is a date format; style 0 (General) is not.
+        String xml =
+            '<worksheet><sheetData><row r="2">' +
+            '<c r="A2" s="3" t="inlineStr"><is><t>{CloseDate}</t></is></c>' +
+            '<c r="B2" t="inlineStr"><is><t>{CloseDate}</t></is></c>' +
+            '<c r="C2" s="3" t="inlineStr"><is><t>Due {CloseDate}</t></is></c>' +
+            '<c r="D2" s="3" t="inlineStr"><is><t>{CloseDate:dd/MM/yyyy}</t></is></c>' +
+            '<c r="E2" t="inlineStr"><is><t>{IsWon}</t></is></c>' +
+            '<c r="F2" s="3" t="inlineStr"><is><t xml:space="preserve">{IsClosed}</t></is></c>' +
+            '<c r="G2" t="inlineStr"><is><t>Won? {IsWon}</t></is></c>' +
+            '<c r="H2" s="3" t="inlineStr"><is><t>{LastActivity}</t></is></c>' +
+            '<c r="I2"><f>IF({IsWon},1,0)</f></c>' +
+            '</row></sheetData></worksheet>';
+        Map<String, Object> data = new Map<String, Object>{
+            'CloseDate' => '2026-12-10',
+            'IsWon' => true,
+            'IsClosed' => false,
+            'LastActivity' => Datetime.newInstance(2026, 12, 10, 14, 30, 0)
+        };
+
+        DocGenService.excelDateStyleIndexes = new Set<Integer>{ 3 };
+        String result = DocGenService.processXmlForTest(xml, data, 'Excel');
+        DocGenService.excelDateStyleIndexes = null;
+
+        System.assertEquals(null, parseXmlError(result), 'Well-formed: ' + result);
+        System.assert(
+            result.contains('<c r="A2" s="3"><v>46366</v></c>'),
+            'Date in a date-styled cell is a real serial, style kept: ' + result
+        );
+        System.assert(
+            result.contains('<c r="B2" t="inlineStr"><is><t>') && !result.contains('<c r="B2"><v>'),
+            'Date in a General cell keeps its text: ' + result
+        );
+        System.assert(result.contains('<c r="C2" s="3" t="inlineStr">'), 'Date inside text stays text: ' + result);
+        System.assert(result.contains('<t>10/12/2026</t>'), 'Explicitly formatted date stays text: ' + result);
+        System.assert(result.contains('<c r="E2" t="b"><v>1</v></c>'), 'Checkbox true is a boolean: ' + result);
+        System.assert(
+            result.contains('<c r="F2" s="3" t="b"><v>0</v></c>'),
+            'Checkbox false is a boolean, style kept: ' + result
+        );
+        System.assert(result.contains('<t>Won? true</t>'), 'Checkbox inside text stays text: ' + result);
+        System.assert(
+            result.contains('<c r="H2" s="3"><v>46366.6041666667</v></c>'),
+            'Datetime is serial plus time of day: ' + result
+        );
+        System.assert(result.contains('<f>IF(true,1,0)</f>'), 'A value inside a formula is unchanged: ' + result);
+        for (Integer cp : new List<Integer>{ 57346, 57347, 57348 }) {
+            System.assert(!result.contains(String.fromCharArray(new List<Integer>{ cp })), 'No marker leaks');
+        }
+    }
+
+    // A nested loop in one worksheet row: {LastName} sits before {#Cases}, so it is
+    // resolved before the Cases loop repeats the row. The row used to be cut back by the
+    // template length of that text: a shorter name threw "internal overlap", an equal one
+    // blanked the name on every Case row, and a longer one left broken XML.
+    private static Map<String, Object> nestedCaseData(String lastName, Integer cases) {
+        List<Object> rows = new List<Object>();
+        for (Integer i = 1; i <= cases; i++) {
+            rows.add(new Map<String, Object>{ 'Subject' => 'Case ' + i });
+        }
+        return new Map<String, Object>{
+            'LastName' => lastName,
+            'Cases' => new Map<String, Object>{ 'records' => rows, 'totalSize' => rows.size() }
+        };
+    }
+
+    @IsTest
+    static void testExcelNestedLoopInOneRowKeepsOuterFieldOnEveryRow() {
+        String xml =
+            '<worksheet><sheetData><row r="1">' +
+            '<c r="A1" t="inlineStr"><is><t>{#Contacts}{LastName}</t></is></c>' +
+            '<c r="B1" t="inlineStr"><is><t>{#Cases}{Subject}{/Cases}{/Contacts}</t></is></c>' +
+            '</row></sheetData></worksheet>';
+        List<Object> contacts = new List<Object>{
+            nestedCaseData('Li', 2), // shorter than {LastName}
+            nestedCaseData('Kowalskiii', 1), // same length as {LastName}
+            nestedCaseData('Featherstonehaugh-Smith', 2), // longer
+            nestedCaseData('NoCases', 0)
+        };
+        Map<String, Object> data = new Map<String, Object>{
+            'Contacts' => new Map<String, Object>{ 'records' => contacts, 'totalSize' => contacts.size() }
+        };
+
+        String result = DocGenService.processXmlForTest(xml, data, 'Excel');
+
+        System.assertEquals(null, parseXmlError(result), 'Well-formed: ' + result);
+        System.assertEquals(
+            6,
+            result.countMatches('<row '),
+            'One row per Case, one for the Contact without: ' + result
+        );
+        String cell = '<c r="A1" t="inlineStr"><is><t>';
+        System.assertEquals(2, result.countMatches(cell + 'Li</t>'), 'Short name on both of its Case rows');
+        System.assertEquals(1, result.countMatches(cell + 'Kowalskiii</t>'), 'Equal-length name is not blanked');
+        System.assertEquals(2, result.countMatches(cell + 'Featherstonehaugh-Smith</t>'), 'Long name on both rows');
+        System.assertEquals(1, result.countMatches(cell + 'NoCases</t>'), 'A Contact without Cases keeps its row');
+        System.assertEquals(5, result.countMatches('<t>Case '), 'Every Case subject appears once: ' + result);
+        System.assert(
+            result.contains('<t>Featherstonehaugh-Smith</t></is></c><c r="B1" t="inlineStr"><is><t>Case 2</t>')
+        );
+    }
+
+    @IsTest
+    static void testWordTableRowFieldBeforeLoopRepeatsWithEveryRecord() {
+        // Same defect in a Word table row: a record field in the first cell, the loop
+        // in the second. The field is outside the loop, so every repeated row shows it.
+        String xml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>{Name}</w:t></w:r></w:p></w:tc>' +
+            '<w:tc><w:p><w:r><w:t>{#Contacts}{LastName}{/Contacts}</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' +
+            '</w:body></w:document>';
+        Map<String, Object> data = new Map<String, Object>{
+            'Name' => 'A much longer account name',
+            'Contacts' => new Map<String, Object>{
+                'records' => new List<Object>{
+                    new Map<String, Object>{ 'LastName' => 'Ng' },
+                    new Map<String, Object>{ 'LastName' => 'Okafor' }
+                },
+                'totalSize' => 2
+            }
+        };
+
+        String result = DocGenService.processXmlForTest(xml, data, 'Word');
+
+        System.assertEquals(null, parseXmlError(result), 'Well-formed: ' + result);
+        System.assertEquals(2, result.countMatches('<w:tr>'), 'One row per Contact: ' + result);
+        System.assertEquals(2, result.countMatches('<w:t>A much longer account name</w:t>'), result);
+        System.assert(result.contains('<w:t>Ng</w:t>') && result.contains('<w:t>Okafor</w:t>'), result);
+    }
+
+    @IsTest
+    static void testVerbatimOutputOffsetRefusesTagText() {
+        // Template "ab{X}cd": "ab" copied at output 0, the tag wrote 5 characters, "cd" at 7.
+        String xml = 'ab{X}cd';
+        List<Integer> xmlStarts = new List<Integer>{ 0, 5 };
+        List<Integer> outputStarts = new List<Integer>{ 0, 7 };
+        System.assertEquals(1, DocGenService.verbatimOutputOffset(xml, xmlStarts, outputStarts, 1));
+        System.assertEquals(8, DocGenService.verbatimOutputOffset(xml, xmlStarts, outputStarts, 6));
+        System.assertEquals(-1, DocGenService.verbatimOutputOffset(xml, xmlStarts, outputStarts, 3), 'Inside the tag');
+    }
+
+    @IsTest
+    static void testExcelDateCellEndToEndUsesWorkbookStyles() {
+        // #731 through the real merge: the template's own styles.xml decides that A1
+        // (style 1 = d-mmm-yyyy) gets a date serial while B1 (General) keeps text.
+        DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+        tpl.Type__c = 'Excel';
+        tpl.Base_Object_API__c = 'Opportunity';
+        tpl.Query_Config__c = 'Name, CloseDate, IsWon';
+        Database.update(tpl, AccessLevel.SYSTEM_MODE);
+
+        String sheetXml =
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+            '<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>{CloseDate}</t></is></c>' +
+            '<c r="B1" t="inlineStr"><is><t>{CloseDate}</t></is></c>' +
+            '<c r="C1" t="inlineStr"><is><t>{IsWon}</t></is></c></row>' +
+            '</sheetData></worksheet>';
+        String stylesXml =
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+            '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+            '<numFmts count="1"><numFmt numFmtId="164" formatCode="d\\-mmm\\-yyyy"/></numFmts>' +
+            '<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="164" applyNumberFormat="1"/></cellXfs>' +
+            '</styleSheet>';
+
+        Compression.ZipWriter zw = new Compression.ZipWriter();
+        zw.addEntry(
+            '[Content_Types].xml',
+            Blob.valueOf(
+                '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+                '<Default Extension="xml" ContentType="application/xml"/></Types>'
+            )
+        );
+        zw.addEntry(
+            '_rels/.rels',
+            Blob.valueOf(
+                '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'
+            )
+        );
+        zw.addEntry('xl/styles.xml', Blob.valueOf(stylesXml));
+        zw.addEntry('xl/worksheets/sheet1.xml', Blob.valueOf(sheetXml));
+        ContentVersion cv = new ContentVersion(
+            Title = 'ExcelDate731',
+            PathOnClient = 'ExcelDate731.xlsx',
+            VersionData = zw.getArchive()
+        );
+        insert cv;
+        Id conDocId = [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :cv.Id].ContentDocumentId;
+        insert new ContentDocumentLink(LinkedEntityId = tpl.Id, ContentDocumentId = conDocId, ShareType = 'V');
+
+        Opportunity opp = new Opportunity(
+            Name = 'Repro 731',
+            StageName = 'Closed Won',
+            CloseDate = Date.newInstance(2026, 12, 10)
+        );
+        insert opp;
+
+        Test.startTest();
+        Map<String, Object> result = DocGenService.processDocument(tpl.Id, opp.Id);
+        Test.stopTest();
+
+        Blob out = (Blob) result.get('blob');
+        System.assertNotEquals(null, out, 'Excel document should be generated');
+        String sheet = new Compression.ZipReader(out).extract('xl/worksheets/sheet1.xml').toString();
+        System.assert(sheet.contains('<c r="A1" s="1"><v>46366</v></c>'), 'Date-styled cell is a real date: ' + sheet);
+        System.assert(sheet.contains('<c r="B1" t="inlineStr">'), 'General cell keeps its text: ' + sheet);
+        System.assert(sheet.contains('<c r="C1" t="b"><v>1</v></c>'), 'Checkbox is a real boolean: ' + sheet);
+    }
+
+    @IsTest
+    static void testExcelDateStyleIndexesFromStylesXml() {
+        // cellXfs: 0 General, 1 built-in 14 (m/d/yyyy), 2 custom 164 d-mmm-yyyy,
+        // 3 custom 165 currency with a quoted "days" label, 4 built-in 4 (#,##0.00), 5 h:mm.
+        String styles =
+            '<styleSheet><numFmts count="3">' +
+            '<numFmt numFmtId="164" formatCode="d\\-mmm\\-yyyy"/>' +
+            '<numFmt formatCode="[$$-409]#,##0.00&quot; days&quot;" numFmtId="165"/>' +
+            '<numFmt numFmtId="166" formatCode="h:mm"/>' +
+            '</numFmts><cellStyleXfs count="1"><xf numFmtId="14"/></cellStyleXfs>' +
+            '<cellXfs count="6"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/>' +
+            '<xf numFmtId="164"><alignment horizontal="right"/></xf><xf numFmtId="165"/>' +
+            '<xf numFmtId="4"/><xf numFmtId="166"/></cellXfs></styleSheet>';
+
+        Set<Integer> dateStyles = DocGenService.parseExcelDateStyleIndexes(styles);
+
+        System.assertEquals(new Set<Integer>{ 1, 2, 5 }, dateStyles, 'Only date/time formats count');
+        System.assertEquals(new Set<Integer>(), DocGenService.parseExcelDateStyleIndexes(null), 'No styles part');
+        System.assert(!DocGenService.isExcelDateFormatCode('General'), 'General is not a date');
+        System.assert(!DocGenService.isExcelDateFormatCode('0.00E+00'), 'Scientific is not a date');
+        System.assert(DocGenService.isExcelDateFormatCode('[$-409]mmmm d, yyyy'), 'Locale-tagged date');
     }
 
     /**
@@ -11261,6 +11724,40 @@ private class DocGenMiscTests {
     }
 
     @IsTest
+    static void testExcelLargeSheetWithoutDimensionRenumbers() {
+        // #729: <dimension> is optional and some third-party writers omit it. The
+        // dimension update ran one regex find() over the whole sheet, which with no
+        // match scanned every character and threw an uncatchable "Regex too
+        // complicated" past about a million characters.
+        List<String> letters = new List<String>{ '', 'A', 'B', 'C' };
+        String filler = 'x'.repeat(60);
+        List<String> cells = new List<String>();
+        for (Integer i = 0; i < 30; i++) {
+            String col = letters[i / 26] + String.fromCharArray(new List<Integer>{ 65 + Math.mod(i, 26) });
+            cells.add('<c r="' + col + '2" t="inlineStr"><is><t>' + filler + '</t></is></c>');
+        }
+        // A loop row expanded 400 times: every clone still declares r="2".
+        String clone = '<row r="2">' + String.join(cells, '') + '</row>';
+        List<String> parts = new List<String>{
+            '<worksheet><sheetFormatPr defaultRowHeight="15"/><sheetData>',
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>Header</t></is></c></row>'
+        };
+        for (Integer i = 0; i < 400; i++) {
+            parts.add(clone);
+        }
+        parts.add('</sheetData></worksheet>');
+        String xml = String.join(parts, '');
+        System.assert(xml.length() > 1200000, 'Sheet must exceed the ~1M regex ceiling: ' + xml.length());
+
+        String result = DocGenService.renumberExcelRows(xml);
+
+        System.assert(!result.contains('<dimension'), 'No dimension is invented');
+        System.assert(result.contains('<row r="401"><c r="A401" t="inlineStr">'), 'Last clone renumbered');
+        System.assert(result.contains('<c r="AD401" t="inlineStr">'), 'Last cell ref renumbered');
+        System.assert(result.endsWith('</row></sheetData></worksheet>'), 'Tail preserved');
+    }
+
+    @IsTest
     static void testEnsureExcelFullCalcOnLoad() {
         System.assertEquals(
             '<workbook><calcPr fullCalcOnLoad="1" calcId="191029"/></workbook>',
@@ -11443,6 +11940,110 @@ private class DocGenMiscTests {
             'Frozen rows grow with the inserted lines: ' + result
         );
         System.assert(result.contains('activeCell="A7" sqref="A7"'), 'Selection follows its cell: ' + result);
+    }
+
+    @IsTest
+    static void testExcelRenumberRewritesHeadAndTailTogether() {
+        // #728: the dimension, sheet views and trailing ranges are rewritten in the
+        // sheet's pieces before the join. All three must still land in one sheet.
+        String xml =
+            '<worksheet><dimension ref="A1:B5"/><sheetViews><sheetView workbookViewId="0">' +
+            '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>' +
+            '<selection pane="bottomLeft" activeCell="A5" sqref="A5"/></sheetView></sheetViews>' +
+            '<sheetData>' +
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>Hdr</t></is></c></row>' +
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>{#Items}{Qty}</t></is></c>' +
+            '<c r="B2" t="inlineStr"><is><t>{Product}{/Items}</t></is></c></row>' +
+            '<row r="5"><c r="A5" t="inlineStr"><is><t>End</t></is></c></row>' +
+            '</sheetData>' +
+            '<mergeCells count="1"><mergeCell ref="A5:B5"/></mergeCells>' +
+            '</worksheet>';
+
+        String result = DocGenService.renumberExcelRows(
+            DocGenService.processXmlForTest(xml, excelItemsData(), 'Excel')
+        );
+
+        System.assertEquals(null, parseXmlError(result), 'Well-formed: ' + result);
+        System.assert(result.contains('<dimension ref="A1:B7"/>'), 'Dimension extended: ' + result);
+        System.assert(result.contains('activeCell="A7" sqref="A7"'), 'Selection follows its cell: ' + result);
+        System.assert(result.contains('<mergeCell ref="A7:B7"/>'), 'Merge below the loop moves: ' + result);
+        System.assert(
+            result.contains('<row r="7"><c r="A7" t="inlineStr"><is><t>End</t></is></c></row>'),
+            'Row below the loop moves: ' + result
+        );
+        System.assertEquals(1, result.countMatches('<sheetData>'), 'Head kept once: ' + result);
+        System.assertEquals(1, result.countMatches('</sheetData>'), 'Tail kept once: ' + result);
+    }
+
+    @IsTest
+    static void testAsyncExcelRenumberFailsWithBudgetMessageBeforeCopy() {
+        // #728: renumbering copies the sheet twice. A sheet whose copies would cross
+        // the async budget must fail with the actionable message before the copy,
+        // not with an uncatchable heap LimitException during it.
+        String sheet = 'x'.repeat(Limits.getLimitHeapSize() / 2);
+        try {
+            DocGenService.checkAsyncExcelRenumberMemory(sheet);
+            System.assert(false, 'Expected the async Excel memory budget error');
+        } catch (DocGenException e) {
+            System.assert(
+                e.getMessage().contains('exceeds the asynchronous Excel memory budget'),
+                'Actionable budget message: ' + e.getMessage()
+            );
+        }
+    }
+
+    @IsTest
+    static void testAsyncExcelRenumberAllowsSmallSheet() {
+        // A small sheet stays inside the budget, so the pre-copy check lets it through.
+        DocGenService.checkAsyncExcelRenumberMemory('<worksheet><sheetData/></worksheet>');
+        System.assert(true, 'Small sheet passes the renumber budget check');
+    }
+
+    @IsTest
+    static void testAsyncExcelRenumberAllowsPeakAboveBudgetUnderLimit() {
+        // #728: the renumber copies are freed when it returns, so they only have to fit
+        // under the heap limit. A sheet whose copies peak at ~88% of the limit (past the
+        // 80% budget) must pass: in a scratch org, a 20-column, 6,000-row workbook at
+        // 8.1 MB heap with a 6.5 MB sheet was refused when the peak was held to the budget.
+        Integer heapLimit = Limits.getLimitHeapSize();
+        Integer sheetLength = ((Integer) (heapLimit * 0.88) - Limits.getHeapSize()) / 3;
+        String sheet = 'x'.repeat(sheetLength);
+        Decimal peak = Limits.getHeapSize() + 2 * sheet.length();
+        System.assert(
+            peak > heapLimit * 0.8 && peak < heapLimit,
+            'Test sheet must peak between the budget and the limit: ' + peak + ' of ' + heapLimit
+        );
+        DocGenService.checkAsyncExcelRenumberMemory(sheet);
+        System.assert(true, 'A peak under the heap limit passes');
+    }
+
+    @IsTest
+    static void testAsyncExcelLoopAppendFailsWithBudgetMessageBeforeCopy() {
+        // #728: appending a finished loop copies it into the output. In a scratch org a
+        // 6,000-row, 40-column sheet went from 14.5 MB to 27.4 MB on that one append and
+        // died with an uncatchable heap error. The copy is checked before it is made.
+        Integer heapLimit = Limits.getLimitHeapSize();
+        try {
+            DocGenService.checkAsyncExcelAppendMemory(1000, heapLimit);
+            System.assert(false, 'Expected the async Excel memory budget error');
+        } catch (DocGenException e) {
+            System.assert(
+                e.getMessage().contains('exceeds the asynchronous Excel memory budget'),
+                'Actionable budget message: ' + e.getMessage()
+            );
+        }
+    }
+
+    @IsTest
+    static void testAsyncExcelLoopAppendAllowsCopyAboveBudgetUnderLimit() {
+        // The appended copy only has to fit under the heap limit: the 80% budget is
+        // checked again before the workbook is saved. A copy landing between the two
+        // must pass, or workbooks that generate today would be refused.
+        Integer heapLimit = Limits.getLimitHeapSize();
+        Integer sectionLength = (Integer) (heapLimit * 0.9) - Limits.getHeapSize();
+        System.assert(Limits.getHeapSize() + sectionLength > heapLimit * 0.8, 'Test copy must land past the budget');
+        DocGenService.checkAsyncExcelAppendMemory(0, sectionLength);
+        System.assert(true, 'A copy under the heap limit passes');
     }
 
     @IsTest

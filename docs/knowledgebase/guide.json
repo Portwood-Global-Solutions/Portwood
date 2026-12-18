@@ -1,7 +1,7 @@
 {
     "schemaVersion": 1,
     "release": {
-        "packageAlias": "Portwood@3.66.0-1"
+        "packageAlias": "Portwood@3.67.0-1"
     },
     "groups": [
         {
@@ -605,13 +605,14 @@
         },
         {
             "slug": "custom-fonts",
-            "title": "Use custom PDF fonts",
+            "title": "Custom PDF fonts (retired)",
             "group": "data",
             "audience": "Template administrators",
-            "minutes": 6,
-            "summary": "Upload, inspect, approve, and choose a supported font face.",
+            "minutes": 3,
+            "summary": "Custom fonts are retired. Keep existing templates working and choose a built-in font.",
             "sources": [
                 "force-app/main/default/lwc/docGenFontAssets",
+                "force-app/main/default/lwc/docGenFontLoader",
                 "force-app/main/default/classes/DocGenFontService.cls"
             ],
             "related": ["page-layout", "fix-document"],
@@ -625,8 +626,8 @@
                 "157-custom-font-doesnt-render-in-pdf"
             ],
             "review": {
-                "version": "3.60.0",
-                "date": "2026-10-24",
+                "version": "3.66.0",
+                "date": "2026-12-15",
                 "method": "source"
             }
         },
@@ -766,7 +767,10 @@
             "summary": "Follow background work and avoid rerunning successes.",
             "sources": [
                 "force-app/main/default/lwc/docGenBulkRunner",
-                "force-app/main/default/classes/DocGenBulkController.cls"
+                "force-app/main/default/lwc/docGenJobActions",
+                "force-app/main/default/classes/DocGenBulkController.cls",
+                "force-app/main/default/classes/DocGenJobCancel.cls",
+                "force-app/main/default/classes/DocGenJobCleanup.cls"
             ],
             "related": ["troubleshooting", "limits"],
             "aliases": [

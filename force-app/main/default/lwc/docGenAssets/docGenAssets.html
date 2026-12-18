@@ -5,10 +5,12 @@
                 <lightning-icon icon-name="utility:image" size="x-small"></lightning-icon>
                 <span>Images</span>
             </button>
-            <button class={fontsSectionClass} role="tab" aria-selected={isFontsSection} onclick={showFontsSection}>
-                <lightning-icon icon-name="utility:font" size="x-small"></lightning-icon>
-                <span>Custom Fonts</span>
-            </button>
+            <template lwc:if={customFontsEnabled}>
+                <button class={fontsSectionClass} role="tab" aria-selected={isFontsSection} onclick={showFontsSection}>
+                    <lightning-icon icon-name="utility:font" size="x-small"></lightning-icon>
+                    <span>Custom Fonts</span>
+                </button>
+            </template>
             <button
                 class={snippetsSectionClass}
                 role="tab"
