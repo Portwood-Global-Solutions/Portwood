@@ -27,7 +27,7 @@ private class DocGenSnippetTest {
             [SELECT SharingPrivacy FROM ContentVersion WHERE Id = :versionId].SharingPrivacy,
             'Snippet source files are private on records, without public distributions.'
         );
-        System.assertEquals(0, [SELECT COUNT() FROM ContentDistribution]);
+        System.assertEquals(0, distributionCount());
         System.assertEquals(0, DocGenController.getAssets().size(), 'Image catalog must not contain snippet assets.');
         System.assertEquals(
             '<h2>Terms</h2><p>Payment within <b>30 days</b>.</p>',
@@ -68,8 +68,16 @@ private class DocGenSnippetTest {
         } catch (AuraHandledException e) {
             System.assert(e.getMessage().contains('image asset'));
         }
-        System.assertEquals(0, [SELECT COUNT() FROM ContentDistribution]);
+        System.assertEquals(0, distributionCount());
         System.assertEquals('<p>Private shared terms</p>', DocGenSnippetService.expand('{%snippet:private-source}'));
+    }
+
+    // #384: dynamic so this class compiles with Content Deliveries off, where no
+    // distribution can exist.
+    private static Integer distributionCount() {
+        return DocGenService.isContentDistributionAvailable()
+            ? Database.countQuery('SELECT COUNT() FROM ContentDistribution')
+            : 0;
     }
 
     @IsTest

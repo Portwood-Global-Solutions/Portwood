@@ -761,19 +761,25 @@ private class DocGenSignatureSenderCoverageTest {
         Test.startTest();
         Map<String, String> m = DocGenSignatureSenderController.buildSignaturePreviewImageMap(pdfImageMap, html);
         Test.stopTest();
-        String publicUrl = m.get('rId1');
-        System.assert(String.isNotBlank(publicUrl), 'Public link created for the real image');
-        System.assertEquals(publicUrl, m.get(String.valueOf(cvId)), 'Keyed by version id as well');
-        System.assertEquals(publicUrl, m.get(url + '?v=1'), 'Spaced src reuses the existing link');
-        System.assertEquals(publicUrl, m.get(url), 'Shepherd URL maps to the same link');
+        // #384: public links need Content Deliveries; without it none are created.
+        if (DocGenService.isContentDistributionAvailable()) {
+            String publicUrl = m.get('rId1');
+            System.assert(String.isNotBlank(publicUrl), 'Public link created for the real image');
+            System.assertEquals(publicUrl, m.get(String.valueOf(cvId)), 'Keyed by version id as well');
+            System.assertEquals(publicUrl, m.get(url + '?v=1'), 'Spaced src reuses the existing link');
+            System.assertEquals(publicUrl, m.get(url), 'Shepherd URL maps to the same link');
+        }
         System.assert(!m.containsKey('rId2'), 'Blank source skipped');
         System.assert(!m.containsKey('rId3'), 'Unknown version id cannot be distributed and is skipped');
         System.assert(!m.containsKey('bare.png'), 'Unquoted src ignored');
-        System.assertEquals(
-            1,
-            [SELECT COUNT() FROM ContentDistribution WHERE ContentVersionId = :cvId],
-            'Only one distribution per image'
-        );
+        // #384: dynamic so this class compiles with Content Deliveries off.
+        if (DocGenService.isContentDistributionAvailable()) {
+            System.assertEquals(
+                1,
+                Database.countQuery('SELECT COUNT() FROM ContentDistribution WHERE ContentVersionId = :cvId'),
+                'Only one distribution per image'
+            );
+        }
     }
 
     @IsTest

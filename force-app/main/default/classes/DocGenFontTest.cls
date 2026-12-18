@@ -436,10 +436,13 @@ private class DocGenFontTest {
             System.assertEquals(cv.Id, face.Source_CV_Id__c, 'Keep the original uploaded File; do not copy its bytes');
             System.assertEquals('Staged', face.Status__c);
             System.assertNotEquals(null, face.Source_Checksum__c);
-            System.assert(
-                String.valueOf(DocGenFontController.getFontFaces()[0].get('previewUrl'))
-                    .startsWith('/sfc/dist/version/download/')
-            );
+            // #384: browser previews need Content Deliveries; without it there is none.
+            Object previewUrl = DocGenFontController.getFontFaces()[0].get('previewUrl');
+            if (DocGenService.isContentDistributionAvailable()) {
+                System.assert(String.valueOf(previewUrl).startsWith('/sfc/dist/version/download/'));
+            } else {
+                System.assertEquals(null, previewUrl);
+            }
             System.assertEquals(1, [SELECT COUNT() FROM ContentVersion]);
             User author = [SELECT Id FROM User WHERE LastName = 'Portwood Font Author QA' LIMIT 1];
             System.runAs(author) {
@@ -561,14 +564,17 @@ private class DocGenFontTest {
                 VersionData = Blob.valueOf('new bytes')
             );
             System.assertEquals(original.Id, DocGenFontController.sourceFile(face).Id);
-            ContentDistribution preview = [
-                SELECT ContentVersionId, PreferencesLinkLatestVersion
-                FROM ContentDistribution
-                WHERE ContentVersionId = :original.Id
-                LIMIT 1
-            ];
-            System.assertEquals(false, preview.PreferencesLinkLatestVersion);
-            System.assertEquals(original.Id, preview.ContentVersionId);
+            // #384: dynamic so this class compiles with Content Deliveries off,
+            // where no preview link is created.
+            if (DocGenService.isContentDistributionAvailable()) {
+                Id originalId = original.Id;
+                SObject preview = Database.query(
+                    'SELECT ContentVersionId, PreferencesLinkLatestVersion FROM ContentDistribution' +
+                    ' WHERE ContentVersionId = :originalId LIMIT 1'
+                );
+                System.assertEquals(false, preview.get('PreferencesLinkLatestVersion'));
+                System.assertEquals(original.Id, preview.get('ContentVersionId'));
+            }
             System.assert(
                 DocGenFontService.prepare(bound(key, 'Şahin')).contains(String.valueOf(original.Id) + '?font.ttf')
             );
