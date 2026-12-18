@@ -100,34 +100,35 @@ public with sharing class DocGenFontController {
             names.add('Portwood font preview ' + face.Revision_Key__c);
         }
         Map<String, String> previews = new Map<String, String>();
-        DocGenFlsGuard.assertAccessible(
-            ContentDistribution.sObjectType,
-            new Set<String>{
-                'Name',
-                'ContentVersionId',
-                'ContentDownloadUrl',
-                'PreferencesLinkLatestVersion',
-                'PreferencesAllowOriginalDownload'
+        // #384: dynamic — with Content Deliveries and Public Links off there is no
+        // ContentDistribution type, so the library lists fonts without browser previews.
+        if (DocGenService.isContentDistributionAvailable()) {
+            DocGenFlsGuard.assertAccessible(
+                DocGenService.contentDistributionType(),
+                new Set<String>{
+                    'Name',
+                    'ContentVersionId',
+                    'ContentDownloadUrl',
+                    'PreferencesLinkLatestVersion',
+                    'PreferencesAllowOriginalDownload'
+                }
+            );
+            /* code-analyzer-suppress ApexFlsViolation */
+            for (
+                SObject delivery : Database.query(
+                    'SELECT Name, ContentVersionId, ContentDownloadUrl FROM ContentDistribution' +
+                        ' WHERE ContentVersionId IN :versions AND Name IN :names' +
+                        ' AND PreferencesLinkLatestVersion = FALSE AND PreferencesAllowOriginalDownload = TRUE' +
+                        ' WITH SYSTEM_MODE LIMIT 200'
+                )
+            ) {
+                String url = (String) delivery.get('ContentDownloadUrl');
+                if (url != null && url.contains('/sfc/dist/version/download/'))
+                    previews.put(
+                        (String) delivery.get('Name') + ':' + (Id) delivery.get('ContentVersionId'),
+                        url.substring(url.indexOf('/sfc/dist/version/download/'))
+                    );
             }
-        );
-        /* code-analyzer-suppress ApexFlsViolation */
-        for (ContentDistribution delivery : [
-            SELECT Name, ContentVersionId, ContentDownloadUrl
-            FROM ContentDistribution
-            WHERE
-                ContentVersionId IN :versions
-                AND Name IN :names
-                AND PreferencesLinkLatestVersion = FALSE
-                AND PreferencesAllowOriginalDownload = TRUE
-            WITH SYSTEM_MODE
-            LIMIT 200
-        ]) {
-            String url = delivery.ContentDownloadUrl;
-            if (url != null && url.contains('/sfc/dist/version/download/'))
-                previews.put(
-                    delivery.Name + ':' + delivery.ContentVersionId,
-                    url.substring(url.indexOf('/sfc/dist/version/download/'))
-                );
         }
         // Permission is constant for the request; resolve it once per library.
         Boolean canManage = FeatureManagement.checkPermission('Manage_DocGen_Fonts');
@@ -662,8 +663,12 @@ public with sharing class DocGenFontController {
         ContentVersion file = sourceFile(face);
         String name = 'Portwood font preview ' + key;
         Id versionId = file.Id;
+        // #384: no public preview link without Content Deliveries; the PDF path does
+        // not need one, so skip rather than fail.
+        if (!DocGenService.isContentDistributionAvailable())
+            return;
         DocGenFlsGuard.assertAccessible(
-            ContentDistribution.sObjectType,
+            DocGenService.contentDistributionType(),
             new Set<String>{
                 'Name',
                 'ContentVersionId',
@@ -672,25 +677,22 @@ public with sharing class DocGenFontController {
             }
         );
         if (
-            [
-                SELECT COUNT()
-                FROM ContentDistribution
-                WHERE
-                    Name = :name
-                    AND ContentVersionId = :versionId
-                    AND PreferencesLinkLatestVersion = FALSE
-                    AND PreferencesAllowOriginalDownload = TRUE
-                WITH SYSTEM_MODE
-            ] > 0
+            Database.countQuery(
+                'SELECT COUNT() FROM ContentDistribution WHERE Name = :name AND ContentVersionId = :versionId' +
+                    ' AND PreferencesLinkLatestVersion = FALSE AND PreferencesAllowOriginalDownload = TRUE' +
+                    ' WITH SYSTEM_MODE'
+            ) > 0
         )
             return;
-        ContentDistribution preview = new ContentDistribution(
-            Name = name,
-            ContentVersionId = versionId,
-            PreferencesAllowViewInBrowser = true,
-            PreferencesAllowOriginalDownload = true,
-            PreferencesLinkLatestVersion = false,
-            PreferencesNotifyOnVisit = false
+        SObject preview = DocGenService.newContentDistribution(
+            new Map<String, Object>{
+                'Name' => name,
+                'ContentVersionId' => versionId,
+                'PreferencesAllowViewInBrowser' => true,
+                'PreferencesAllowOriginalDownload' => true,
+                'PreferencesLinkLatestVersion' => false,
+                'PreferencesNotifyOnVisit' => false
+            }
         );
         DocGenFlsGuard.assertCreateable(
             preview,
