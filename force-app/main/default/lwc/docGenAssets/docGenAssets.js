@@ -10,9 +10,11 @@ import checkAssetKey from '@salesforce/apex/DocGenController.checkAssetKey';
 import addAssetVersion from '@salesforce/apex/DocGenController.addAssetVersion';
 import deleteAsset from '@salesforce/apex/DocGenController.deleteAsset';
 import LightningConfirm from 'lightning/confirm';
+import { CUSTOM_FONTS_ENABLED } from 'c/docGenFontLoader';
 import renameAsset from '@salesforce/apex/DocGenController.renameAsset';
 import setAssetCategory from '@salesforce/apex/DocGenController.setAssetCategory';
 import deactivateAsset from '@salesforce/apex/DocGenController.deactivateAsset';
+import reactivateAsset from '@salesforce/apex/DocGenController.reactivateAsset';
 import getLatestContentVersionId from '@salesforce/apex/DocGenController.getLatestContentVersionId';
 
 // Client-side mirror of DocGenAssetKeyHandler.normalizeKey for the live tag
@@ -31,9 +33,29 @@ function slugify(value) {
         .replace(/-+$/g, '');
 }
 
+// Row-menu actions, computed per row so a deactivated asset offers "Activate"
+// and an active one offers "Deactivate" — the pair is mutually exclusive. A
+// static action list is what left deactivated assets with no reversal path
+// (issue #580). Reads only `row`, so it lives at module scope.
+function getRowActions(row, doneCallback) {
+    const actions = [
+        { label: 'Upload New Version', name: 'uploadVersion' },
+        { label: 'Edit', name: 'rename' },
+        { label: 'Preview', name: 'preview' }
+    ];
+    if (row.isActive === false) {
+        actions.push({ label: 'Activate', name: 'activate' });
+    } else {
+        actions.push({ label: 'Deactivate', name: 'deactivate' });
+    }
+    actions.push({ label: 'Delete', name: 'delete' });
+    doneCallback(actions);
+}
+
 const COLUMNS = [
     { label: 'Name', fieldName: 'name' },
     { label: 'Category', fieldName: 'category', initialWidth: 130 },
+    { label: 'Status', fieldName: 'statusLabel', initialWidth: 100 },
     {
         label: 'Merge Tag',
         fieldName: 'mergeTag',
@@ -78,15 +100,7 @@ const COLUMNS = [
     },
     {
         type: 'action',
-        typeAttributes: {
-            rowActions: [
-                { label: 'Upload New Version', name: 'uploadVersion' },
-                { label: 'Edit', name: 'rename' },
-                { label: 'Preview', name: 'preview' },
-                { label: 'Deactivate', name: 'deactivate' },
-                { label: 'Delete', name: 'delete' }
-            ]
-        }
+        typeAttributes: { rowActions: getRowActions }
     }
 ];
 
@@ -94,10 +108,40 @@ const COLUMNS = [
 const ACCEPTED_FORMATS = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp'];
 
 export default class DocGenAssets extends LightningElement {
+    @track activeSection = 'images';
     @track assets = [];
     columns = COLUMNS;
     acceptedFormats = ACCEPTED_FORMATS;
     wiredAssetsResult;
+
+    get isImagesSection() {
+        return this.activeSection === 'images';
+    }
+
+    /** #747 — custom fonts are retired; the tab is hidden (see docGenFontLoader). */
+    get customFontsEnabled() {
+        return CUSTOM_FONTS_ENABLED;
+    }
+
+    get isFontsSection() {
+        return CUSTOM_FONTS_ENABLED && this.activeSection === 'fonts';
+    }
+
+    get imagesSectionClass() {
+        return this.isImagesSection ? 'asset-section-button asset-section-button_active' : 'asset-section-button';
+    }
+
+    get fontsSectionClass() {
+        return this.isFontsSection ? 'asset-section-button asset-section-button_active' : 'asset-section-button';
+    }
+
+    showImagesSection() {
+        this.activeSection = 'images';
+    }
+
+    showFontsSection() {
+        this.activeSection = 'fonts';
+    }
 
     // Create modal state
     @track isCreateModalOpen = false;
@@ -133,7 +177,9 @@ export default class DocGenAssets extends LightningElement {
     wiredAssets(result) {
         this.wiredAssetsResult = result;
         if (result.data) {
-            this.assets = result.data.map((row) => this.decorateRow(row));
+            this.assets = result.data
+                .filter((row) => String(row.assetType || '').toLowerCase() !== 'htmlsnippet')
+                .map((row) => this.decorateRow(row));
         } else if (result.error) {
             this.showToast('Error loading assets', this.errMsg(result.error), 'error');
         }
@@ -148,6 +194,9 @@ export default class DocGenAssets extends LightningElement {
         return {
             ...row,
             mergeTag: row.mergeTag || '{%asset:' + key + '}',
+            // Inactive assets stay in the list (getAssets returns both) but were
+            // visually indistinguishable until this column — issue #580.
+            statusLabel: row.isActive === false ? 'Inactive' : 'Active',
             thumbnailUrl: row.latestVersionCvId
                 ? '/sfc/servlet.shepherd/version/download/' + row.latestVersionCvId
                 : null
@@ -260,6 +309,8 @@ export default class DocGenAssets extends LightningElement {
             }
         } else if (actionName === 'deactivate') {
             await this.handleDeactivate(row);
+        } else if (actionName === 'activate') {
+            await this.handleReactivate(row);
         } else if (actionName === 'delete') {
             await this.handleDelete(row);
         }
@@ -484,6 +535,18 @@ export default class DocGenAssets extends LightningElement {
         }
     }
 
+    // ===== Reactivate (issue #580) =====
+
+    async handleReactivate(row) {
+        try {
+            await reactivateAsset({ assetId: row.id });
+            this.showToast('Activated', '"' + row.name + '" is active again.', 'success');
+            await refreshApex(this.wiredAssetsResult);
+        } catch (error) {
+            this.showToast('Error activating asset', this.errMsg(error), 'error');
+        }
+    }
+
     // ===== Delete =====
 
     async handleDelete(row) {
@@ -507,6 +570,18 @@ export default class DocGenAssets extends LightningElement {
         } catch (error) {
             this.showToast('Error deleting asset', this.errMsg(error), 'error');
         }
+    }
+
+    get isSnippetsSection() {
+        return this.activeSection === 'snippets';
+    }
+
+    get snippetsSectionClass() {
+        return this.isSnippetsSection ? 'asset-section-button asset-section-button_active' : 'asset-section-button';
+    }
+
+    showSnippetsSection() {
+        this.activeSection = 'snippets';
     }
 
     // ===== Helpers =====

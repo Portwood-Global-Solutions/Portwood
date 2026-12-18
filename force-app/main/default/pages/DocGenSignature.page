@@ -130,6 +130,12 @@
                     line-height: 1.4;
                     cursor: pointer;
                 }
+                /* #719 — admin-set text keeps its line breaks; long text scrolls */
+                .consent-row label.consent-text {
+                    white-space: pre-line;
+                    max-height: 40vh;
+                    overflow-y: auto;
+                }
 
                 /* Buttons */
                 .btn-row {
@@ -429,12 +435,18 @@
                 .docgen-sig.current[data-type='DatePick']::before {
                     content: '\25B6  Date';
                 }
+                .docgen-sig.current[data-type='Title']::before {
+                    content: '\25B6  Title';
+                }
                 .docgen-sig.signed {
                     background: #dcfce7 !important;
                     border: 1px solid #22c55e !important;
                     border-style: solid !important;
                     color: #166534 !important;
                     font-style: italic;
+                }
+                .docgen-sig.signed[data-type='Title'] {
+                    font-style: normal;
                 }
                 @keyframes pulse-glow {
                     0%,
@@ -685,11 +697,10 @@
                         <div class="guided-action-bar" id="guided-consent-bar" style="display: none">
                             <div class="consent-row" style="margin: 0">
                                 <input id="guided-consent-checkbox" type="checkbox" />
-                                <label for="guided-consent-checkbox">
-                                    I agree to sign this document electronically. I understand that my typed name
-                                    constitutes my legal electronic signature, and I consent to conducting this
-                                    transaction electronically.
-                                </label>
+                                <!-- #719 — replaced with the server-resolved text (plain text) on load -->
+                                <label for="guided-consent-checkbox" class="consent-text"
+                                    >{!$Label.DocGenSigner_ConsentDefault}</label
+                                >
                             </div>
                             <div class="btn-row">
                                 <button id="btn-decline" class="btn btn-destructive" type="button">
@@ -817,11 +828,10 @@
                         </div>
                         <div class="consent-row">
                             <input id="consent-checkbox" type="checkbox" />
-                            <label for="consent-checkbox">
-                                I agree to sign this document electronically. I understand that my typed name
-                                constitutes my legal electronic signature, and I consent to conducting this transaction
-                                electronically.
-                            </label>
+                            <!-- #719 — replaced with the server-resolved text (plain text) on load -->
+                            <label for="consent-checkbox" class="consent-text"
+                                >{!$Label.DocGenSigner_ConsentDefault}</label
+                            >
                         </div>
                         <div class="btn-row">
                             <button id="btn-submit" class="btn btn-brand" type="button" disabled="disabled">
@@ -956,6 +966,52 @@
                         /* fetch unavailable — fall back to server-side capture */
                     }
 
+                    // ===== #719 CONSENT TEXT =====
+                    // The server resolves the sentence (the template's, else the org
+                    // default, else the built-in label). Admin-entered, so it is always
+                    // written as plain text: textContent, never innerHTML.
+                    function applyConsentText() {
+                        if (!signerData || !signerData.consentText) return;
+                        var labels = document.querySelectorAll('.consent-text');
+                        for (var i = 0; i < labels.length; i++) {
+                            labels[i].textContent = signerData.consentText;
+                        }
+                    }
+
+                    // Just before a save: confirm the text on screen is still the one the
+                    // server resolves. If an admin changed it after this page loaded, show
+                    // the new text, clear the checkbox and stop; the signer agrees again.
+                    // The save then records the server's text, never the browser's.
+                    function confirmConsentText(checkboxId, onCurrent, onStopped) {
+                        Visualforce.remoting.Manager.invokeAction(
+                            '{!$RemoteAction.DocGenSignatureController.verifyConsentText}',
+                            token,
+                            signerData && signerData.consentHash ? signerData.consentHash : '',
+                            function (result, event) {
+                                if (event.status && result && result.current === true) {
+                                    onCurrent();
+                                    return;
+                                }
+                                if (event.status && result && result.consentText) {
+                                    signerData.consentText = result.consentText;
+                                    signerData.consentHash = result.consentHash;
+                                    applyConsentText();
+                                    var box = document.getElementById(checkboxId);
+                                    if (box) {
+                                        box.checked = false;
+                                        box.dispatchEvent(new Event('change'));
+                                    }
+                                    onStopped(
+                                        'The agreement text was updated. Please read it and tick the box again to sign.'
+                                    );
+                                    return;
+                                }
+                                onStopped('We could not confirm the agreement text. Please try again.');
+                            },
+                            { escape: false }
+                        );
+                    }
+
                     // ===== STEP 1: VALIDATE TOKEN =====
                     Visualforce.remoting.Manager.invokeAction(
                         '{!$RemoteAction.DocGenSignatureController.validateToken}',
@@ -963,6 +1019,7 @@
                         function (result, event) {
                             if (event.status && result && result.isValid) {
                                 signerData = result;
+                                applyConsentText();
                                 if (result.requiresPin) {
                                     initVerifyScreen(result);
                                 } else {
@@ -1143,6 +1200,13 @@
                             .addEventListener('click', handleCompleteSigning);
 
                         // Decline button
+                        // #367 — Decline shows by default. The server sets
+                        // showDecline=false only when an admin turned on "Hide Decline
+                        // Button" org-wide or on this request's template; the gate is
+                        // re-enforced in declineSignature so hiding it can't be bypassed.
+                        if (!signerData || !signerData.showDecline) {
+                            document.getElementById('btn-decline').style.display = 'none';
+                        }
                         document.getElementById('btn-decline').addEventListener('click', function () {
                             showState('decline');
                         });
@@ -1257,6 +1321,9 @@
                             typeLabel = 'DATE (AUTO)';
                         } else if (current.type === 'DatePick') {
                             typeLabel = 'SELECT DATE';
+                        } else if (current.type === 'Title') {
+                            typeLabel = 'TITLE';
+                            inputPlaceholder = 'e.g., Director of Operations';
                         }
 
                         document.getElementById('action-step-type').textContent = typeLabel;
@@ -1279,7 +1346,12 @@
                             confirmBtn.disabled = true;
                         } else {
                             var signerName = signerData ? signerData.signerName : '';
-                            var prefill = current.type === 'Initials' ? getInitials(signerName) : signerName;
+                            var prefill =
+                                current.type === 'Title'
+                                    ? current.signedValue || ''
+                                    : current.type === 'Initials'
+                                      ? getInitials(signerName)
+                                      : signerName;
                             inputContainer.innerHTML =
                                 '<input id="action-input" type="text" class="form-input' +
                                 (current.type === 'Full' ? ' sig-input-display' : '') +
@@ -1294,7 +1366,7 @@
                             document.getElementById('action-input').addEventListener('keydown', function (e) {
                                 if (e.key === 'Enter') handleConfirmStep();
                             });
-                            confirmBtn.disabled = !prefill;
+                            confirmBtn.disabled = !prefill.trim();
                             // Focus the input
                             setTimeout(function () {
                                 document.getElementById('action-input').focus();
@@ -1363,6 +1435,27 @@
                         }
                     }
 
+                    // The signer's date context, "<IANA time zone>|<browser locale>" (e.g.
+                    // 'Europe/London|en-GB'), sent as the value of an auto Date placement. The zone
+                    // picks the signer's calendar day instead of the site guest user's GMT day (#549);
+                    // the locale picks the format when the tag asks for it ({@Signature_X:1:Date:local}).
+                    // Either part is blank when the browser can't say; the server validates both.
+                    function signerDateContext() {
+                        var zone = '';
+                        var locale = '';
+                        try {
+                            zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+                        } catch (e) {
+                            /* zone is best-effort */
+                        }
+                        try {
+                            locale = (navigator.languages && navigator.languages[0]) || navigator.language || '';
+                        } catch (e2) {
+                            /* locale is best-effort */
+                        }
+                        return zone + '|' + locale;
+                    }
+
                     function handleConfirmStep() {
                         var current = placements[currentStepIndex];
                         if (!current) return;
@@ -1370,7 +1463,7 @@
                         var value = '';
                         var inputEl = document.getElementById('action-input');
                         if (current.type === 'Date') {
-                            value = ''; // Server auto-fills
+                            value = signerDateContext(); // Server auto-fills the date for this signer
                         } else if (inputEl) {
                             value = inputEl.value.trim();
                             if (!value && current.type !== 'Date') return;
@@ -1418,7 +1511,15 @@
                     function handleCompleteSigning() {
                         var consentGiven = document.getElementById('guided-consent-checkbox').checked;
                         if (!consentGiven) return;
+                        var completeBtn = document.getElementById('btn-complete-signing');
+                        completeBtn.disabled = true;
+                        confirmConsentText('guided-consent-checkbox', saveGuidedSignature, function (message) {
+                            completeBtn.disabled = !document.getElementById('guided-consent-checkbox').checked;
+                            alert(message);
+                        });
+                    }
 
+                    function saveGuidedSignature() {
                         showState('processing');
                         document.getElementById('processing-status').textContent = 'Saving your signature...';
 
@@ -1450,8 +1551,14 @@
                             // signature...". The signature was never persisted.
                             '{}',
                             function (result, event) {
-                                if (!event.status) {
-                                    showError('Save failed: ' + (event.message || 'Unknown error'));
+                                if (!event.status || !result || result.success === false) {
+                                    // #407: the server refuses to finalize while a required placement is
+                                    // still Pending and says so in result.message. Show it instead of
+                                    // falling through to the "signature recorded" branch below.
+                                    showError(
+                                        (result && result.message) ||
+                                            'Save failed: ' + (event.message || 'Unknown error')
+                                    );
                                     return;
                                 }
                                 if (result.isComplete) {
@@ -1570,6 +1677,21 @@
                         var typedName = document.getElementById('typed-name').value.trim();
                         var consentGiven = document.getElementById('consent-checkbox').checked;
                         if (!typedName || !consentGiven) return;
+                        var submitBtn = document.getElementById('btn-submit');
+                        submitBtn.disabled = true;
+                        confirmConsentText(
+                            'consent-checkbox',
+                            function () {
+                                submitLegacySignature(typedName, consentGiven);
+                            },
+                            function (message) {
+                                updateLegacySubmitState();
+                                alert(message);
+                            }
+                        );
+                    }
+
+                    function submitLegacySignature(typedName, consentGiven) {
                         showState('processing');
                         var userAgent = navigator.userAgent || 'Unknown';
 
@@ -1585,8 +1707,13 @@
                                 // formFieldJson — see the note on the other call site.
                                 '{}',
                                 function (result, event) {
-                                    if (!event.status) {
-                                        showError('Save failed: ' + (event.message || 'Unknown error'));
+                                    if (!event.status || !result || result.success === false) {
+                                        // #407: surface a server-side refusal (result.message) rather than
+                                        // reporting the signature as recorded.
+                                        showError(
+                                            (result && result.message) ||
+                                                'Save failed: ' + (event.message || 'Unknown error')
+                                        );
                                         return;
                                     }
                                     if (result.isComplete) {

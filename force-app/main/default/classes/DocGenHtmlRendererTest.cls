@@ -102,6 +102,52 @@ private class DocGenHtmlRendererTest {
     }
 
     @IsTest
+    static void testTableVerticalMergeEmitsRowspanForHeaderLogo() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            Map<String, String> images = new Map<String, String>{
+                'rIdLogo' => EncodingUtil.base64Encode(Blob.valueOf('logo'))
+            };
+            String xml =
+                '<?xml version="1.0" encoding="UTF-8"?>' +
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+                'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
+                'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+                'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" ' +
+                'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+                '<w:body><w:tbl>' +
+                '<w:tblGrid><w:gridCol w:w="3168"/><w:gridCol w:w="7632"/></w:tblGrid>' +
+                '<w:tr>' +
+                '<w:tc><w:tcPr><w:vMerge w:val="restart"/><w:vAlign w:val="center"/></w:tcPr>' +
+                '<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1737360" cy="455023"/>' +
+                '<a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdLogo"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>' +
+                '</wp:inline></w:drawing></w:r></w:p></w:tc>' +
+                '<w:tc><w:p><w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:t>CENTURY UTILITY SERVICES</w:t></w:r></w:p></w:tc>' +
+                '</w:tr>' +
+                '<w:tr>' +
+                '<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>' +
+                '<w:tc><w:p><w:r><w:rPr><w:sz w:val="14"/></w:rPr><w:t>Reference line</w:t></w:r></w:p></w:tc>' +
+                '</w:tr>' +
+                '</w:tbl></w:body></w:document>';
+
+            String html = DocGenHtmlRenderer.convertToHtml(xml, images);
+
+            System.assert(
+                html.contains('rowspan="2"'),
+                'A Word vMerge restart should render as an HTML rowspan: ' + html
+            );
+            System.assert(
+                html.contains('vertical-align:middle'),
+                'The merged logo cell should keep Word center vertical alignment: ' + html
+            );
+            System.assert(
+                html.contains('width="182" height="48"'),
+                'The logo should keep the authored Word image extent: ' + html
+            );
+        }
+    }
+
+    @IsTest
     static void testTableColgroupFromTblGrid() {
         User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
         System.runAs(u) {
@@ -1600,24 +1646,258 @@ private class DocGenHtmlRendererTest {
     // Hyperlink rendering
     // =========================================================================
 
+    // A <w:hyperlink r:id="..."> the way Word writes it for Insert → Link.
+    private static String hyperlinkDocXml(String linkText) {
+        return '<?xml version="1.0" encoding="UTF-8"?>' +
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+            '<w:body>' +
+            '<w:p><w:hyperlink r:id="rId5" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+            '<w:r><w:t>' +
+            linkText +
+            '</w:t></w:r>' +
+            '</w:hyperlink></w:p>' +
+            '</w:body></w:document>';
+    }
+
+    // word/_rels/document.xml.rels holding one hyperlink relationship for rId5.
+    private static String hyperlinkRelsXml(String target, String targetMode) {
+        return '<?xml version="1.0" encoding="UTF-8"?>' +
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+            '<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"' +
+            ' Target="' +
+            target +
+            '"' +
+            (targetMode == null ? '' : ' TargetMode="' + targetMode + '"') +
+            '/>' +
+            '</Relationships>';
+    }
+
+    // #363 — with the rels resolved, a Word-authored link emits a real <a href>.
     @IsTest
-    static void testHyperlink() {
+    static void testHyperlinkResolvesUrlFromRels() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            String xml = DocGenHtmlRenderer.resolveHyperlinkRelIds(
+                hyperlinkDocXml('form X'),
+                hyperlinkRelsXml('https://example.com/formX', 'External')
+            );
+
+            String html = DocGenHtmlRenderer.convertToHtml(xml);
+
+            System.assert(html.contains('<a href='), 'Word-authored hyperlink should emit an anchor. Got: ' + html);
+            System.assert(
+                html.contains('<a href="https://example.com/formX"'),
+                'Anchor should carry the URL resolved from the rels part. Got: ' + html
+            );
+            System.assert(html.contains('form X'), 'Should contain link text');
+            System.assert(html.contains('color:#0563C1'), 'Should have link color');
+            System.assert(html.contains('text-decoration:underline'), 'Should have underline');
+        }
+    }
+
+    // A query string's & is escaped in the rels part and must reach the href that way,
+    // neither raw (malformed HTML) nor double-escaped.
+    @IsTest
+    static void testHyperlinkQueryStringAmpersandStaysEscaped() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            String xml = DocGenHtmlRenderer.resolveHyperlinkRelIds(
+                hyperlinkDocXml('Report'),
+                hyperlinkRelsXml('https://example.com/r?a=1&amp;b=2', 'External')
+            );
+
+            String html = DocGenHtmlRenderer.convertToHtml(xml);
+
+            System.assert(
+                html.contains('<a href="https://example.com/r?a=1&amp;b=2"'),
+                'Ampersand should stay XML-escaped exactly once. Got: ' + html
+            );
+            System.assert(!html.contains('&amp;amp;'), 'Ampersand should not be double-escaped. Got: ' + html);
+        }
+    }
+
+    // A hand-built .docx can write a bare & in the rels Target. It must be
+    // escaped on the way into w:docgen-url, not copied through raw (a bare &
+    // in combinedDocumentXml fails the strict downstream parse, blanking the PDF).
+    @IsTest
+    static void testHyperlinkRawAmpersandInRelsTargetGetsEscaped() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            String xml = DocGenHtmlRenderer.resolveHyperlinkRelIds(
+                hyperlinkDocXml('Report'),
+                hyperlinkRelsXml('https://example.com/r?a=1&b=2', 'External')
+            );
+
+            String html = DocGenHtmlRenderer.convertToHtml(xml);
+
+            System.assert(
+                html.contains('<a href="https://example.com/r?a=1&amp;b=2"'),
+                'A raw ampersand from the rels target must be escaped exactly once. Got: ' + html
+            );
+            System.assert(!html.contains('a=1&b=2'), 'Bare ampersand must not survive. Got: ' + html);
+            System.assert(!html.contains('&amp;amp;'), 'Must not double-escape. Got: ' + html);
+        }
+    }
+
+    // Internal (non-External) targets are file paths, not URLs — no anchor.
+    @IsTest
+    static void testHyperlinkInternalTargetNotLinked() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            String xml = DocGenHtmlRenderer.resolveHyperlinkRelIds(
+                hyperlinkDocXml('Click Here'),
+                hyperlinkRelsXml('other.docx', null)
+            );
+
+            String html = DocGenHtmlRenderer.convertToHtml(xml);
+
+            System.assert(!html.contains('<a href='), 'Internal target should not emit an anchor. Got: ' + html);
+            System.assert(html.contains('Click Here'), 'Should still render the text');
+            System.assert(html.contains('color:#0563C1'), 'Should keep the link styling');
+        }
+    }
+
+    // A hand-built .docx can point a relationship at a script URL; the styled-span
+    // fallback is the correct output, since this HTML also renders in the signature viewer.
+    @IsTest
+    static void testHyperlinkUnsafeSchemeNotLinked() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            String html = DocGenHtmlRenderer.convertToHtml(
+                DocGenHtmlRenderer.resolveHyperlinkRelIds(
+                    hyperlinkDocXml('Click Here'),
+                    hyperlinkRelsXml('javascript:alert(1)', 'External')
+                )
+            );
+            System.assert(!html.contains('<a href='), 'javascript: should not become an anchor. Got: ' + html);
+            System.assert(!html.containsIgnoreCase('javascript:'), 'Script URL should not reach output. Got: ' + html);
+
+            // Entity-obfuscated variant — the raw prefix isn't what a browser resolves.
+            String obfuscated = DocGenHtmlRenderer.convertToHtml(
+                DocGenHtmlRenderer.resolveHyperlinkRelIds(
+                    hyperlinkDocXml('Click Here'),
+                    hyperlinkRelsXml('java&#115;cript:alert(1)', 'External')
+                )
+            );
+            System.assert(
+                !obfuscated.contains('<a href='),
+                'Obfuscated script URL should not link. Got: ' + obfuscated
+            );
+        }
+    }
+
+    // mailto: is what Word writes for an email link and must survive.
+    @IsTest
+    static void testHyperlinkMailtoResolves() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            String html = DocGenHtmlRenderer.convertToHtml(
+                DocGenHtmlRenderer.resolveHyperlinkRelIds(
+                    hyperlinkDocXml('Email us'),
+                    hyperlinkRelsXml('mailto:sales@example.com', 'External')
+                )
+            );
+            System.assert(
+                html.contains('<a href="mailto:sales@example.com"'),
+                'mailto: link should resolve. Got: ' + html
+            );
+        }
+    }
+
+    // Without a rels part there is nothing to resolve — the pre-#363 styled-span
+    // fallback stays, and it must not throw or drop the text.
+    @IsTest
+    static void testHyperlinkWithoutRelsFallsBackToStyledText() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            String xml = hyperlinkDocXml('Click Here');
+            System.assertEquals(xml, DocGenHtmlRenderer.resolveHyperlinkRelIds(xml, null), 'Null rels is a no-op');
+
+            String html = DocGenHtmlRenderer.convertToHtml(xml);
+
+            System.assert(!html.contains('<a href='), 'No rels means no URL to emit. Got: ' + html);
+            System.assert(html.contains('Click Here'), 'Should contain link text');
+            System.assert(html.contains('color:#0563C1'), 'Should have link color');
+            System.assert(html.contains('text-decoration:underline'), 'Should have underline');
+        }
+    }
+
+    // Rich-text-generated links already carry w:docgen-url; resolution must leave them alone.
+    @IsTest
+    static void testHyperlinkRichTextUrlNotRestamped() {
         User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
         System.runAs(u) {
             String xml =
                 '<?xml version="1.0" encoding="UTF-8"?>' +
                 '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
-                '<w:body>' +
-                '<w:p><w:hyperlink r:id="rId5" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
-                '<w:r><w:t>Click Here</w:t></w:r>' +
-                '</w:hyperlink></w:p>' +
-                '</w:body></w:document>';
+                '<w:body><w:p>' +
+                '<w:hyperlink w:docgen-url="https://example.com/rich" r:id="rId5"' +
+                ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+                '<w:r><w:t>Rich</w:t></w:r></w:hyperlink>' +
+                '</w:p></w:body></w:document>';
 
-            String html = DocGenHtmlRenderer.convertToHtml(xml);
+            String html = DocGenHtmlRenderer.convertToHtml(
+                DocGenHtmlRenderer.resolveHyperlinkRelIds(xml, hyperlinkRelsXml('https://example.com/rels', 'External'))
+            );
 
-            System.assert(html.contains('Click Here'), 'Should contain link text');
-            System.assert(html.contains('color:#0563C1'), 'Should have link color');
-            System.assert(html.contains('text-decoration:underline'), 'Should have underline');
+            System.assert(
+                html.contains('<a href="https://example.com/rich"'),
+                'Existing docgen-url should win over the rels target. Got: ' + html
+            );
+            System.assert(!html.contains('example.com/rels'), 'Should not restamp a resolved link. Got: ' + html);
+        }
+    }
+
+    // An in-document bookmark has no r:id at all — left alone, per #363's scope note.
+    @IsTest
+    static void testHyperlinkAnchorOnlyUnchanged() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            String xml =
+                '<?xml version="1.0" encoding="UTF-8"?>' +
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+                '<w:body><w:p><w:hyperlink w:anchor="_Toc123">' +
+                '<w:r><w:t>Section 2</w:t></w:r></w:hyperlink></w:p></w:body></w:document>';
+
+            String html = DocGenHtmlRenderer.convertToHtml(
+                DocGenHtmlRenderer.resolveHyperlinkRelIds(xml, hyperlinkRelsXml('https://example.com/x', 'External'))
+            );
+
+            System.assert(!html.contains('<a href='), 'Bookmark link should not borrow an unrelated target');
+            System.assert(html.contains('Section 2'), 'Should contain link text');
+        }
+    }
+
+    // Two links in one paragraph, one resolvable and one not — each takes its own branch,
+    // and the surrounding runs survive the rewrite intact.
+    @IsTest
+    static void testHyperlinkMixedResolutionInOneParagraph() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            String xml =
+                '<?xml version="1.0" encoding="UTF-8"?>' +
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"' +
+                ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+                '<w:body><w:p>' +
+                '<w:r><w:t xml:space="preserve">See </w:t></w:r>' +
+                '<w:hyperlink r:id="rId5"><w:r><w:t>form X</w:t></w:r></w:hyperlink>' +
+                '<w:r><w:t xml:space="preserve"> and </w:t></w:r>' +
+                '<w:hyperlink r:id="rId9"><w:r><w:t>form Y</w:t></w:r></w:hyperlink>' +
+                '<w:r><w:t> today.</w:t></w:r>' +
+                '</w:p></w:body></w:document>';
+
+            String html = DocGenHtmlRenderer.convertToHtml(
+                DocGenHtmlRenderer.resolveHyperlinkRelIds(
+                    xml,
+                    hyperlinkRelsXml('https://example.com/formX', 'External')
+                )
+            );
+
+            System.assert(html.contains('<a href="https://example.com/formX"'), 'rId5 should link. Got: ' + html);
+            System.assertEquals(1, html.countMatches('<a href='), 'Only rId5 resolves; rId9 has no rel. Got: ' + html);
+            System.assert(html.contains('form Y'), 'Unresolved link keeps its text');
+            System.assert(html.contains('See ') && html.contains(' today.'), 'Surrounding runs preserved');
         }
     }
 
@@ -2541,6 +2821,327 @@ private class DocGenHtmlRendererTest {
     }
 
     @IsTest
+    static void testCompactTableHeaderDoesNotOverReserveTopMargin() {
+        String compactHeader =
+            '<w:hdr><w:tbl><w:tr>' +
+            '<w:tc><w:p><w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:t>Left</w:t></w:r></w:p></w:tc>' +
+            '<w:tc><w:p><w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:t>Right</w:t></w:r></w:p></w:tc>' +
+            '</w:tr></w:tbl></w:hdr>';
+        String docXml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            '<!-- DOCGEN_HEADER_START -->' +
+            compactHeader +
+            '<!-- DOCGEN_HEADER_END -->' +
+            '<w:p><w:r><w:t>Body</w:t></w:r></w:p>' +
+            '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/></w:sectPr>' +
+            '</w:body></w:document>';
+        String html = DocGenHtmlRenderer.convertToHtml(docXml);
+
+        System.assert(
+            !html.contains('margin: 1in 1in 1in 1in;'),
+            'A compact header should pull the body up to the header bottom instead of leaving the full top margin: ' +
+            html
+        );
+    }
+
+    @IsTest
+    static void testCustomerCompactThreeRowHeaderKeepsWordBodyTopMargin() {
+        String header =
+            '<w:hdr><w:p><w:pPr><w:pStyle w:val="Header"/><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r/></w:p>' +
+            '<w:tbl><w:tr>' +
+            '<w:tc><w:p><w:pPr><w:spacing w:after="0" w:before="0"/></w:pPr><w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:t>CENTURY UTILITIES</w:t></w:r></w:p></w:tc>' +
+            '<w:tc><w:p><w:pPr><w:spacing w:after="0" w:before="0"/></w:pPr><w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:t>BILLING SUMMARY</w:t></w:r></w:p></w:tc>' +
+            '<w:tc><w:p><w:pPr><w:spacing w:after="0" w:before="0"/></w:pPr><w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:t>PAGE HEADER</w:t></w:r></w:p></w:tc>' +
+            '</w:tr><w:tr>' +
+            '<w:tc><w:p><w:pPr><w:spacing w:after="0" w:before="0"/></w:pPr><w:r><w:rPr><w:sz w:val="14"/></w:rPr><w:t>Project: TEST-001</w:t></w:r></w:p></w:tc>' +
+            '<w:tc><w:p><w:pPr><w:spacing w:after="0" w:before="0"/></w:pPr><w:r><w:rPr><w:sz w:val="14"/></w:rPr><w:t>Period: October 2026</w:t></w:r></w:p></w:tc>' +
+            '<w:tc><w:p><w:pPr><w:spacing w:after="0" w:before="0"/></w:pPr><w:r><w:rPr><w:sz w:val="14"/></w:rPr><w:t>Region: Canada</w:t></w:r></w:p></w:tc>' +
+            '</w:tr><w:tr>' +
+            '<w:tc><w:p><w:pPr><w:spacing w:after="0" w:before="0"/></w:pPr><w:r><w:rPr><w:sz w:val="14"/></w:rPr><w:t>Invoice grouping</w:t></w:r></w:p></w:tc>' +
+            '<w:tc><w:p><w:pPr><w:spacing w:after="0" w:before="0"/></w:pPr><w:r><w:rPr><w:sz w:val="14"/></w:rPr><w:t>Labor / Allowances</w:t></w:r></w:p></w:tc>' +
+            '<w:tc><w:p><w:pPr><w:spacing w:after="0" w:before="0"/></w:pPr><w:r><w:rPr><w:sz w:val="14"/></w:rPr><w:t>QA DOCX TEST</w:t></w:r></w:p></w:tc>' +
+            '</w:tr></w:tbl></w:hdr>';
+        String docXml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            '<!-- DOCGEN_HEADER_START -->' +
+            header +
+            '<!-- DOCGEN_HEADER_END -->' +
+            '<w:p><w:r><w:t>LABOR AND EQUIPMENT BILLING SUMMARY</w:t></w:r></w:p>' +
+            '<w:sectPr><w:pgSz w:w="12240" w:h="20160"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="288" w:footer="720"/></w:sectPr>' +
+            '</w:body></w:document>';
+        String html = DocGenHtmlRenderer.convertToHtml(docXml);
+
+        System.assert(
+            html.contains('margin: 0.9'),
+            'The sample compact three-row header should place the body just after the header bottom: ' + html
+        );
+    }
+
+    @IsTest
+    static void testCompactFooterKeepsWordBodyBottomMargin() {
+        String footer =
+            '<w:ftr><w:p><w:pPr><w:pStyle w:val="Footer"/><w:jc w:val="center"/></w:pPr>' +
+            '<w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:t>PORTWOOD QA FOOTER</w:t></w:r></w:p></w:ftr>';
+        String docXml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            '<!-- DOCGEN_FOOTER_START -->' +
+            footer +
+            '<!-- DOCGEN_FOOTER_END -->' +
+            '<w:p><w:r><w:t>Body</w:t></w:r></w:p>' +
+            '<w:sectPr><w:pgSz w:w="12240" w:h="20160"/><w:pgMar w:top="792" w:right="720" w:bottom="720" w:left="720" w:header="288" w:footer="720"/></w:sectPr>' +
+            '</w:body></w:document>';
+        String html = DocGenHtmlRenderer.convertToHtml(docXml);
+
+        System.assert(
+            html.contains('margin: 0.55in 0.5in 0.5in 0.5in;'),
+            'A compact footer at Word\'s footer distance should not inflate the body bottom margin: ' + html
+        );
+    }
+
+    @IsTest
+    static void testCompactImageTextHeaderKeepsWordBodyTopMargin() {
+        String header =
+            '<w:hdr><w:p><w:pPr><w:pStyle w:val="Header"/><w:spacing w:after="0"/></w:pPr><w:r/></w:p>' +
+            '<w:tbl><w:tblGrid><w:gridCol w:w="3168"/><w:gridCol w:w="7632"/></w:tblGrid>' +
+            '<w:tr>' +
+            '<w:tc><w:tcPr><w:vMerge w:val="restart"/><w:vAlign w:val="center"/></w:tcPr>' +
+            '<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1737360" cy="455023"/></wp:inline></w:drawing></w:r></w:p></w:tc>' +
+            '<w:tc><w:tcPr><w:vAlign w:val="center"/></w:tcPr><w:p><w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:t>CENTURY UTILITY SERVICES</w:t></w:r></w:p></w:tc>' +
+            '</w:tr><w:tr>' +
+            '<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>' +
+            '<w:tc><w:tcPr><w:vAlign w:val="center"/></w:tcPr><w:p><w:r><w:rPr><w:sz w:val="14"/></w:rPr><w:t>Reference line</w:t></w:r></w:p></w:tc>' +
+            '</w:tr></w:tbl><w:p><w:pPr><w:pStyle w:val="Header"/><w:spacing w:after="0"/></w:pPr><w:r/></w:p></w:hdr>';
+        String docXml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body>' +
+            '<!-- DOCGEN_HEADER_START -->' +
+            header +
+            '<!-- DOCGEN_HEADER_END -->' +
+            '<w:p><w:r><w:t>Body starts where Word body margin places it</w:t></w:r></w:p>' +
+            '<w:sectPr><w:pgSz w:w="12240" w:h="20160"/><w:pgMar w:top="792" w:right="720" w:bottom="720" w:left="720" w:header="288" w:footer="720"/></w:sectPr>' +
+            '</w:body></w:document>';
+        String html = DocGenHtmlRenderer.convertToHtml(docXml);
+
+        System.assert(
+            !html.contains('margin: 0.55in 0.5in 0.5in 0.5in;'),
+            'A compact logo/text header should use the header bottom plus small clearance as the body start, not the old full top margin: ' +
+            html
+        );
+        System.assert(
+            html.contains(
+                '@top-center { content: element(docgen-running-header); vertical-align: top; padding-top: 0.2in; }'
+            ),
+            'The running header should be pinned to Word\'s authored header distance from the page top: ' + html
+        );
+        System.assert(
+            html.contains('id="docgen-header" data-dg-region="header"><table'),
+            'Empty header paragraphs around a table should not become visible blank lines in PDF chrome: ' + html
+        );
+        System.assert(
+            html.contains('<p style="font-size:8'),
+            'Header paragraphs should carry run font size so PDF line boxes match the measured header height: ' + html
+        );
+        System.assert(
+            !html.contains('</table><p style="margin:0;">&nbsp;</p></div><div class="docgen-body-content">'),
+            'A trailing empty header paragraph should not add blank space between the header table and body: ' + html
+        );
+    }
+
+    @IsTest
+    static void testMultiRowTableHeaderUsesHeaderBottomForBodyTopMargin() {
+        String rows = '';
+        for (Integer i = 0; i < 9; i++) {
+            rows +=
+                '<w:tr><w:tc><w:p><w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:t>Row ' +
+                i +
+                '</w:t></w:r></w:p></w:tc></w:tr>';
+        }
+        String docXml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            '<!-- DOCGEN_HEADER_START --><w:hdr><w:tbl>' +
+            rows +
+            '</w:tbl></w:hdr><!-- DOCGEN_HEADER_END -->' +
+            '<w:p><w:r><w:t>Body</w:t></w:r></w:p>' +
+            '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/></w:sectPr>' +
+            '</w:body></w:document>';
+        String html = DocGenHtmlRenderer.convertToHtml(docXml);
+
+        System.assert(
+            !html.contains('margin: 1in 1in 1in 1in;'),
+            'DOCX header height should define the body start so there is no unused gap below the header: ' + html
+        );
+    }
+
+    @IsTest
+    static void testZeroPageMarginsUsePlainCssLengths() {
+        String xml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            '<w:p><w:r><w:t>Full bleed cover</w:t></w:r></w:p>' +
+            '<w:sectPr><w:pgSz w:w="12240" w:h="14400"/>' +
+            '<w:pgMar w:top="0" w:right="0" w:bottom="0" w:left="0" w:header="0" w:footer="0"/>' +
+            '</w:sectPr></w:body></w:document>';
+
+        String html = DocGenHtmlRenderer.convertToHtml(xml);
+
+        System.assert(
+            html.contains('@page { size: 8.5in 10in; margin: 0in 0in 0in 0in;'),
+            'Zero margins and whole-number page sizes must be valid CSS lengths, without scientific notation: ' + html
+        );
+        System.assert(
+            html.contains('body { margin: 0;'),
+            'Word page margins must not acquire the HTML body default inset, which overflows a full-page cover: ' + html
+        );
+    }
+
+    @IsTest
+    static void testZeroFirstPageMarginsUsePlainCssLengths() {
+        String xml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            '<!-- DOCGEN_HEADER_START --><w:hdr><w:p><w:r><w:t>Default header</w:t></w:r></w:p></w:hdr><!-- DOCGEN_HEADER_END -->' +
+            '<!-- DOCGEN_FOOTER_START --><w:ftr><w:p><w:r><w:t>Default footer</w:t></w:r></w:p></w:ftr><!-- DOCGEN_FOOTER_END -->' +
+            '<w:p><w:r><w:t>Cover without header or footer</w:t></w:r></w:p>' +
+            '<w:sectPr><w:titlePg/><w:pgSz w:w="12240" w:h="15840"/>' +
+            '<w:pgMar w:top="0" w:right="0" w:bottom="0" w:left="0" w:header="0" w:footer="0"/>' +
+            '</w:sectPr></w:body></w:document>';
+
+        String html = DocGenHtmlRenderer.convertToHtml(xml);
+
+        System.assert(
+            html.contains('@page :first { margin: 0in 0in 0in 0in;'),
+            'The cover must retain zero margins when later pages reserve space for running headers and footers: ' + html
+        );
+    }
+
+    @IsTest
+    static void testZeroHeaderFooterDistancesUsePlainCssLengths() {
+        String xml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            '<!-- DOCGEN_HEADER_START --><w:hdr><w:p><w:r><w:t>Header</w:t></w:r></w:p></w:hdr><!-- DOCGEN_HEADER_END -->' +
+            '<!-- DOCGEN_FOOTER_START --><w:ftr><w:p><w:r><w:t>Footer</w:t></w:r></w:p></w:ftr><!-- DOCGEN_FOOTER_END -->' +
+            '<!-- DOCGEN_HEADER_FIRST_START --><w:hdr><w:p><w:r><w:t>First header</w:t></w:r></w:p></w:hdr><!-- DOCGEN_HEADER_FIRST_END -->' +
+            '<!-- DOCGEN_FOOTER_FIRST_START --><w:ftr><w:p><w:r><w:t>First footer</w:t></w:r></w:p></w:ftr><!-- DOCGEN_FOOTER_FIRST_END -->' +
+            '<w:p><w:r><w:t>Body</w:t></w:r></w:p>' +
+            '<w:sectPr><w:titlePg/><w:pgSz w:w="12240" w:h="15840"/>' +
+            '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="0" w:footer="0"/>' +
+            '</w:sectPr></w:body></w:document>';
+
+        String html = DocGenHtmlRenderer.convertToHtml(xml);
+
+        for (String region : new List<String>{ 'header', 'header-first', 'footer', 'footer-first' }) {
+            String padding = region.startsWith('header') ? 'top' : 'bottom';
+            System.assert(
+                html.contains(
+                    'element(docgen-running-' +
+                        region +
+                        '); vertical-align: ' +
+                        padding +
+                        '; padding-' +
+                        padding +
+                        ': 0in;'
+                ),
+                'Word zero distance must remain a valid CSS length for ' + region + ': ' + html
+            );
+        }
+    }
+
+    @IsTest
+    static void testFractionalPageMarginsRetainTwipPrecision() {
+        String xml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            '<w:p><w:r><w:t>Asymmetric margins</w:t></w:r></w:p>' +
+            '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>' +
+            '<w:pgMar w:top="1" w:right="792" w:bottom="1440" w:left="0"/>' +
+            '</w:sectPr></w:body></w:document>';
+
+        String html = DocGenHtmlRenderer.convertToHtml(xml);
+
+        System.assert(html.contains('margin: 0.000694444'), 'A one-twip margin must not be rounded away: ' + html);
+        System.assert(html.contains('in 0.55in 1in 0in;'), 'Fractional, whole and zero margins must coexist: ' + html);
+        System.assert(
+            html.contains('size: 8.268055555'),
+            'Page dimensions must retain their original precision: ' + html
+        );
+    }
+
+    @IsTest
+    static void testTallFirstPageHeaderDoesNotGrowNormalPageMargin() {
+        String firstHeader = '<w:hdr><w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="1280160"/></wp:inline></w:drawing></w:r></w:p></w:hdr>';
+        String docXml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body>' +
+            '<!-- DOCGEN_HEADER_START --><w:hdr><w:p><w:r><w:t>Default</w:t></w:r></w:p></w:hdr><!-- DOCGEN_HEADER_END -->' +
+            '<!-- DOCGEN_HEADER_FIRST_START -->' +
+            firstHeader +
+            '<!-- DOCGEN_HEADER_FIRST_END -->' +
+            '<w:p><w:r><w:t>Body</w:t></w:r></w:p>' +
+            '<w:sectPr><w:titlePg/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/></w:sectPr>' +
+            '</w:body></w:document>';
+        String html = DocGenHtmlRenderer.convertToHtml(docXml);
+
+        System.assert(
+            !html.contains('@page { size: 8.5in 11in; margin: 1in 1in 1in 1in;'),
+            'Normal pages should also use their default header bottom as the body start: ' + html
+        );
+        System.assert(
+            html.contains('@page :first { margin: 2.25in 1in 1in 1in;'),
+            'The first page should get a body start based on its tall first-page header bottom plus clearance: ' + html
+        );
+    }
+
+    @IsTest
+    static void testDefaultTallHeaderUsesHeaderBottomForBodyTopMargin() {
+        String docXml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body>' +
+            '<!-- DOCGEN_HEADER_START --><w:hdr><w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="1280160"/></wp:inline></w:drawing></w:r></w:p></w:hdr><!-- DOCGEN_HEADER_END -->' +
+            '<w:p><w:r><w:t>Body</w:t></w:r></w:p>' +
+            '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/></w:sectPr>' +
+            '</w:body></w:document>';
+        String html = DocGenHtmlRenderer.convertToHtml(docXml);
+
+        System.assert(
+            html.contains('margin: 2.25in 1in 1in 1in;'),
+            'A DOCX default header should place the body just after the header bottom: ' + html
+        );
+    }
+
+    @IsTest
+    static void testFooterHeightHonorsDirectAndStyleFontSizes() {
+        DocGenHtmlRenderer.stylesXml =
+            '<?xml version="1.0"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+            '<w:style w:type="character" w:styleId="TinyFooter"><w:rPr><w:sz w:val="16"/></w:rPr></w:style>' +
+            '</w:styles>';
+        try {
+            String directRows = '';
+            String styledRows = '';
+            for (Integer i = 0; i < 12; i++) {
+                directRows += '<w:p><w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:t>D</w:t></w:r></w:p>';
+                styledRows += '<w:p><w:r><w:rPr><w:rStyle w:val="TinyFooter"/></w:rPr><w:t>S</w:t></w:r></w:p>';
+            }
+            String directDoc =
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+                '<!-- DOCGEN_FOOTER_START --><w:ftr>' +
+                directRows +
+                '</w:ftr><!-- DOCGEN_FOOTER_END -->' +
+                '<w:p><w:r><w:t>Body</w:t></w:r></w:p>' +
+                '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/></w:sectPr>' +
+                '</w:body></w:document>';
+            String styledDoc = directDoc.replace(directRows, styledRows);
+
+            String directHtml = DocGenHtmlRenderer.convertToHtml(directDoc);
+            String styledHtml = DocGenHtmlRenderer.convertToHtml(styledDoc);
+
+            System.assert(
+                directHtml.contains('margin: 1in 1in 1.5'),
+                'Twelve direct 8pt footer lines should reserve about 1.5in, not the 11pt default height: ' + directHtml
+            );
+            System.assert(
+                styledHtml.contains('margin: 1in 1in 1.5'),
+                'Twelve style-inherited 8pt footer lines should use the inherited font size: ' + styledHtml
+            );
+        } finally {
+            DocGenHtmlRenderer.stylesXml = null;
+        }
+    }
+
+    @IsTest
     static void testExtractMarkerSection() {
         Map<String, String> r = DocGenHtmlRenderer.extractMarkerSection(
             'before<!-- A -->payload<!-- B -->after',
@@ -2767,6 +3368,123 @@ private class DocGenHtmlRendererTest {
         System.assert(!result.contains('<mc:AlternateContent'), 'AlternateContent textbox should be unwrapped');
     }
 
+    private static String floatingTextbox(String label, Integer verticalOffset) {
+        return '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor>' +
+            '<wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>' +
+            '<wp:positionV relativeFrom="paragraph"><wp:posOffset>' +
+            verticalOffset +
+            '</wp:posOffset></wp:positionV><wp:extent cx="2743200" cy="228600"/>' +
+            '<wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>' +
+            label +
+            '</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp>' +
+            '</wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox><w:txbxContent>' +
+            '<w:p><w:r><w:t>Duplicate fallback</w:t></w:r></w:p>' +
+            '</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r>';
+    }
+
+    @IsTest
+    static void unwrapTextboxes_keepsSiblingBoxesInBodyHeaderAndFooter() {
+        String body =
+            '<w:p>' +
+            floatingTextbox('First body box', 0) +
+            floatingTextbox('Second body box', 300000) +
+            '</w:p>';
+        String header =
+            '<w:p>' +
+            floatingTextbox('First header box', 0) +
+            floatingTextbox('Second header box', 300000) +
+            '</w:p>';
+        String footer =
+            '<w:p>' +
+            floatingTextbox('First footer box', 0) +
+            floatingTextbox('Second footer box', 300000) +
+            '</w:p>';
+        String following = '<w:p><w:r><w:t>Following paragraph</w:t></w:r></w:p>';
+        String xml =
+            '<w:document><w:body>' +
+            body +
+            following +
+            '</w:body></w:document>' +
+            '<!-- DOCGEN_HEADER_START --><w:hdr>' +
+            header +
+            '</w:hdr><!-- DOCGEN_HEADER_END -->' +
+            '<!-- DOCGEN_FOOTER_START --><w:ftr>' +
+            footer +
+            '</w:ftr><!-- DOCGEN_FOOTER_END -->';
+
+        String html = DocGenHtmlRenderer.convertToHtml(xml);
+        for (String region : new List<String>{ 'body', 'header', 'footer' }) {
+            Integer first = html.indexOf('First ' + region + ' box');
+            Integer second = html.indexOf('Second ' + region + ' box');
+            System.assert(first >= 0 && second > first, 'Preserve both ' + region + ' textboxes in order');
+            System.assertEquals(second, html.lastIndexOf('Second ' + region + ' box'), 'Emit each textbox once');
+        }
+        System.assert(
+            html.indexOf('Following paragraph') > html.indexOf('Second body box'),
+            'Keep following paragraph'
+        );
+        System.assert(!html.contains('Duplicate fallback'), 'Use the modern Choice once');
+        System.assert(!html.contains('__DGTXBX_'), 'Resolve all textbox markers');
+    }
+
+    @IsTest
+    static void unwrapTextboxes_nestedTextboxRendersOnceInsideOuterBox() {
+        // A textbox holding another textbox. The block must end at its own
+        // closing tag, so the outer Fallback is never emitted as a second box.
+        String nested = '<w:p>' + floatingTextbox('Inner box', 0) + '</w:p>';
+        String outerBox =
+            '<w:p><w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor>' +
+            '<wp:extent cx="2743200" cy="914400"/><wps:wsp><wps:txbx><w:txbxContent>' +
+            '<w:p><w:r><w:t>Outer box</w:t></w:r></w:p>' +
+            nested +
+            '</w:txbxContent></wps:txbx></wps:wsp></wp:anchor></w:drawing></mc:Choice>' +
+            '<mc:Fallback><w:pict><v:textbox><w:txbxContent>' +
+            '<w:p><w:r><w:t>Outer fallback</w:t></w:r></w:p>' +
+            nested +
+            '</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>';
+        String xml =
+            '<w:document><w:body>' +
+            outerBox +
+            '<w:p><w:r><w:t>Following paragraph</w:t></w:r></w:p></w:body></w:document>';
+
+        String html = DocGenHtmlRenderer.convertToHtml(xml);
+        Integer outerAt = html.indexOf('Outer box');
+        Integer innerAt = html.indexOf('Inner box');
+        System.assert(outerAt >= 0 && innerAt > outerAt, 'Keep nested box text after outer text');
+        System.assertEquals(outerAt, html.lastIndexOf('Outer box'), 'Emit outer box once');
+        System.assertEquals(innerAt, html.lastIndexOf('Inner box'), 'Emit inner box once');
+        System.assertEquals(1, html.countMatches('docgen-textbox'), 'Nested box flows inside the outer box');
+        System.assert(!html.contains('Outer fallback'), 'Skip outer Fallback');
+        System.assert(!html.contains('Duplicate fallback'), 'Skip inner Fallback');
+        System.assert(!html.contains('__DGTXBX_'), 'Resolve all textbox markers');
+        System.assert(html.indexOf('Following paragraph') > innerAt, 'Keep following paragraph');
+    }
+
+    @IsTest
+    static void unwrapTextboxes_pictureAlternateContentRendersOnce() {
+        // A picture in AlternateContent (no textbox) beside a floating textbox.
+        // The picture's paragraph stays, and only its Choice branch renders.
+        String picture =
+            '<w:p><w:r><w:t>Logo caption</w:t></w:r><w:r><mc:AlternateContent><mc:Choice Requires="wps">' +
+            '<w:drawing><wp:anchor><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData><pic:pic>' +
+            '<pic:blipFill><a:blip r:embed="rIdLogo"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>' +
+            '</wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape>' +
+            '<v:imagedata r:id="rIdLogo"/></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>';
+        String xml =
+            '<w:document><w:body>' +
+            picture +
+            '<w:p>' +
+            floatingTextbox('Box after logo', 0) +
+            '</w:p></w:body></w:document>';
+        String src = '/sfc/servlet.shepherd/version/download/068000000000001AAA';
+
+        String html = DocGenHtmlRenderer.convertToHtml(xml, new Map<String, String>{ 'rIdLogo' => src });
+        System.assert(html.contains('Logo caption'), 'Keep the picture paragraph');
+        System.assertEquals(1, html.countMatches(src), 'Render the picture once');
+        System.assert(html.indexOf('Box after logo') > html.indexOf(src), 'Keep textbox after the picture');
+        System.assert(!html.contains('Duplicate fallback'), 'Use the textbox Choice once');
+    }
+
     @IsTest
     static void findEnclosingParagraphStart_skipsPrefixFalseMatches() {
         // <w:pPr>/<w:pStyle> share the '<w:p' prefix; the helper must skip them and
@@ -2775,5 +3493,343 @@ private class DocGenHtmlRendererTest {
         Integer hereIdx = xml.indexOf('HERE');
         Integer pStart = DocGenHtmlRenderer.findEnclosingParagraphStart(xml, hereIdx);
         System.assertEquals(xml.indexOf('<w:p>'), pStart, 'Should return the real <w:p>, not <w:pPr>/<w:pStyle>');
+    }
+
+    @IsTest
+    static void testParagraphStyleAlignmentShadingBordersAndGrouping() {
+        DocGenHtmlRenderer.stylesXml =
+            '<?xml version="1.0" encoding="UTF-8"?>' +
+            '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+            '<w:style w:type="paragraph" w:styleId="ShadedBox">' +
+            '<w:name w:val="ShadedBox"/>' +
+            '<w:pPr>' +
+            '<w:pBdr>' +
+            '<w:top w:val="single" w:sz="4" w:space="6" w:color="333333"/>' +
+            '<w:bottom w:val="single" w:sz="4" w:space="6" w:color="333333"/>' +
+            '</w:pBdr>' +
+            '<w:shd w:val="clear" w:color="auto" w:fill="D9D9D9"/>' +
+            '<w:spacing w:before="120" w:after="120"/>' +
+            '<w:ind w:left="360" w:right="360"/>' +
+            '<w:jc w:val="center"/>' +
+            '</w:pPr>' +
+            '</w:style>' +
+            '</w:styles>';
+        try {
+            String xml =
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+                '<w:p><w:pPr><w:pStyle w:val="ShadedBox"/><w:shd w:val="clear" w:fill="D9D9D9"/><w:jc w:val="center"/></w:pPr><w:r><w:t>Line 1</w:t></w:r></w:p>' +
+                '<w:p><w:pPr><w:pStyle w:val="ShadedBox"/><w:shd w:val="clear" w:fill="D9D9D9"/><w:jc w:val="center"/></w:pPr><w:r><w:t>Line 2</w:t></w:r></w:p>' +
+                '<w:p><w:pPr><w:pStyle w:val="ShadedBox"/></w:pPr><w:r><w:t>Line 3</w:t></w:r></w:p>' +
+                '<w:p><w:pPr><w:pStyle w:val="ShadedBox"/></w:pPr><w:r><w:t>Line 4</w:t></w:r></w:p>' +
+                '</w:body></w:document>';
+
+            String body = DocGenHtmlRenderer.convertToHtml(xml).substringAfter('<body>');
+            System.assertEquals(
+                1,
+                body.countMatches('background-color:#D9D9D9'),
+                'Consecutive styled paragraphs should share one shaded container'
+            );
+            System.assertEquals(1, body.countMatches('border-top:'), 'Consecutive group should emit one top border');
+            System.assertEquals(
+                1,
+                body.countMatches('border-bottom:'),
+                'Consecutive group should emit one bottom border'
+            );
+            System.assert(body.contains('padding-top:6pt'), 'Should honor w:space on top border');
+            System.assert(body.contains('padding-bottom:6pt'), 'Should honor w:space on bottom border');
+            System.assert(
+                body.contains('margin-left:18.00pt'),
+                'Should inherit shared left indentation onto group: ' + body
+            );
+            System.assertEquals(
+                4,
+                body.countMatches('text-align:center'),
+                'All lines including style-only ones should inherit center alignment'
+            );
+        } finally {
+            DocGenHtmlRenderer.stylesXml = null;
+        }
+    }
+
+    @IsTest
+    static void testParagraphStyleBasedOnInheritanceAndInlineOverride() {
+        DocGenHtmlRenderer.stylesXml =
+            '<?xml version="1.0" encoding="UTF-8"?>' +
+            '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+            '<w:style w:type="paragraph" w:styleId="BaseBox">' +
+            '<w:pPr><w:shd w:val="clear" w:fill="EEEEEE"/><w:ind w:left="720"/><w:jc w:val="center"/></w:pPr>' +
+            '<w:rPr><w:color w:val="222222"/></w:rPr>' +
+            '</w:style>' +
+            '<w:style w:type="paragraph" w:styleId="ChildBox">' +
+            '<w:basedOn w:val="BaseBox"/>' +
+            '<w:pPr><w:shd w:val="clear" w:fill="CCE5FF"/></w:pPr>' +
+            '</w:style>' +
+            '</w:styles>';
+        try {
+            String xml =
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+                '<w:p><w:pPr><w:pStyle w:val="ChildBox"/></w:pPr><w:r><w:t>Inherited</w:t></w:r></w:p>' +
+                '<w:p><w:pPr><w:pStyle w:val="ChildBox"/><w:jc w:val="left"/><w:shd w:val="clear" w:fill="FFFFFF"/></w:pPr><w:r><w:t>Overridden</w:t></w:r></w:p>' +
+                '<w:p><w:pPr><w:pStyle w:val="ChildBox"/><w:shd w:val="clear" w:fill="auto"/></w:pPr><w:r><w:t>AutoFill</w:t></w:r></w:p>' +
+                '</w:body></w:document>';
+
+            String body = DocGenHtmlRenderer.convertToHtml(xml).substringAfter('<body>');
+            String firstP = body.substringBefore('Inherited</p>');
+            String secondP = body.substringBetween('Inherited</p>', 'Overridden</p>');
+            String thirdP = body.substringAfter('Overridden</p>');
+
+            System.assert(
+                firstP.contains('background-color:#CCE5FF'),
+                'Child style fill should override parent style fill'
+            );
+            System.assert(firstP.contains('text-align:center'), 'Child style should inherit parent alignment');
+            System.assert(
+                firstP.contains('margin-left:36.00pt'),
+                'Child style should inherit parent indentation: ' + firstP
+            );
+            System.assert(firstP.contains('color:#222222'), 'Child style should inherit parent text color');
+
+            System.assert(
+                secondP.contains('text-align:left') && !secondP.contains('text-align:center'),
+                'Inline jc should override style jc'
+            );
+            System.assert(
+                secondP.contains('background-color:#FFFFFF') && !secondP.contains('#CCE5FF'),
+                'Inline shd should override style shd'
+            );
+            System.assert(!thirdP.contains('background-color:'), 'Inline auto shd should suppress style shading');
+        } finally {
+            DocGenHtmlRenderer.stylesXml = null;
+        }
+    }
+
+    @IsTest
+    static void issue700_sameParagraphTextAndInlinePicturePreservedWithStyledTextbox() {
+        String inlineSrc = '/sfc/servlet.shepherd/version/download/068000000000010AAA';
+        String ctrlSrc = '/sfc/servlet.shepherd/version/download/068000000000020AAA';
+        String xml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+            'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+            'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" ' +
+            'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" ' +
+            'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">' +
+            '<w:body>' +
+            '<w:p><w:r><w:t>Issue 700 Title</w:t></w:r></w:p>' +
+            '<w:p>' +
+            '<w:r><w:t xml:space="preserve">Before </w:t></w:r>' +
+            '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor>' +
+            '<wp:positionH relativeFrom="column"><wp:posOffset>2743200</wp:posOffset></wp:positionH>' +
+            '<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>' +
+            '<wp:extent cx="1828800" cy="685800"/>' +
+            '<wps:wsp>' +
+            '<wps:spPr><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill>' +
+            '<a:ln w="12700"><a:solidFill><a:srgbClr val="666666"/></a:solidFill></a:ln></wps:spPr>' +
+            '<wps:txbx><w:txbxContent><w:p><w:r><w:t>IN BOX</w:t></w:r></w:p>' +
+            '<w:p><w:r><w:t>Name: Alice</w:t></w:r></w:p></w:txbxContent></wps:txbx>' +
+            '<wps:bodyPr lIns="91440" tIns="45720" rIns="91440" bIns="45720"/>' +
+            '</wps:wsp></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape fillcolor="#D9D9D9">' +
+            '<v:textbox><w:txbxContent><w:p><w:r><w:t>Fallback</w:t></w:r></w:p></w:txbxContent></v:textbox>' +
+            '</v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>' +
+            '<w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData><pic:pic>' +
+            '<pic:blipFill><a:blip r:embed="rIdInline"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>' +
+            '</wp:inline></w:drawing></w:r>' +
+            '</w:p>' +
+            '<w:p><w:r><w:t>Control picture:</w:t></w:r></w:p>' +
+            '<w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData><pic:pic>' +
+            '<pic:blipFill><a:blip r:embed="rIdCtrl"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>' +
+            '</wp:inline></w:drawing></w:r></w:p>' +
+            '</w:body></w:document>';
+
+        String body = DocGenHtmlRenderer.convertToHtml(
+                xml,
+                new Map<String, String>{ 'rIdInline' => inlineSrc, 'rIdCtrl' => ctrlSrc }
+            )
+            .substringAfter('<body>');
+
+        System.assert(body.contains('Before '), 'Preserve text sharing paragraph with textbox: ' + body);
+        System.assert(body.contains(inlineSrc), 'Preserve inline picture sharing paragraph with textbox: ' + body);
+        System.assert(body.contains(ctrlSrc), 'Preserve control picture in separate paragraph');
+        System.assert(body.contains('IN BOX') && body.contains('Name: Alice'), 'Preserve textbox content');
+        System.assert(body.contains('background-color:#D9D9D9'), 'Preserve textbox fill color: ' + body);
+        System.assert(body.contains('border:1.00pt solid #666666'), 'Preserve textbox border: ' + body);
+        System.assert(body.contains('padding:3.6pt 7.2pt 3.6pt 7.2pt'), 'Preserve textbox insets padding: ' + body);
+        System.assert(body.contains('position:relative;'), 'Anchor paragraph-relative textbox inside flow container');
+        System.assert(body.contains('position:absolute;'), 'Paragraph-relative textbox should not use fixed page top');
+        System.assert(
+            body.indexOf('docgen-txbx-anchor') > body.indexOf('Issue 700 Title'),
+            'Flow anchor must stay after title so it does not overlap title'
+        );
+        System.assert(!body.contains('Fallback'), 'Do not leak fallback branch');
+        System.assert(!body.contains('__DGTXBX_'), 'Resolve all textbox markers');
+    }
+
+    @IsTest
+    static void issue700_pageAnchoredTextboxKeepsFixedPositionAndNoFillSafety() {
+        String xml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+            'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+            'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" ' +
+            'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">' +
+            '<w:body>' +
+            '<w:p>' +
+            '<w:r><w:t>Page label</w:t></w:r>' +
+            '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor>' +
+            '<wp:positionH relativeFrom="page"><wp:posOffset>914400</wp:posOffset></wp:positionH>' +
+            '<wp:positionV relativeFrom="page"><wp:posOffset>914400</wp:posOffset></wp:positionV>' +
+            '<wp:extent cx="1828800" cy="457200"/>' +
+            '<wps:wsp>' +
+            '<wps:spPr><a:noFill/><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr>' +
+            '<wps:txbx><w:txbxContent><w:p><w:r><w:t>Page Box</w:t></w:r></w:p></w:txbxContent></wps:txbx>' +
+            '<wps:bodyPr/></wps:wsp></wp:anchor></w:drawing></mc:Choice></mc:AlternateContent></w:r>' +
+            '</w:p>' +
+            '</w:body></w:document>';
+
+        String body = DocGenHtmlRenderer.convertToHtml(xml).substringAfter('<body>');
+        System.assert(body.contains('Page label'), 'Keep paragraph text alongside page-anchored textbox');
+        System.assert(body.contains('Page Box'), 'Keep page-anchored textbox content');
+        System.assert(body.contains('position:fixed;'), 'Page-anchored textbox should retain fixed positioning');
+        System.assert(body.contains('border:1.00pt solid #000000'), 'Border color should still apply');
+        System.assert(
+            !body.contains('background-color:#000000'),
+            'a:noFill must not pick up border a:ln solidFill color: ' + body
+        );
+    }
+
+    // #751 — Blob.toPdf knows no named family, so the generic after the Word font name
+    // decides the face. Serif Word fonts must fall back to serif, not sans-serif.
+    private static String issue751Doc(String paragraphs) {
+        return '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            paragraphs +
+            '</w:body></w:document>';
+    }
+
+    private static String issue751Styles(String docDefaultRPr, String normalRPr, String extraStyles) {
+        return '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+            (docDefaultRPr == null
+                ? ''
+                : '<w:docDefaults><w:rPrDefault><w:rPr>' + docDefaultRPr + '</w:rPr></w:rPrDefault></w:docDefaults>') +
+            '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>' +
+            (normalRPr == null ? '' : '<w:rPr>' + normalRPr + '</w:rPr>') +
+            '</w:style>' +
+            (extraStyles == null ? '' : extraStyles) +
+            '</w:styles>';
+    }
+
+    @IsTest
+    static void issue751_runSerifFontFallsBackToSerif() {
+        String html = DocGenHtmlRenderer.convertToHtml(
+            issue751Doc(
+                '<w:p><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/>' +
+                '<w:sz w:val="28"/></w:rPr><w:t>Serif text</w:t></w:r></w:p>'
+            )
+        );
+        System.assert(
+            html.contains('font-family:\'Times New Roman\',Times,serif'),
+            'Times New Roman must fall back to serif: ' + html
+        );
+        System.assert(!html.contains('\'Times New Roman\',sans-serif'), 'No sans-serif fallback for a serif font');
+        System.assert(html.contains('font-size:14'), 'Explicit run size is unchanged');
+    }
+
+    @IsTest
+    static void issue751_runSansFontKeepsSansFallback() {
+        String html = DocGenHtmlRenderer.convertToHtml(
+            issue751Doc('<w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri"/></w:rPr><w:t>Sans text</w:t></w:r></w:p>')
+        );
+        System.assert(html.contains('font-family:\'Calibri\',sans-serif'), 'Non-serif fonts keep sans-serif: ' + html);
+    }
+
+    @IsTest
+    static void issue751_wordFontFallbackClassifiesFonts() {
+        System.assertEquals('Times,serif', DocGenHtmlRenderer.wordFontFallback('Georgia'));
+        System.assertEquals('Times,serif', DocGenHtmlRenderer.wordFontFallback(' garamond '), 'Trim and ignore case');
+        System.assertEquals('Times,serif', DocGenHtmlRenderer.wordFontFallback('Book Antiqua'));
+        System.assertEquals('sans-serif', DocGenHtmlRenderer.wordFontFallback('Arial'));
+        System.assertEquals('sans-serif', DocGenHtmlRenderer.wordFontFallback(null));
+    }
+
+    @IsTest
+    static void issue751_paragraphStyleSerifFontFallsBackToSerif() {
+        DocGenHtmlRenderer.stylesXml = issue751Styles(
+            null,
+            null,
+            '<w:style w:type="paragraph" w:styleId="LegalBody"><w:name w:val="Legal Body"/>' +
+            '<w:rPr><w:rFonts w:ascii="Cambria" w:hAnsi="Cambria"/></w:rPr></w:style>'
+        );
+        String html = DocGenHtmlRenderer.convertToHtml(
+            issue751Doc('<w:p><w:pPr><w:pStyle w:val="LegalBody"/></w:pPr><w:r><w:t>Styled</w:t></w:r></w:p>')
+        );
+        System.assert(
+            html.contains('font-family:\'Cambria\',Times,serif'),
+            'Paragraph-style serif font must fall back to serif: ' + html
+        );
+    }
+
+    @IsTest
+    static void issue751_docDefaultsFlowIntoBody() {
+        DocGenHtmlRenderer.stylesXml = issue751Styles(
+            '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="28"/>',
+            null,
+            null
+        );
+        String html = DocGenHtmlRenderer.convertToHtml(
+            issue751Doc('<w:p><w:r><w:t>Inherits the document default</w:t></w:r></w:p>')
+        );
+        System.assert(
+            html.contains('body { margin: 0; font-family: \'Times New Roman\', Times,serif; font-size: 14'),
+            'Body must carry the document default font and size: ' + html
+        );
+    }
+
+    @IsTest
+    static void issue751_normalStyleOverridesDocDefaults() {
+        DocGenHtmlRenderer.stylesXml = issue751Styles(
+            '<w:rFonts w:ascii="Times New Roman"/><w:sz w:val="28"/>',
+            '<w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/>',
+            null
+        );
+        String html = DocGenHtmlRenderer.convertToHtml(issue751Doc('<w:p><w:r><w:t>Normal wins</w:t></w:r></w:p>'));
+        System.assert(
+            html.contains('font-family: \'Calibri\', sans-serif; font-size: 11') && !html.contains('Times New Roman'),
+            'Normal style overrides docDefaults, as in Word: ' + html
+        );
+    }
+
+    @IsTest
+    static void issue751_noDocDefaultsKeepsArialBody() {
+        DocGenHtmlRenderer.stylesXml = issue751Styles(
+            '<w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/>',
+            null,
+            null
+        );
+        String html = DocGenHtmlRenderer.convertToHtml(issue751Doc('<w:p><w:r><w:t>Theme font</w:t></w:r></w:p>'));
+        System.assert(
+            html.contains('font-family: Arial, sans-serif; font-size: 11pt;'),
+            'Theme-only defaults keep the Arial 11pt body: ' + html
+        );
+
+        DocGenHtmlRenderer.stylesXml = null;
+        html = DocGenHtmlRenderer.convertToHtml(issue751Doc('<w:p><w:r><w:t>No styles</w:t></w:r></w:p>'));
+        System.assert(
+            html.contains('font-family: Arial, sans-serif; font-size: 11pt;'),
+            'No styles.xml keeps the Arial 11pt body: ' + html
+        );
+    }
+
+    @IsTest
+    static void issue751_rtlDocumentKeepsArialUnicodeBody() {
+        DocGenHtmlRenderer.stylesXml =
+            '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+            '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman"/><w:sz w:val="24"/>' +
+            '</w:rPr></w:rPrDefault></w:docDefaults>' +
+            '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>' +
+            '<w:pPr><w:bidi/></w:pPr></w:style></w:styles>';
+        String html = DocGenHtmlRenderer.convertToHtml(issue751Doc('<w:p><w:r><w:t>RTL body</w:t></w:r></w:p>'));
+        System.assert(
+            html.contains('font-family: \'Arial Unicode MS\', Arial, sans-serif; font-size: 12'),
+            'RTL keeps Arial Unicode MS for glyphs but takes the default size: ' + html
+        );
     }
 }

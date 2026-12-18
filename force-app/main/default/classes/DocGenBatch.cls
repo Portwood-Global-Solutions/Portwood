@@ -1,4 +1,6 @@
-public with sharing class DocGenBatch implements Database.Batchable<SObject>, Database.Stateful, Database.AllowsCallouts {
+// Database.RaisesPlatformEvents (#728): a chunk stopped by an error Apex can't catch
+// publishes a BatchApexErrorEvent with its record Ids; see DocGenBatchFailureLog.
+public with sharing class DocGenBatch implements Database.Batchable<SObject>, Database.Stateful, Database.AllowsCallouts, Database.RaisesPlatformEvents {
     public Id jobId;
     public Id templateId;
     public String baseObject;
@@ -9,6 +11,12 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
     public String sortOrder;
     public Boolean mergeMode;
     public Boolean mergeOnly;
+
+    private Integer reportMergeBatchSize;
+
+    public void setReportMergeBatchSize(Integer size) {
+        reportMergeBatchSize = size;
+    }
 
     public Integer successCount = 0;
     public Integer failCount = 0;
@@ -34,12 +42,30 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
     @TestVisible
     private static final Integer MAX_FALLBACK_RECORDS = 100;
 
+    // #728: lines DocGenBatchFailureLog wrote for chunks Salesforce stopped. Those
+    // failures never reach errorLog, so they are read back from the job before each
+    // log write; otherwise the write would erase them.
+    private List<String> platformFailureLines = new List<String>();
+    private Integer platformFailureRecords = 0;
+
+    // Test-only: stop execute() with an exception no record handler catches, the way
+    // a heap LimitException does, so tests can drive the BatchApexErrorEvent path.
+    @TestVisible
+    private static Boolean failChunkForTest = false;
+
     // Bulk data cache — populated in start(), read in execute()
     public Id dataCacheCvId;
     public String cachedDataJson;
 
-    // Merge mode: sequence counter for HTML snippet ordering
+    // Merge mode: sequence counter for HTML snippet / PDF part ordering
     public Integer htmlSequence = 0;
+
+    // Duplex padding (#382). When true the batch renders each record as its own
+    // PDF part instead of an HTML snippet, and DocGenMergeJob stitches the parts
+    // with DocGenPdfMerger — appending one blank page to any odd-length document
+    // so it starts on a sheet front under duplex printing. False keeps the
+    // historical HTML-concatenation merge unchanged.
+    public Boolean duplexPadding = false;
 
     // Chart rasterization (Stateful — resolved once, reused across execute() chunks).
     //
@@ -57,6 +83,12 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
     // they resolve server-side inside processXml and have always worked in bulk.
     @TestVisible
     private Boolean templateHasChartTags = null;
+
+    // #555 — combined PDFs normally concatenate per-record HTML, which cannot carry a
+    // template's supplemental PDFs. When the template has them, render each record as
+    // its own PDF part (the duplex path) so every document keeps its attachments.
+    @TestVisible
+    private Boolean pdfParts = null;
 
     /**
      * Constructs a batch job in default (non-merge) mode.
@@ -94,7 +126,7 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
         // DocGenFlsGuard.cls.
         DocGenFlsGuard.assertAccessible(
             DocGen_Job__c.sObjectType,
-            new Set<String>{ 'Template__c', 'Query_Condition__c', 'Sort_Order__c' }
+            new Set<String>{ 'Template__c', 'Query_Condition__c', 'Sort_Order__c', 'Duplex_Padding__c' }
         );
         /* code-analyzer-suppress ApexFlsViolation */
         DocGen_Job__c job = [
@@ -103,7 +135,8 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
                 Template__r.Base_Object_API__c,
                 Template__r.Query_Config__c,
                 Query_Condition__c,
-                Sort_Order__c
+                Sort_Order__c,
+                Duplex_Padding__c
             FROM DocGen_Job__c
             WHERE Id = :jobId
             WITH SYSTEM_MODE
@@ -113,6 +146,7 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
         this.condition = job.Query_Condition__c;
         this.queryConfig = job.Template__r.Query_Config__c;
         this.sortOrder = job.Sort_Order__c;
+        this.duplexPadding = job.Duplex_Padding__c == true;
     }
 
     /**
@@ -130,11 +164,21 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
      *
      * Passed through the same sanitizeCondition() as the job's own condition, so
      * the filter cannot widen what the query may reach.
+     *
+     * When either fragment carries a semi-join (#600) both go through
+     * DocGenBulkCondition.combine() instead. Parenthesising would nest the
+     * semi-join, and SOQL only allows one in the top-level WHERE expression, so
+     * combine() keeps the ordinary terms grouped and hoists the semi-joins out:
+     * `(A OR B) AND (C) AND Id IN (SELECT …)`.
      */
     // public, not @TestVisible private: the latter is unreachable from anonymous
     // Apex, which is where the e2e scripts verify behaviour. Still not global, so
     // it stays invisible to subscribers in the managed package.
     public String andTemplateFilter(String jobCondition) {
+        return andTemplateFilter(templateId, baseObject, jobCondition);
+    }
+
+    public static String andTemplateFilter(Id templateId, String baseObject, String jobCondition) {
         String tf;
         try {
             List<DocGen_Template__c> ts = [
@@ -158,7 +202,12 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
                 null
             );
             DocGenErrorLogger.flush();
-            return jobCondition;
+            return DocGenBulkCondition.hasSubquery(jobCondition)
+                ? DocGenBulkCondition.validate(baseObject, jobCondition)
+                : jobCondition;
+        }
+        if (DocGenBulkCondition.hasSubquery(jobCondition) || DocGenBulkCondition.hasSubquery(tf)) {
+            return DocGenBulkCondition.combine(baseObject, jobCondition, tf);
         }
         if (String.isBlank(tf)) {
             return jobCondition;
@@ -174,15 +223,28 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
     }
 
     public Database.QueryLocator start(Database.BatchableContext bc) {
-        // Update Status to Processing
-        update new DocGen_Job__c(Id = jobId, Status__c = 'Processing'); // NOPMD ApexCRUDViolation — package-internal; CRUD controlled by permission sets
+        // Cancelled while still queued: run no records and keep the Cancelled status.
+        if (DocGenJobCancel.isCancelled(jobId)) {
+            return Database.getQueryLocator([SELECT Id FROM DocGen_Job__c WHERE Id = NULL WITH SYSTEM_MODE]);
+        }
+        // Update Status to Processing. The Apex job Id lets DocGenBatchFailureLog find
+        // this job from a BatchApexErrorEvent (#728).
+        update new DocGen_Job__c(
+            Id = jobId,
+            Status__c = 'Processing',
+            Batch_Apex_Job_Id__c = bc == null ? null : bc.getJobId()
+        ); // NOPMD ApexCRUDViolation — package-internal; CRUD controlled by permission sets
 
         // Validate object name against Schema to prevent injection
         if (Schema.getGlobalDescribe().get(baseObject) == null) {
             throw new DocGenException('Invalid object: ' + baseObject);
         }
 
-        String sanitizedCondition = sanitizeCondition(condition);
+        // A semi-join condition skips the keyword blocklist (which rejects every
+        // SELECT) and is parsed and validated inside andTemplateFilter() instead (#600).
+        String sanitizedCondition = DocGenBulkCondition.hasSubquery(condition)
+            ? condition
+            : sanitizeCondition(condition);
         // THE TEMPLATE'S OWN AUDIENCE FILTER, applied to the bulk query.
         //
         // Record_Filter__c was evaluated only on the per-record path in
@@ -278,13 +340,14 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
                 return;
             }
 
-            // Save as ContentVersion linked to Job
+            // Save as an internal temporary ContentVersion. Do not publish the
+            // cache to the Job's Files related list; it is implementation data,
+            // not user output. The cache is deleted in finish().
             ContentVersion cv = new ContentVersion(
                 Title = 'docgen_cache_' + jobId,
                 PathOnClient = 'docgen_cache_' + jobId + '.json',
                 VersionData = Blob.valueOf(jsonStr),
-                IsMajorVersion = true,
-                FirstPublishLocationId = jobId
+                IsMajorVersion = false
             );
             SObjectAccessDecision cvDec = Security.stripInaccessible(
                 AccessType.CREATABLE,
@@ -346,17 +409,45 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
      * Also captures HTML snippet for merge mode.
      */
     private void generateIndividualDocument(Id recordId, Map<String, Object> recordData) {
+        Id contentDocumentId;
         if (recordData != null) {
-            DocGenService.generateDocumentFromData(templateId, recordId, recordData);
+            contentDocumentId = DocGenService.generateDocumentFromData(templateId, recordId, recordData);
         } else {
-            DocGenService.generateDocument(templateId, recordId);
+            contentDocumentId = DocGenService.generateDocument(templateId, recordId);
         }
+        linkGeneratedDocumentToJob(recordId, contentDocumentId);
 
-        // Merge mode (not merge-only): also capture HTML snippet for merged PDF
-        if (mergeMode && DocGenService.lastRenderedHtml != null) {
+        // Merge mode (not merge-only): also capture HTML snippet for merged PDF.
+        // Skipped under duplex padding — that path merges from per-record PDF
+        // parts saved in execute(), so an HTML snippet here would just be an
+        // orphaned ContentVersion the merge job never reads (#382).
+        if (mergeMode && pdfParts != true && !duplexPadding && DocGenService.lastRenderedHtml != null) {
             saveHtmlSnippet(DocGenService.lastRenderedHtml);
             DocGenService.lastRenderedHtml = null;
         }
+    }
+
+    /**
+     * Individual bulk generation saves each document to its source record. The
+     * job record is the operator's collection point, so add a second file link
+     * there as well. Combined-PDF artifacts already use FirstPublishLocationId =
+     * jobId; this closes the gap for Individual Files and Combined + Individual.
+     */
+    private void linkGeneratedDocumentToJob(Id recordId, Id contentDocumentId) {
+        if (jobId == null || contentDocumentId == null || recordId == jobId) {
+            return;
+        }
+        ContentDocumentLink cdl = new ContentDocumentLink(
+            ContentDocumentId = contentDocumentId,
+            LinkedEntityId = jobId,
+            ShareType = 'V',
+            Visibility = 'AllUsers'
+        );
+        SObjectAccessDecision cdlDec = Security.stripInaccessible(
+            AccessType.CREATABLE,
+            new List<ContentDocumentLink>{ cdl }
+        );
+        insert cdlDec.getRecords(); // NOPMD ApexCRUDViolation — FLS enforced by stripInaccessible
     }
 
     /**
@@ -369,6 +460,25 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
             Title = 'docgen_merge_' + jobId + '_' + seq,
             PathOnClient = 'docgen_merge_' + jobId + '_' + seq + '.html',
             VersionData = Blob.valueOf(html),
+            // Internal merge input only. Leaving FirstPublishLocationId unset
+            // keeps the temporary HTML out of the Job's Files related list.
+            IsMajorVersion = false
+        );
+        SObjectAccessDecision cvDec = Security.stripInaccessible(AccessType.CREATABLE, new List<ContentVersion>{ cv });
+        insert cvDec.getRecords(); // NOPMD ApexCRUDViolation — FLS enforced by stripInaccessible
+    }
+
+    /**
+     * Writes one rendered PDF as a tiny ContentVersion linked to the Job, ordered
+     * by the same sequence counter as saveHtmlSnippet. DocGenMergeJob reads these
+     * by title prefix and hands them to DocGenPdfMerger. Duplex-padding path only.
+     */
+    private void savePdfPart(Blob pdf) {
+        String seq = String.valueOf(htmlSequence++).leftPad(5, '0');
+        ContentVersion cv = new ContentVersion(
+            Title = 'docgen_pdfpart_' + jobId + '_' + seq,
+            PathOnClient = 'docgen_pdfpart_' + jobId + '_' + seq + '.pdf',
+            VersionData = pdf,
             IsMajorVersion = false,
             FirstPublishLocationId = jobId
         );
@@ -382,6 +492,21 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
      * @param scope The list of records to process in this batch execution
      */
     public void execute(Database.BatchableContext bc, List<SObject> scope) {
+        // Use the last committed counters. An uncatchable governor error can roll back
+        // this scope's DML even when its in-memory counters have already advanced.
+        if (bc != null) {
+            DocGen_Job__c progress = readCommittedProgress();
+            if (progress.Status__c == DocGenJobCancel.CANCELLED) {
+                stopForCancel(bc.getJobId());
+                return;
+            }
+            successCount = progress.Success_Count__c == null ? 0 : progress.Success_Count__c.intValue();
+            failCount = progress.Error_Count__c == null ? 0 : progress.Error_Count__c.intValue();
+        }
+        if (Test.isRunningTest() && failChunkForTest) {
+            throw new DocGenException('Test: chunk stopped before any record was logged');
+        }
+
         // Lazy-load cache from ContentVersion if Stateful string was lost
         if (dataCacheCvId != null && cachedDataJson == null) {
             try {
@@ -421,6 +546,15 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
             }
         }
 
+        if (pdfParts == null) {
+            try {
+                pdfParts = duplexPadding || (mergeMode && DocGenPdfAttachments.isConfigured(templateId));
+            } catch (Exception e) {
+                // A bad attachment list must surface per record, not vanish from the combined PDF.
+                pdfParts = duplexPadding || mergeMode;
+            }
+        }
+
         for (SObject rec : scope) {
             List<Id> chartCvIds = null;
             try {
@@ -442,7 +576,18 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
                     }
                 }
 
-                if (mergeOnly) {
+                if (pdfParts == true) {
+                    // Duplex padding (#382) or template PDF attachments (#555): render this record as its own PDF part.
+                    // DocGenMergeJob stitches the parts and pads odd-length documents.
+                    // In "Combined + Individual" mode the per-record file is still saved.
+                    Map<String, Object> res = (recordData != null)
+                        ? DocGenService.generatePdfBlobFromData(templateId, rec.Id, recordData)
+                        : DocGenService.generatePdfBlob(templateId, rec.Id);
+                    savePdfPart((Blob) res.get('blob'));
+                    if (!mergeOnly) {
+                        generateIndividualDocument(rec.Id, recordData);
+                    }
+                } else if (mergeOnly) {
                     // Merge-only: generate HTML, save snippet — no Blob.toPdf(), no individual file
                     String html = DocGenService.generateHtmlForRecord(templateId, rec.Id, recordData);
                     saveHtmlSnippet(html);
@@ -478,12 +623,19 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
         }
 
         // Update Job record incrementally for real-time progress tracking
+        keepPlatformFailures();
         update new DocGen_Job__c( // NOPMD ApexCRUDViolation — package-internal; CRUD controlled by permission sets
             Id = jobId,
             Success_Count__c = successCount,
             Error_Count__c = failCount,
             Error_Log__c = buildErrorLog()
         );
+
+        // Cancelled while this chunk was rendering: its files were saved after the
+        // cancel, so queue the cleanup again to remove them too.
+        if (bc != null && DocGenJobCancel.isCancelled(jobId)) {
+            DocGenJobCleanup.start(jobId);
+        }
     }
 
     /**
@@ -531,7 +683,7 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
      */
     @TestVisible
     private String buildErrorLog() {
-        if (errorLog.isEmpty()) {
+        if (errorLog.isEmpty() && platformFailureLines.isEmpty()) {
             return null;
         }
         List<String> lines = new List<String>();
@@ -553,8 +705,9 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
                     ' more must be generated individually by hand.'
             );
         }
+        lines.addAll(platformFailureLines);
         lines.addAll(errorLog);
-        Integer extra = failCount - errorLog.size();
+        Integer extra = failCount - errorLog.size() - platformFailureRecords;
         if (extra > 0) {
             lines.add('… and ' + extra + ' more failure(s) not shown.');
         }
@@ -567,14 +720,163 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
     }
 
     /**
+     * #728: reads back the lines DocGenBatchFailureLog wrote for chunks Salesforce
+     * stopped, so the next log write keeps them. Locks the job row until this
+     * transaction commits; the event handler takes the same lock, so whichever writes
+     * second sees the other's lines.
+     */
+    @TestVisible
+    private void keepPlatformFailures() {
+        platformFailureLines = new List<String>();
+        platformFailureRecords = 0;
+        List<DocGen_Job__c> jobs = [
+            SELECT Error_Log__c
+            FROM DocGen_Job__c
+            WHERE Id = :jobId
+            WITH SYSTEM_MODE
+            FOR UPDATE
+        ];
+        if (jobs.isEmpty() || String.isBlank(jobs[0].Error_Log__c)) {
+            return;
+        }
+        for (String line : jobs[0].Error_Log__c.split('\n')) {
+            if (line.contains(DocGenBatchFailureLog.MARKER)) {
+                platformFailureLines.add(line);
+                platformFailureRecords += line.substringBefore(DocGenBatchFailureLog.MARKER).split(',').size();
+            }
+        }
+    }
+
+    /**
+     * The job was cancelled (DocGenJobCancel): abort the batch so no further chunk
+     * runs, and queue the deletion of every file this job generated (DocGenJobCleanup).
+     */
+    private void stopForCancel(Id batchJobId) {
+        DocGenJobCleanup.start(jobId);
+        if (batchJobId != null) {
+            DocGenJobCancel.abortQuietly(String.valueOf(batchJobId));
+        }
+    }
+
+    private DocGen_Job__c readCommittedProgress() {
+        return [
+            SELECT Status__c, Success_Count__c, Error_Count__c, Total_Records__c
+            FROM DocGen_Job__c
+            WHERE Id = :jobId
+            WITH SYSTEM_MODE
+        ];
+    }
+
+    private String reconcileBatchFailures(AsyncApexJob batchJob) {
+        if (batchJob.NumberOfErrors == 0) {
+            return buildErrorLog();
+        }
+        DocGen_Job__c progress = readCommittedProgress();
+        successCount = progress.Success_Count__c == null ? 0 : progress.Success_Count__c.intValue();
+        failCount = progress.Error_Count__c == null ? 0 : progress.Error_Count__c.intValue();
+        if (progress.Total_Records__c != null) {
+            failCount = Math.max(failCount, progress.Total_Records__c.intValue() - successCount);
+        }
+        String reason = batchJob.NumberOfErrors + ' Salesforce batch chunk(s) failed.';
+        if (String.isNotBlank(batchJob.ExtendedStatus)) {
+            reason += ' ' + batchJob.ExtendedStatus;
+        }
+        return DocGenMergeJob.prependError(reason, buildErrorLog());
+    }
+
+    @TestVisible
+    private static Integer smallerReportScope(Integer previousSize, String error) {
+        if (
+            previousSize == null ||
+            previousSize <= 1 ||
+            String.isBlank(error) ||
+            !error.containsIgnoreCase('Too many SOQL queries')
+        ) {
+            return null;
+        }
+        return previousSize / 2;
+    }
+
+    private void restartReportMerge(Integer nextSize, String reason) {
+        Savepoint beforeRestart = Database.setSavepoint();
+        try {
+            // A report job keeps its original record IDs in Query_Condition__c.
+            // Discard only this job's staged documents before regenerating them.
+            String prefix = (duplexPadding ? 'docgen_pdfpart_' : 'docgen_merge_') + jobId + '_%';
+            Set<Id> stagedDocumentIds = new Set<Id>();
+            for (ContentVersion version : [
+                SELECT ContentDocumentId
+                FROM ContentVersion
+                WHERE (Title LIKE :prefix OR Id = :dataCacheCvId) AND IsLatest = TRUE
+                WITH USER_MODE
+            ]) {
+                stagedDocumentIds.add(version.ContentDocumentId);
+            }
+            List<ContentDocument> stagedDocuments = new List<ContentDocument>();
+            for (Id documentId : stagedDocumentIds) {
+                stagedDocuments.add(new ContentDocument(Id = documentId));
+            }
+            if (!stagedDocuments.isEmpty()) {
+                Database.delete(stagedDocuments, AccessLevel.USER_MODE);
+            }
+            update new DocGen_Job__c(
+                Id = jobId,
+                Status__c = 'Recovering',
+                Success_Count__c = 0,
+                Error_Count__c = 0,
+                Error_Log__c = reason,
+                Data_Cache_CV__c = null
+            ); // NOPMD ApexCRUDViolation — package-internal; CRUD controlled by permission sets
+
+            DocGenBatch retry = new DocGenBatch(jobId, true, true);
+            retry.setReportMergeBatchSize(nextSize);
+            Database.executeBatch(retry, nextSize);
+        } catch (Exception e) {
+            Database.rollback(beforeRestart);
+            throw e;
+        }
+    }
+
+    /**
      * Finalizes the batch job: updates status, chains merge Queueable if needed, sends notification.
      * @param bc The batch context provided by the platform
      */
     public void finish(Database.BatchableContext bc) {
+        // Cancelled: keep the Cancelled status, chain nothing, and delete what was generated.
+        if (DocGenJobCancel.isCancelled(jobId)) {
+            DocGenJobCleanup.start(jobId);
+            return;
+        }
+        keepPlatformFailures();
+        String finalErrorLog = buildErrorLog();
+        if (bc != null) {
+            AsyncApexJob batchJob = [
+                SELECT NumberOfErrors, ExtendedStatus
+                FROM AsyncApexJob
+                WHERE Id = :bc.getJobId()
+                WITH SYSTEM_MODE
+            ];
+            finalErrorLog = reconcileBatchFailures(batchJob);
+            Integer nextSize = smallerReportScope(reportMergeBatchSize, batchJob.ExtendedStatus);
+            if (mergeOnly && batchJob.NumberOfErrors > 0 && nextSize != null) {
+                try {
+                    restartReportMerge(
+                        nextSize,
+                        'Retrying with batch size ' + nextSize + '. ' + batchJob.ExtendedStatus
+                    );
+                    return;
+                } catch (Exception e) {
+                    finalErrorLog = DocGenMergeJob.prependError(
+                        'Could not retry with batch size ' + nextSize + ': ' + e.getMessage(),
+                        finalErrorLog
+                    );
+                }
+            }
+        }
         String status;
         if (successCount == 0 && failCount > 0) {
             status = 'Failed';
-        } else if (failCount > 0) {
+        } else if (failCount > 0 || String.isNotBlank(finalErrorLog)) {
             status = 'Completed with Errors';
         } else {
             status = 'Completed';
@@ -589,18 +891,24 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
                     Id = jobId,
                     Status__c = status,
                     Success_Count__c = successCount,
-                    Error_Count__c = failCount
+                    Error_Count__c = failCount,
+                    Error_Log__c = finalErrorLog
                 );
 
                 // Chain the merge Queueable — it reads all snippets by title prefix
                 System.enqueueJob(new DocGenMergeJob(jobId));
             } catch (Exception e) {
                 status = 'Completed with Errors';
+                finalErrorLog = DocGenMergeJob.prependError(
+                    'Could not queue the combined PDF: ' + e.getMessage(),
+                    finalErrorLog
+                );
                 update new DocGen_Job__c(
                     Id = jobId,
                     Status__c = status,
                     Success_Count__c = successCount,
-                    Error_Count__c = failCount
+                    Error_Count__c = failCount,
+                    Error_Log__c = finalErrorLog
                 ); // NOPMD ApexCRUDViolation — package-internal; CRUD controlled by permission sets
             }
         } else if (!oversizedRecordIds.isEmpty()) {
@@ -616,7 +924,7 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
                 Status__c = status,
                 Success_Count__c = successCount,
                 Error_Count__c = failCount,
-                Error_Log__c = buildErrorLog()
+                Error_Log__c = finalErrorLog
             );
             System.enqueueJob(new DocGenBulkGiantFallbackJob(jobId, templateId, oversizedRecordIds));
         } else {
@@ -624,7 +932,8 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
                 Id = jobId,
                 Status__c = status,
                 Success_Count__c = successCount,
-                Error_Count__c = failCount
+                Error_Count__c = failCount,
+                Error_Log__c = finalErrorLog
             );
         }
 

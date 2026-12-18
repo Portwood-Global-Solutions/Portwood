@@ -15,8 +15,9 @@
 import { readdirSync } from 'node:fs';
 import { runApexTests, apexCoverage, parseHumanTestRun } from '../lib/sf.mjs';
 import { check, skip, suiteResult, SEVERITY } from '../lib/report.mjs';
+import { fileURLToPath } from 'node:url';
 
-const CLASSES_DIR = new URL('../../../force-app/main/default/classes/', import.meta.url).pathname;
+const CLASSES_DIR = fileURLToPath(new URL('../../../force-app/main/default/classes/', import.meta.url));
 
 /** The bar a 2GP package build enforces org-wide. */
 const PACKAGING_BAR = 75;

@@ -22,6 +22,7 @@ export const E2E_SEQUENCE = [
     ['e2e-02-template-crud.apex', 'Template CRUD', SEVERITY.BLOCKER],
     ['e2e-03-generate-pdf.apex', 'PDF generation', SEVERITY.BLOCKER],
     ['e2e-03b-page-setup.apex', 'Page setup', SEVERITY.MAJOR],
+    ['e2e-03d-html-output.apex', 'HTML output', SEVERITY.MAJOR],
     ['e2e-04-generate-docx.apex', 'DOCX generation', SEVERITY.BLOCKER],
     ['e2e-05-generate-bulk.apex', 'Bulk generation', SEVERITY.MAJOR],
     ['e2e-06-signatures.apex', 'Signatures', SEVERITY.BLOCKER],
@@ -33,11 +34,29 @@ export const E2E_SEQUENCE = [
     // 06d is the PIN gate and the decline path. e2e-06 proved a PIN is STAMPED;
     // nothing proved it is ever CHECKED, or that guessing is capped.
     ['e2e-06d-pin-and-decline.apex', 'PIN gate + decline', SEVERITY.BLOCKER],
+    // 06e (#601) — signer inputs on a multi-signer request: each signer is served
+    // only their own inputs, mapped fields pre-fill, answers never overwrite each
+    // other, and writeback runs with more than one signer. Standalone.
+    ['e2e-06e-signer-inputs.apex', 'Signer inputs', SEVERITY.BLOCKER],
     ['e2e-07-syntax1.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
     ['e2e-07-syntax2.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
     ['e2e-07-syntax3.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
     ['e2e-07-syntax4.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
+    // syntax5/6 were missing from this array even though CLAUDE.md's checklist
+    // listed them — npm run qa silently never ran them. Fixed alongside #439.
+    ['e2e-07-syntax5.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
+    ['e2e-07-syntax6.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
+    ['e2e-07-syntax7.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
     ['e2e-09-images.apex', 'Images', SEVERITY.MAJOR],
+    ['e2e-10-custom-fonts.apex', 'Custom fonts', SEVERITY.BLOCKER],
+    // #728: Excel renumbering through a real generation, and naming a record in a
+    // bulk chunk Salesforce stopped. Standalone; rolls back.
+    ['e2e-11-excel-bulk-limits.apex', 'Excel bulk limits', SEVERITY.MAJOR],
+    // 11 is standalone and rolls back its own data. On a regression (#729) it
+    // prints no summary line at all, which parseE2E reports as a failure.
+    ['e2e-11-excel-large-sheet.apex', 'Excel large sheet', SEVERITY.MAJOR],
+    // 12 is standalone and rolls back its own data (#730).
+    ['e2e-12-nested-list-scout.apex', 'Nested list size check', SEVERITY.MAJOR],
     ['e2e-08-cleanup.apex', 'Cleanup', SEVERITY.MINOR]
 ];
 

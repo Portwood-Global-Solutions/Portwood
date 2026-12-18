@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Default_Signing_Order__c</fullName>
+    <description
+    >Default signing order (Parallel or Sequential) pre-selected when a signature request is sent from this template (#550). Blank means the sender chooses. Set in the template editor, which only accepts Parallel or Sequential.</description>
+    <inlineHelpText
+    >Parallel or Sequential, pre-selected when sending a signature request from this template. Change it in the template editor.</inlineHelpText>
+    <label>Default Signing Order</label>
+    <length>10</length>
+    <type>Text</type>
+</CustomField>

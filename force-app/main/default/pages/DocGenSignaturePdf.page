@@ -15,18 +15,21 @@
          at full fidelity on mobile instead of us shrinking the document to fit. -->
             <meta name="viewport" content="width=device-width, initial-scale=1.0" />
             <title>Document Signature</title>
+            <link id="brand-favicon" rel="icon" type="image/png" href="" />
             <apex:slds />
             <!-- PDF.js (legacy UMD build) — client-side render + text layer for
                  sign-spot positioning. Bundled as a static resource (no callout). -->
             <!-- pdf-lib — client-side composition of drawn/typed signatures onto the
                  final PDF at the located sign-spots (#163). Bundled static resource. -->
             <apex:includeScript value="{!URLFOR($Resource.pdflib, 'pdf-lib.min.js')}" />
+            <apex:includeScript value="{!URLFOR($Resource.DocGenKoreanSigningFont, 'fontkit.umd.min.js')}" />
 
             <style>
                 * {
                     box-sizing: border-box;
                 }
                 body {
+                    --brand-color: #0176d3;
                     background-color: #f3f2f2;
                     font-family:
                         'Salesforce Sans',
@@ -39,13 +42,62 @@
                     padding: 0;
                     color: #181818;
                 }
+                .brand-header {
+                    width: 100%;
+                    max-width: 1600px;
+                    min-height: 58px;
+                    padding: 0.8rem 1.25rem;
+                    display: flex;
+                    align-items: center;
+                    gap: 0.65rem;
+                    background: var(--brand-color);
+                    border-top: 4px solid var(--brand-color);
+                    border-radius: 8px 8px 0 0;
+                    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+                    color: #fff;
+                }
+                .brand-logo {
+                    max-height: 34px;
+                    max-width: 180px;
+                    object-fit: contain;
+                }
+                .brand-name {
+                    font-weight: 700;
+                }
+                .brand-divider {
+                    color: rgba(255, 255, 255, 0.72);
+                }
+                .brand-page-title {
+                    color: rgba(255, 255, 255, 0.9);
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                }
                 .page-wrapper {
                     min-height: 100vh;
                     display: flex;
                     flex-direction: column;
                     align-items: center;
+                    justify-content: flex-start;
+                    padding: 0 1rem 1rem;
+                }
+                #state-verify,
+                #state-error,
+                #state-processing,
+                #state-success,
+                #state-waiting,
+                #state-decline {
+                    margin-top: 2rem;
+                }
+                #state-error,
+                #state-success {
+                    width: 100%;
+                    min-height: calc(100vh - 2rem);
+                    margin-top: 0;
+                    padding: 2rem 1rem;
+                    display: flex;
+                    align-items: center;
                     justify-content: center;
-                    padding: 1rem;
                 }
 
                 /* Card */
@@ -61,6 +113,7 @@
                     font-size: 1.25rem;
                     font-weight: 700;
                     margin: 0 0 0.25rem 0;
+                    color: var(--brand-color);
                 }
                 .sig-card .subtitle {
                     font-size: 0.875rem;
@@ -183,12 +236,12 @@
                     background: #f3f2f2;
                 }
                 .btn-brand {
-                    background: #0176d3;
+                    background: var(--brand-color);
                     color: #fff;
-                    border-color: #0176d3;
+                    border-color: var(--brand-color);
                 }
                 .btn-brand:hover {
-                    background: #014486;
+                    filter: brightness(0.88);
                 }
                 .btn-brand:disabled {
                     background: #c9c7c5;
@@ -230,7 +283,7 @@
                 /* Role Badge */
                 .role-badge {
                     display: inline-block;
-                    background: #0176d3;
+                    background: var(--brand-color);
                     color: #fff;
                     font-size: 0.75rem;
                     font-weight: 700;
@@ -242,7 +295,7 @@
 
                 /* Resend */
                 .resend-link {
-                    color: #0176d3;
+                    color: var(--brand-color);
                     cursor: pointer;
                     text-decoration: underline;
                     font-size: 0.8125rem;
@@ -267,42 +320,91 @@
                     border-radius: 8px;
                     padding: 2rem;
                     text-align: center;
+                    box-shadow: 0 18px 45px rgba(15, 23, 42, 0.12);
+                    position: relative;
+                    overflow: hidden;
                 }
                 .error-card {
-                    border: 1px solid #fca5a5;
+                    max-width: 560px;
+                    border: 1px solid #fecaca;
+                    background: linear-gradient(180deg, #ffffff 0%, #fff8f8 100%);
+                    border-top: 4px solid #dc2626;
+                    padding: 2.5rem 2.25rem;
                 }
                 .error-icon {
-                    font-size: 3rem;
-                    color: #ea001e;
-                    margin-bottom: 0.5rem;
+                    width: 64px;
+                    height: 64px;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    border-radius: 50%;
+                    background: #ffe4e6;
+                    color: #b91c1c;
+                    font-size: 2rem;
+                    font-weight: 800;
+                    margin-bottom: 1.1rem;
+                    box-shadow: 0 8px 20px rgba(220, 38, 38, 0.12);
                 }
                 .error-card h2 {
-                    font-size: 1.125rem;
+                    font-size: 1.35rem;
                     font-weight: 700;
-                    margin: 0 0 0.5rem 0;
-                    color: #ea001e;
+                    margin: 0 0 0.65rem 0;
+                    color: #7f1d1d;
                 }
                 .error-card p {
-                    color: #706e6b;
-                    margin: 0;
+                    color: #64748b;
+                    line-height: 1.6;
+                    margin: 0 auto;
+                    max-width: 390px;
+                }
+                .state-kicker {
+                    font-size: 0.7rem;
+                    font-weight: 800;
+                    letter-spacing: 0.12em;
+                    color: #64748b;
+                    margin-bottom: 0.35rem;
                 }
                 .success-card {
-                    border: 1px solid #91db8b;
+                    max-width: 560px;
+                    border: 1px solid #bbf7d0;
+                    background: linear-gradient(180deg, #fff 0%, #f8fffa 100%);
+                    border-top: 4px solid #16a34a;
+                    padding: 2.5rem 2.25rem;
                 }
                 .success-icon {
-                    font-size: 3rem;
-                    color: #2e844a;
-                    margin-bottom: 0.5rem;
+                    width: 64px;
+                    height: 64px;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    border-radius: 50%;
+                    background: #dcfce7;
+                    color: #15803d;
+                    font-size: 2rem;
+                    font-weight: 800;
+                    margin-bottom: 1rem;
+                    box-shadow: 0 8px 20px rgba(22, 163, 74, 0.14);
+                }
+                .success-check {
+                    width: 26px;
+                    height: 14px;
+                    display: block;
+                    border-left: 4px solid #15803d;
+                    border-bottom: 4px solid #15803d;
+                    transform: rotate(-45deg) scale(1);
+                    transform-origin: center;
                 }
                 .success-card h2 {
-                    font-size: 1.125rem;
+                    font-size: 1.35rem;
                     font-weight: 700;
-                    margin: 0 0 0.5rem 0;
-                    color: #2e844a;
+                    margin: 0 0 0.65rem 0;
+                    color: var(--brand-color);
                 }
                 .success-card p {
-                    color: #706e6b;
-                    margin: 0;
+                    color: #64748b;
+                    line-height: 1.6;
+                    margin: 0 auto;
+                    max-width: 390px;
                 }
                 .waiting-card {
                     border: 1px solid #ffd27a;
@@ -316,7 +418,7 @@
                     font-size: 1.125rem;
                     font-weight: 700;
                     margin: 0 0 0.5rem 0;
-                    color: #fe9339;
+                    color: var(--brand-color);
                 }
                 .waiting-card p {
                     color: #706e6b;
@@ -329,6 +431,7 @@
                     font-size: 1.125rem;
                     font-weight: 700;
                     margin: 0.75rem 0 0.5rem 0;
+                    color: var(--brand-color);
                 }
                 .processing-card p {
                     color: #706e6b;
@@ -346,7 +449,7 @@
                     width: 40px;
                     height: 40px;
                     border: 4px solid #dddbda;
-                    border-top-color: #0176d3;
+                    border-top-color: var(--brand-color);
                     border-radius: 50%;
                     animation: spin 0.8s linear infinite;
                 }
@@ -375,11 +478,12 @@
                     display: flex;
                     flex-direction: column;
                     height: calc(100vh - 2rem);
+                    height: calc(100dvh - 2rem);
                 }
 
                 /* Top bar */
                 .pdf-header {
-                    background: #fff;
+                    background: var(--brand-color);
                     padding: 1rem 1.5rem;
                     border-radius: 8px 8px 0 0;
                     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
@@ -387,6 +491,24 @@
                     align-items: center;
                     gap: 1rem;
                     flex-shrink: 0;
+                    color: #fff;
+                }
+                .pdf-brand-identity {
+                    display: flex;
+                    align-items: center;
+                    gap: 0.65rem;
+                    flex-shrink: 0;
+                }
+                .pdf-brand-logo {
+                    max-height: 34px;
+                    max-width: 180px;
+                    object-fit: contain;
+                }
+                .pdf-brand-name {
+                    font-weight: 700;
+                }
+                .pdf-brand-divider {
+                    color: rgba(255, 255, 255, 0.72);
                 }
                 .pdf-header h2 {
                     font-size: 1rem;
@@ -397,6 +519,7 @@
                     white-space: nowrap;
                     overflow: hidden;
                     text-overflow: ellipsis;
+                    color: #fff;
                 }
 
                 /* Document viewer area — DocGenPdfViewer.render() owns the inside of this box */
@@ -406,14 +529,37 @@
                     background: #525659;
                     border-left: 1px solid #e5e5e5;
                     border-right: 1px solid #e5e5e5;
-                    min-height: 360px;
+                    min-height: 0;
                     position: relative;
                     text-align: center;
+                    touch-action: pan-x pan-y;
+                    overflow-anchor: none;
+                }
+                .pdf-zoom-controls {
+                    display: flex;
+                    flex-shrink: 0;
+                    justify-content: center;
+                    align-items: center;
+                    gap: 0.5rem;
+                    padding: 0.25rem;
+                    background: #fff;
+                }
+                .pdf-zoom-controls .btn {
+                    min-width: 44px;
+                    min-height: 44px;
+                    padding: 0.25rem 0.65rem;
+                }
+                .pdf-zoom-controls .btn:disabled {
+                    cursor: default;
+                    opacity: 0.55;
+                }
+                .pdf-viewer .dg-page-frame {
+                    margin: 12px auto;
                 }
                 /* PDF.js impl: one positioned wrap per page holding its canvas + chips. */
                 .pdf-viewer .dg-page-wrap {
                     position: relative;
-                    margin: 12px auto;
+                    transform-origin: top left;
                     background: #fff;
                     box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
                 }
@@ -423,6 +569,18 @@
                 .pdf-viewer .spinner-container {
                     position: absolute;
                     inset: 0;
+                }
+
+                /* #601 — a signer input's answer, previewed on the document where the
+                   finished PDF will stamp it (same Helvetica face, black, no box). */
+                .ff-live-answer {
+                    position: absolute;
+                    white-space: nowrap;
+                    font-family: Helvetica, Arial, sans-serif;
+                    line-height: 1;
+                    color: #000;
+                    pointer-events: none;
+                    z-index: 4;
                 }
 
                 /* ===== SIGN-SPOT OVERLAY CHIPS ===== */
@@ -548,7 +706,8 @@
                 .modal-backdrop {
                     position: fixed;
                     inset: 0;
-                    background: rgba(0, 0, 0, 0.5);
+                    background: rgba(15, 23, 42, 0.58);
+                    backdrop-filter: blur(3px);
                     z-index: 9000;
                     display: flex;
                     align-items: center;
@@ -557,27 +716,28 @@
                 }
                 .modal-dialog {
                     background: #fff;
-                    border-radius: 8px;
-                    max-width: 480px;
+                    border-radius: 14px;
+                    max-width: 680px;
                     width: 100%;
                     max-height: calc(100vh - 2rem);
                     overflow-y: auto;
-                    box-shadow: 0 2px 16px rgba(0, 0, 0, 0.25);
+                    box-shadow: 0 18px 55px rgba(15, 23, 42, 0.3);
                 }
                 .modal-header {
-                    padding: 1.25rem 1.5rem;
+                    padding: 1.4rem 1.75rem 1.2rem;
                     border-bottom: 1px solid #e5e5e5;
                     position: relative;
                 }
                 .modal-header h2 {
-                    font-size: 1.125rem;
+                    font-size: 1.35rem;
                     font-weight: 700;
                     margin: 0;
+                    color: var(--brand-color);
                 }
                 .modal-header .modal-subtitle {
-                    font-size: 0.8125rem;
+                    font-size: 0.9rem;
                     color: #706e6b;
-                    margin: 0.25rem 0 0 0;
+                    margin: 0.35rem 0 0 0;
                 }
                 .modal-close {
                     position: absolute;
@@ -585,7 +745,7 @@
                     right: 1rem;
                     background: none;
                     border: none;
-                    font-size: 1.25rem;
+                    font-size: 1.5rem;
                     line-height: 1;
                     color: #706e6b;
                     cursor: pointer;
@@ -595,38 +755,154 @@
                     color: #181818;
                 }
                 .modal-body {
-                    padding: 1.5rem;
+                    padding: 1.5rem 1.75rem 1.75rem;
                 }
                 .modal-footer {
-                    padding: 1rem 1.5rem;
+                    padding: 1rem 1.75rem;
                     border-top: 1px solid #e5e5e5;
+                    background: #fafbfc;
                     display: flex;
                     justify-content: flex-end;
                     gap: 0.5rem;
                 }
+                #sign-modal .form-group {
+                    margin-bottom: 1.25rem;
+                }
+                #sign-modal .form-group > label {
+                    font-size: 0.9rem;
+                    margin-bottom: 0.5rem;
+                }
+                #sign-modal .modal-body {
+                    background: linear-gradient(180deg, #ffffff 0%, #fbfcfe 100%);
+                }
+                #sign-modal .modal-header {
+                    background: #ffffff;
+                }
+                #sign-modal .modal-close {
+                    width: 38px;
+                    height: 38px;
+                    border-radius: 50%;
+                    transition:
+                        background 0.15s ease,
+                        color 0.15s ease;
+                }
+                #sign-modal .modal-close:hover {
+                    background: #f1f5f9;
+                    color: var(--brand-color);
+                }
+                #sign-modal #modal-draw-group {
+                    padding: 1rem;
+                    border: 1px solid #e2e8f0;
+                    border-radius: 10px;
+                    background: #ffffff;
+                }
+                #sign-modal #modal-draw-group > label {
+                    color: #1e293b;
+                    font-weight: 700;
+                }
+                #sign-modal #modal-name-group {
+                    padding: 0.25rem 0;
+                }
+                #sign-modal #modal-typed-name:focus {
+                    border-color: var(--brand-color);
+                    box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-color) 18%, transparent);
+                }
+                #sign-modal #modal-typed-name:disabled {
+                    background: #f1f5f9;
+                    color: #94a3b8;
+                    cursor: not-allowed;
+                }
+                #sign-modal #modal-draw-group.is-disabled {
+                    opacity: 0.58;
+                }
+                #sign-modal #modal-draw-group.is-disabled #modal-draw-canvas {
+                    cursor: not-allowed;
+                }
+                #sign-modal .modal-footer .btn:hover {
+                    transform: translateY(-1px);
+                }
+                #sign-modal .modal-footer .btn {
+                    transition:
+                        transform 0.15s ease,
+                        box-shadow 0.15s ease;
+                }
+                #sign-modal .form-input {
+                    min-height: 46px;
+                    border-radius: 7px;
+                }
+                #sign-modal .consent-row {
+                    margin-top: 1.5rem !important;
+                    padding: 1rem 1.1rem;
+                    border-radius: 8px;
+                    background: #f8fafc;
+                    border-color: #d9e2ec;
+                }
+                #sign-modal .consent-row label {
+                    font-size: 0.84rem;
+                    line-height: 1.5;
+                }
+                /* #719 — admin-set text keeps its line breaks; long text scrolls */
+                #sign-modal .consent-row label.consent-text {
+                    white-space: pre-line;
+                    max-height: 40vh;
+                    overflow-y: auto;
+                }
+                #sign-modal .modal-footer .btn {
+                    min-height: 44px;
+                    border-radius: 7px;
+                    padding-left: 1.25rem;
+                    padding-right: 1.25rem;
+                }
+                #modal-draw-canvas {
+                    border: 2px dashed #cbd5e1 !important;
+                    border-radius: 9px !important;
+                    background: linear-gradient(180deg, #ffffff 0%, #fbfdff 100%) !important;
+                }
+                .signature-method-tabs {
+                    display: flex;
+                    gap: 0.5rem;
+                    padding: 0.25rem;
+                    margin-bottom: 1.25rem;
+                    background: #f1f5f9;
+                    border-radius: 9px;
+                }
+                .signature-method-tab {
+                    flex: 1;
+                    min-height: 40px;
+                    border: 0;
+                    border-radius: 7px;
+                    background: transparent;
+                    color: #64748b;
+                    font-weight: 600;
+                    cursor: pointer;
+                }
+                .signature-method-tab.active {
+                    background: #fff;
+                    color: var(--brand-color);
+                    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+                }
 
-                @media (max-width: 640px) {
+                @media (max-width: 640px), (pointer: coarse) and (max-height: 640px) {
                     .page-wrapper {
                         padding: 0;
                         justify-content: flex-start;
                     }
                     .pdf-wrapper {
-                        height: auto;
-                        min-height: 100vh;
+                        height: 100vh;
+                        height: 100dvh;
+                        min-height: 0;
                         border-radius: 0;
-                    }
-                    .pdf-viewer {
-                        min-height: 60vh;
                     }
                     .pdf-header {
                         padding: 0.75rem 1rem;
                     }
                     .pdf-action-bar {
                         padding: 0.75rem 1rem;
-                        position: sticky;
-                        bottom: 0;
-                        z-index: 100;
+                        gap: 0.4rem 0.75rem;
                         border-top: 3px solid #0176d3;
+                    }
+                    .pdf-action-bar .signer-context {
+                        flex: 1 0 100%;
                     }
                     .sig-card {
                         padding: 1.25rem;
@@ -636,6 +912,12 @@
         </head>
         <body>
             <div class="page-wrapper" id="page-wrapper">
+                <div id="brand-header" class="brand-header" style="display: none">
+                    <img id="brand-logo" class="brand-logo" alt="" style="display: none" />
+                    <span id="brand-name" class="brand-name"></span>
+                    <span id="brand-divider" class="brand-divider">&middot;</span>
+                    <span id="brand-page-title" class="brand-page-title"></span>
+                </div>
                 <!-- STATE: Loading -->
                 <div id="state-loading">
                     <div class="spinner-container"><div class="spinner"></div></div>
@@ -644,7 +926,8 @@
                 <!-- STATE: Error -->
                 <div id="state-error" style="display: none">
                     <div class="error-card">
-                        <div class="error-icon">&#9888;</div>
+                        <div class="error-icon" aria-hidden="true">!</div>
+                        <div class="state-kicker">ACTION REQUIRED</div>
                         <h2>Signature Error</h2>
                         <p id="error-message"></p>
                     </div>
@@ -695,12 +978,33 @@
                 <div id="state-pdf" style="display: none">
                     <div class="pdf-wrapper">
                         <div class="pdf-header">
+                            <div class="pdf-brand-identity">
+                                <img id="pdf-brand-logo" class="pdf-brand-logo" alt="" style="display: none" />
+                                <span id="pdf-brand-name" class="pdf-brand-name"></span>
+                                <span id="pdf-brand-divider" class="pdf-brand-divider">&middot;</span>
+                            </div>
                             <h2 id="pdf-doc-title">Document Signature</h2>
                             <span id="pdf-role-badge" class="role-badge" style="display: none"></span>
                         </div>
 
+                        <div class="pdf-zoom-controls" role="group" aria-label="Document zoom">
+                            <button
+                                id="pdf-zoom-out"
+                                class="btn"
+                                type="button"
+                                aria-label="Zoom out"
+                                disabled="disabled"
+                            >
+                                &minus;
+                            </button>
+                            <button id="pdf-zoom-fit" class="btn" type="button" disabled="disabled">Fit width</button>
+                            <button id="pdf-zoom-in" class="btn" type="button" aria-label="Zoom in" disabled="disabled">
+                                +
+                            </button>
+                            <output id="pdf-zoom-level" aria-live="polite">100%</output>
+                        </div>
                         <!-- DocGenPdfViewer.render() renders into this container. -->
-                        <div class="pdf-viewer" id="pdf-viewer-container">
+                        <div class="pdf-viewer" id="pdf-viewer-container" tabindex="0" aria-label="Signing document">
                             <div class="spinner-container"><div class="spinner"></div></div>
                         </div>
 
@@ -727,7 +1031,8 @@
                 <!-- STATE: Success -->
                 <div id="state-success" style="display: none">
                     <div class="success-card">
-                        <div class="success-icon">&#10003;</div>
+                        <div class="success-icon" aria-hidden="true"><span class="success-check"></span></div>
+                        <div class="state-kicker">ALL DONE</div>
                         <h2>Signature Complete</h2>
                         <p>Your document has been signed and processed securely. You may close this window.</p>
                     </div>
@@ -772,7 +1077,7 @@
             <div id="sign-modal" class="modal-backdrop" style="display: none" role="dialog" aria-modal="true">
                 <div class="modal-dialog">
                     <div class="modal-header">
-                        <h2>Sign Document</h2>
+                        <h2 id="modal-title">Sign Document</h2>
                         <p class="modal-subtitle">Confirm your name and consent to sign electronically.</p>
                         <button id="modal-close" class="modal-close" type="button" aria-label="Close">&#10005;</button>
                     </div>
@@ -782,7 +1087,7 @@
                              draws with mouse/finger; the strokes are composited onto the PDF
                              with pdf-lib at finish. Falls back to the typed name below. -->
                         <div class="form-group" id="modal-draw-group" style="display: none">
-                            <label>Draw your signature</label>
+                            <label id="modal-draw-label">Draw your signature</label>
                             <canvas
                                 id="modal-draw-canvas"
                                 width="440"
@@ -809,7 +1114,7 @@
                                 </button>
                             </div>
                         </div>
-                        <div class="form-group">
+                        <div class="form-group" id="modal-name-group">
                             <label for="modal-typed-name">Type your full name to sign</label>
                             <input
                                 id="modal-typed-name"
@@ -826,11 +1131,10 @@
                         <div id="modal-form-fields" style="display: none"></div>
                         <div class="consent-row" style="margin: 0">
                             <input id="modal-consent-checkbox" type="checkbox" />
-                            <label for="modal-consent-checkbox">
-                                I agree to sign this document electronically. I understand that my typed name
-                                constitutes my legal electronic signature, and I consent to conducting this transaction
-                                electronically.
-                            </label>
+                            <!-- #719 — replaced with the server-resolved text (plain text) on load -->
+                            <label for="modal-consent-checkbox" class="consent-text"
+                                >{!$Label.DocGenSigner_ConsentDefault}</label
+                            >
                         </div>
                     </div>
                     <div class="modal-footer">
@@ -853,6 +1157,11 @@
                     </div>
                 </div>
             </div>
+
+            <template id="signed-text-chip"> <span class="tab">✓</span><span class="sig-value"></span> </template>
+            <template id="signed-image-chip">
+                <span class="tab">✓</span><img alt="" style="max-height: 26px; width: auto; display: block" />
+            </template>
 
             <!--
                 ============================================================================
@@ -904,11 +1213,40 @@
                     // on first render and cached.
                     var MODULE_URL = "{!URLFOR($Resource.pdfjs4, 'pdf.min.js')}";
                     var WORKER_SRC = "{!URLFOR($Resource.pdfjs4, 'pdf.worker.min.js')}";
-                    var MAX_SCALE = 1.6;
+                    var MAX_SCALE = 1.8;
+                    // #413 — page canvases are backed at device resolution, bounded so a phone
+                    // doesn't run out of canvas memory: at most 3x, at most MAX_CANVAS_PIXELS
+                    // per page (iOS Safari refuses a larger canvas outright), and at most
+                    // DOC_PIXEL_BUDGET across the document (every page canvas stays live).
+                    var MAX_DEVICE_RATIO = 3;
+                    var MAX_CANVAS_PIXELS = 16777216; // 4096 x 4096
+                    var DOC_PIXEL_BUDGET = 48000000; // ~192 MB of RGBA
+                    // #413 — pinch-zoom (visualViewport.scale) and browser zoom (devicePixelRatio)
+                    // re-render only the pages in view at the zoomed resolution, sharing
+                    // ZOOM_PIXEL_BUDGET; a page that leaves the view drops back to its base render.
+                    var ZOOM_PIXEL_BUDGET = 2 * MAX_CANVAS_PIXELS;
+                    var ZOOM_SETTLE_MS = 250; // re-render once the gesture or scroll settles
+                    var ZOOM_MIN_CHANGE = 0.15; // skip re-renders that change resolution < 15%
+                    // While zoomed, also watch the view position directly: a zoomed pan or fling
+                    // on a phone doesn't reliably deliver the events above, and without this a
+                    // page scrolled into view stayed soft until the signer re-zoomed.
+                    var ZOOM_WATCH_MS = 400;
 
                     var pdfjsLib = null; // resolved ESM module (cached after first import)
-                    var pages = []; // { pageNum, viewport, textContent, wrapEl }
+                    // { pageNum, viewport, textContent, wrapEl, frame, pdfPage, canvas, ratio, task, pendingRatio }
+                    var pages = [];
                     var ready = false;
+                    var docPageCount = 1;
+                    var zoomTimer = null;
+                    var zoomListening = false;
+                    var zoomWatch = null; // interval id while pinch-zoomed
+                    var viewerEl = null;
+                    var documentZoom = 1;
+                    var MAX_DOCUMENT_ZOOM = 5;
+                    var ZOOM_STEP = 1.25;
+                    var lastViewKey = '';
+                    var lastMovedAt = 0;
+                    var refreshedViewKey = ''; // view the last refresh evaluated
 
                     function ensurePdfjs(containerEl) {
                         if (pdfjsLib) {
@@ -956,34 +1294,376 @@
                     // small pages don't blow up past native resolution.
                     function fitScale(page, containerEl) {
                         var base = page.getViewport({ scale: 1 });
-                        var avail = Math.max(320, (containerEl.clientWidth || 640) - 28);
+                        var avail = Math.max(1, (containerEl.clientWidth || 640) - 28);
                         return Math.min(MAX_SCALE, avail / base.width);
+                    }
+
+                    // Backing-store pixels per CSS pixel for one page canvas (#413). Never
+                    // below 1, so a page that hits a cap is no worse than before.
+                    function backingRatio(viewport, numPages) {
+                        var ratio = Math.min(MAX_DEVICE_RATIO, window.devicePixelRatio || 1);
+                        var cssPixels = viewport.width * viewport.height;
+                        var perPage = Math.min(MAX_CANVAS_PIXELS, DOC_PIXEL_BUDGET / Math.max(1, numPages));
+                        if (cssPixels * ratio * ratio > perPage) {
+                            ratio = Math.sqrt(perPage / cssPixels);
+                        }
+                        return Math.max(1, ratio);
+                    }
+
+                    // Resolution for a page in view at the current zoom (#413): the device ratio
+                    // times the pinch-zoom factor, bounded by the pixels this page may use, and
+                    // never below its base render. Pure — scripts/qa/signing-page-dpr-check.mjs
+                    // exercises it directly.
+                    function zoomedRatio(viewport, baseRatio, deviceRatio, zoom, pixelAllowance) {
+                        var want = Math.min(MAX_DEVICE_RATIO, deviceRatio || 1) * Math.max(1, zoom || 1);
+                        var cap = Math.sqrt(pixelAllowance / (viewport.width * viewport.height));
+                        return Math.max(baseRatio, Math.min(want, cap));
+                    }
+
+                    function pinchZoom() {
+                        var vv = window.visualViewport;
+                        return vv && vv.scale > 1 ? vv.scale : 1;
+                    }
+
+                    // Is any of the page inside both the viewer box and what the signer can see
+                    // (the visual viewport, which pinch-zoom shrinks)?
+                    function inView(entry) {
+                        var r = entry.wrapEl.getBoundingClientRect();
+                        var box = viewerEl ? viewerEl.getBoundingClientRect() : r;
+                        var vv = window.visualViewport;
+                        var left = Math.max(box.left, vv ? vv.offsetLeft : 0);
+                        var top = Math.max(box.top, vv ? vv.offsetTop : 0);
+                        var right = Math.min(box.right, vv ? vv.offsetLeft + vv.width : window.innerWidth);
+                        var bottom = Math.min(box.bottom, vv ? vv.offsetTop + vv.height : window.innerHeight);
+                        return r.right > left && r.left < right && r.bottom > top && r.top < bottom;
+                    }
+
+                    // Re-render one page into a fresh canvas and swap it in when done, so the
+                    // current render stays on screen meanwhile. Sign-spot chips share the wrap and
+                    // are positioned in CSS pixels, so the swap doesn't move them.
+                    function rerenderPage(entry, ratio) {
+                        if (entry.task) {
+                            entry.task.cancel();
+                        }
+                        var vp = entry.pdfPage.getViewport({ scale: entry.viewport.scale * ratio });
+                        var next = document.createElement('canvas');
+                        next.width = Math.floor(vp.width);
+                        next.height = Math.floor(vp.height);
+                        next.style.width = entry.viewport.width + 'px';
+                        next.style.height = entry.viewport.height + 'px';
+                        var task = entry.pdfPage.render({ canvasContext: next.getContext('2d'), viewport: vp });
+                        entry.task = task;
+                        entry.pendingRatio = ratio;
+                        task.promise.then(
+                            function () {
+                                if (entry.task !== task || entry.canvas.parentNode !== entry.wrapEl) {
+                                    next.width = 0;
+                                    next.height = 0;
+                                    return;
+                                }
+                                entry.task = null;
+                                entry.wrapEl.replaceChild(next, entry.canvas);
+                                entry.canvas.width = 0; // release the old backing store
+                                entry.canvas.height = 0;
+                                entry.canvas = next;
+                                entry.ratio = ratio;
+                            },
+                            function () {
+                                // Superseded by a newer zoom, or failed: keep the current render.
+                                if (entry.task === task) {
+                                    entry.task = null;
+                                }
+                                next.width = 0;
+                                next.height = 0;
+                            }
+                        );
+                    }
+
+                    function refreshResolution() {
+                        zoomTimer = null;
+                        if (!ready || !pages.length) {
+                            return;
+                        }
+                        refreshedViewKey = viewKey();
+                        var zoom = pinchZoom();
+                        var dpr = window.devicePixelRatio || 1;
+                        var visible = pages.filter(inView);
+                        var allowance = Math.min(MAX_CANVAS_PIXELS, ZOOM_PIXEL_BUDGET / Math.max(1, visible.length));
+                        for (var i = 0; i < pages.length; i++) {
+                            var entry = pages[i];
+                            var base = backingRatio(entry.viewport, docPageCount);
+                            var target = entry.ratio;
+                            if (visible.indexOf(entry) >= 0) {
+                                target = zoomedRatio(entry.viewport, base, dpr, zoom * displayScale(entry), allowance);
+                            } else if (entry.ratio > base * (1 + ZOOM_MIN_CHANGE)) {
+                                target = base; // left the view: hand its zoom pixels back
+                            }
+                            var current = entry.task ? entry.pendingRatio : entry.ratio;
+                            if (Math.abs(target - current) <= current * ZOOM_MIN_CHANGE) {
+                                continue; // already there, or already on its way
+                            }
+                            if (entry.task && Math.abs(target - entry.ratio) <= entry.ratio * ZOOM_MIN_CHANGE) {
+                                entry.task.cancel(); // zoomed back to where the current render is
+                                continue;
+                            }
+                            rerenderPage(entry, target);
+                        }
+                    }
+
+                    function scheduleRefresh() {
+                        if (zoomTimer) {
+                            clearTimeout(zoomTimer);
+                        }
+                        zoomTimer = setTimeout(refreshResolution, ZOOM_SETTLE_MS);
+                        watchWhileZoomed();
+                    }
+
+                    // Where the signer is looking: scroll positions plus the pinch viewport.
+                    function viewKey() {
+                        var vv = window.visualViewport;
+                        return [
+                            window.scrollX,
+                            window.scrollY,
+                            viewerEl ? viewerEl.scrollTop : 0,
+                            viewerEl ? viewerEl.scrollLeft : 0,
+                            documentZoom,
+                            vv ? vv.offsetLeft : 0,
+                            vv ? vv.offsetTop : 0,
+                            pinchZoom()
+                        ].join(',');
+                    }
+
+                    // While pinch-zoomed, poll the view: once it has stopped moving for
+                    // ZOOM_SETTLE_MS, refresh (a no-op when nothing needs re-rendering). This
+                    // converges whichever events the browser did or didn't send for a zoomed
+                    // pan, fling or scroll. Stops when the signer zooms back out.
+                    function watchWhileZoomed() {
+                        if (zoomWatch || pinchZoom() <= 1) {
+                            return;
+                        }
+                        lastViewKey = viewKey();
+                        lastMovedAt = Date.now();
+                        zoomWatch = setInterval(function () {
+                            if (pinchZoom() <= 1) {
+                                clearInterval(zoomWatch);
+                                zoomWatch = null;
+                                scheduleRefresh(); // hand zoomed pages back to base
+                                return;
+                            }
+                            var key = viewKey();
+                            if (key !== lastViewKey) {
+                                lastViewKey = key;
+                                lastMovedAt = Date.now();
+                            } else if (
+                                !zoomTimer &&
+                                key !== refreshedViewKey &&
+                                Date.now() - lastMovedAt >= ZOOM_SETTLE_MS
+                            ) {
+                                refreshResolution();
+                            }
+                        }, ZOOM_WATCH_MS);
+                    }
+
+                    // Fit follows the current viewer width, but the stored viewport and
+                    // signature-chip coordinates stay in their original PDF.js units.
+                    function displayScale(entry) {
+                        return viewerEl
+                            ? (documentZoom * fitScale(entry.pdfPage, viewerEl)) / entry.viewport.scale
+                            : documentZoom;
+                    }
+
+                    function sizePage(entry) {
+                        var scale = displayScale(entry);
+                        entry.frame.style.width = entry.viewport.width * scale + 'px';
+                        entry.frame.style.height = entry.viewport.height * scale + 'px';
+                        entry.wrapEl.style.transform = 'scale(' + scale + ')';
+                    }
+
+                    function updateZoomControls() {
+                        var out = document.getElementById('pdf-zoom-out');
+                        var fit = document.getElementById('pdf-zoom-fit');
+                        var zoomIn = document.getElementById('pdf-zoom-in');
+                        if (!out || !fit || !zoomIn) return;
+                        out.disabled = !ready || documentZoom === 1;
+                        fit.disabled = !ready || documentZoom === 1;
+                        zoomIn.disabled = !ready || documentZoom === MAX_DOCUMENT_ZOOM;
+                        document.getElementById('pdf-zoom-level').textContent = Math.round(documentZoom * 100) + '%';
+                    }
+
+                    function zoomDocument(scale, clientX, clientY) {
+                        if (!ready || !viewerEl) return;
+                        var next = Math.max(1, Math.min(MAX_DOCUMENT_ZOOM, scale));
+                        if (next === documentZoom) return;
+                        var box = viewerEl.getBoundingClientRect();
+                        var x = clientX == null ? box.left + box.width / 2 : clientX;
+                        var y = clientY == null ? box.top + box.height / 2 : clientY;
+                        var anchor = pages.find(function (entry) {
+                            var bounds = entry.wrapEl.getBoundingClientRect();
+                            return y >= bounds.top && y <= bounds.bottom;
+                        });
+                        var before = anchor && anchor.wrapEl.getBoundingClientRect();
+                        var ratio = next / documentZoom;
+                        documentZoom = next;
+                        pages.forEach(sizePage);
+                        if (before) {
+                            var after = anchor.wrapEl.getBoundingClientRect();
+                            viewerEl.scrollLeft += after.left + (x - before.left) * ratio - x;
+                            viewerEl.scrollTop += after.top + (y - before.top) * ratio - y;
+                        }
+                        updateZoomControls();
+                        scheduleRefresh();
+                    }
+
+                    function wireDocumentZoom(containerEl) {
+                        var spread = 0;
+                        function distance(touches) {
+                            return Math.hypot(
+                                touches[0].clientX - touches[1].clientX,
+                                touches[0].clientY - touches[1].clientY
+                            );
+                        }
+                        containerEl.addEventListener(
+                            'touchstart',
+                            function (e) {
+                                spread = e.touches.length === 2 ? distance(e.touches) : 0;
+                            },
+                            { passive: true }
+                        );
+                        containerEl.addEventListener(
+                            'touchmove',
+                            function (e) {
+                                if (e.touches.length !== 2 || !spread) return;
+                                e.preventDefault();
+                                var touches = e.touches;
+                                var nextSpread = distance(touches);
+                                if (!nextSpread) return;
+                                zoomDocument(
+                                    (documentZoom * nextSpread) / spread,
+                                    (touches[0].clientX + touches[1].clientX) / 2,
+                                    (touches[0].clientY + touches[1].clientY) / 2
+                                );
+                                spread = nextSpread;
+                            },
+                            { passive: false }
+                        );
+                        ['touchend', 'touchcancel'].forEach(function (name) {
+                            containerEl.addEventListener(name, function () {
+                                spread = 0;
+                            });
+                        });
+                        ['gesturestart', 'gesturechange'].forEach(function (name) {
+                            containerEl.addEventListener(
+                                name,
+                                function (e) {
+                                    e.preventDefault();
+                                },
+                                { passive: false }
+                            );
+                        });
+                        containerEl.addEventListener(
+                            'wheel',
+                            function (e) {
+                                if (!e.ctrlKey && !e.metaKey) return;
+                                e.preventDefault();
+                                zoomDocument(documentZoom * Math.exp(-e.deltaY / 100), e.clientX, e.clientY);
+                            },
+                            { passive: false }
+                        );
+                        containerEl.addEventListener('keydown', function (e) {
+                            if (e.target !== containerEl || e.ctrlKey || e.metaKey || e.altKey) return;
+                            if (e.key === '+' || e.key === '=') zoomDocument(documentZoom * ZOOM_STEP);
+                            else if (e.key === '-') zoomDocument(documentZoom / ZOOM_STEP);
+                            else if (e.key === '0') zoomDocument(1);
+                            else return;
+                            e.preventDefault();
+                        });
+                        [
+                            [
+                                'pdf-zoom-out',
+                                function () {
+                                    zoomDocument(documentZoom / ZOOM_STEP);
+                                }
+                            ],
+                            [
+                                'pdf-zoom-fit',
+                                function () {
+                                    zoomDocument(1);
+                                }
+                            ],
+                            [
+                                'pdf-zoom-in',
+                                function () {
+                                    zoomDocument(documentZoom * ZOOM_STEP);
+                                }
+                            ]
+                        ].forEach(function (control) {
+                            var button = document.getElementById(control[0]);
+                            if (button) button.addEventListener('click', control[1]);
+                        });
+                    }
+
+                    function listenForZoom(containerEl) {
+                        viewerEl = containerEl;
+                        if (zoomListening) {
+                            return;
+                        }
+                        zoomListening = true;
+                        wireDocumentZoom(containerEl);
+                        if (window.visualViewport) {
+                            window.visualViewport.addEventListener('resize', scheduleRefresh);
+                            window.visualViewport.addEventListener('scroll', scheduleRefresh);
+                        }
+                        window.addEventListener('resize', function () {
+                            pages.forEach(sizePage);
+                            scheduleRefresh(); // browser zoom changes devicePixelRatio
+                        });
+                        // The outer document can still scroll when browser zoom is used.
+                        window.addEventListener('scroll', scheduleRefresh, { passive: true });
+                        containerEl.addEventListener('scroll', scheduleRefresh, { passive: true });
                     }
 
                     function renderOnePage(pdf, pageNum, containerEl) {
                         return pdf.getPage(pageNum).then(function (page) {
                             var viewport = page.getViewport({ scale: fitScale(page, containerEl) });
+                            // #413 — draw at device resolution, display at CSS size. `viewport`
+                            // stays in CSS pixels: the wrap, anchor lookup and hitToPdfRect all
+                            // use it, so sign-spot placement and stamping are unchanged.
+                            var ratio = backingRatio(viewport, pdf.numPages);
+                            var renderViewport = page.getViewport({ scale: viewport.scale * ratio });
                             var wrap = document.createElement('div');
                             wrap.className = 'dg-page-wrap';
                             wrap.style.width = viewport.width + 'px';
                             wrap.style.height = viewport.height + 'px';
                             var canvas = document.createElement('canvas');
-                            canvas.width = viewport.width;
-                            canvas.height = viewport.height;
+                            canvas.width = Math.floor(renderViewport.width);
+                            canvas.height = Math.floor(renderViewport.height);
+                            canvas.style.width = viewport.width + 'px';
+                            canvas.style.height = viewport.height + 'px';
                             wrap.appendChild(canvas);
-                            containerEl.appendChild(wrap);
+                            var frame = document.createElement('div');
+                            frame.className = 'dg-page-frame';
+                            frame.appendChild(wrap);
+                            containerEl.appendChild(frame);
                             return page
-                                .render({ canvasContext: canvas.getContext('2d'), viewport: viewport })
+                                .render({ canvasContext: canvas.getContext('2d'), viewport: renderViewport })
                                 .promise.then(function () {
                                     return page.getTextContent();
                                 })
                                 .then(function (tc) {
-                                    pages.push({
+                                    var entry = {
                                         pageNum: pageNum,
                                         viewport: viewport,
                                         textContent: tc,
-                                        wrapEl: wrap
-                                    });
+                                        wrapEl: wrap,
+                                        frame: frame,
+                                        pdfPage: page,
+                                        canvas: canvas,
+                                        ratio: ratio,
+                                        task: null,
+                                        pendingRatio: ratio
+                                    };
+                                    sizePage(entry);
+                                    pages.push(entry);
                                 });
                         });
                     }
@@ -1055,12 +1735,32 @@
                     }
 
                     return {
+                        // showMessage(containerEl, text) — replace the viewer's content with a
+                        // status line (e.g. load progress). The page script lives outside this
+                        // module, so it must call this rather than the private helper (#576).
+                        showMessage: function (containerEl, text) {
+                            if (containerEl) showMessage(containerEl, text);
+                        },
                         // render(base64, containerEl) — see contract header above.
                         // Returns a Promise that resolves when every page is painted.
-                        render: function (base64, containerEl) {
+                        // failureMessage (optional): with no base64, show this instead of the
+                        // generic "Document unavailable." + Experience Cloud hint — used when
+                        // the server says why (e.g. the document is too large, #576).
+                        render: function (base64, containerEl, failureMessage) {
                             ready = false;
+                            documentZoom = 1;
+                            updateZoomControls();
+                            pages.forEach(function (p) {
+                                if (p.task) {
+                                    p.task.cancel();
+                                }
+                            });
                             pages = [];
                             if (!containerEl) {
+                                return Promise.resolve();
+                            }
+                            if (!base64 && failureMessage) {
+                                showMessage(containerEl, failureMessage);
                                 return Promise.resolve();
                             }
                             if (!base64) {
@@ -1092,6 +1792,7 @@
                                     return lib.getDocument({ data: bytes, isEvalSupported: false }).promise;
                                 })
                                 .then(function (pdf) {
+                                    docPageCount = pdf.numPages;
                                     var chain = Promise.resolve();
                                     for (var p = 1; p <= pdf.numPages; p++) {
                                         (function (pageNum) {
@@ -1108,6 +1809,11 @@
                                         return a.pageNum - b.pageNum;
                                     });
                                     ready = true;
+                                    updateZoomControls();
+                                    // #413 — sharpen on pinch/browser zoom; also picks up a zoom
+                                    // the signer applied while a long document was still loading.
+                                    listenForZoom(containerEl);
+                                    scheduleRefresh();
                                 })
                                 .catch(function (err) {
                                     showMessage(containerEl, 'Unable to display this document.');
@@ -1176,8 +1882,9 @@
                             chip.className = 'spot-chip' + (cssClass ? ' ' + cssClass : '');
                             chip.style.left = hit.box.x + 'px';
                             chip.style.top = hit.box.y + 'px';
-                            chip.style.width = Math.max(hit.box.w, 48) + 'px';
-                            chip.style.height = Math.max(hit.box.h, 20) + 'px';
+                            chip.style.width = (hit.pdfRect ? hit.box.w : Math.max(hit.box.w, 48)) + 'px';
+                            chip.style.height = (hit.pdfRect ? hit.box.h : Math.max(hit.box.h, 20)) + 'px';
+                            if (hit.pdfRect) chip.style.overflow = 'hidden';
                             if (label) {
                                 var tab = document.createElement('span');
                                 tab.className = 'tab';
@@ -1200,7 +1907,35 @@
                         //   pageIndex : 0-based index for pdf-lib getPages()
                         //   x, yBottom: bottom-left of the sentinel, in points
                         //   w, h      : sentinel box size, in points
+                        coordinateHit: function (placement) {
+                            var rect = placement.pdfRect;
+                            for (var i = 0; i < pages.length; i++) {
+                                var page = pages[i];
+                                if (page.pageNum !== Number(placement.pdfPage)) continue;
+                                var box = page.viewport.convertToViewportRectangle([
+                                    rect.x,
+                                    rect.yBottom,
+                                    rect.x + rect.w,
+                                    rect.yBottom + rect.h
+                                ]);
+                                return {
+                                    needle: placement.tagText,
+                                    page: page.pageNum,
+                                    wrapEl: page.wrapEl,
+                                    pdfRect: rect,
+                                    box: {
+                                        x: Math.min(box[0], box[2]),
+                                        y: Math.min(box[1], box[3]),
+                                        w: Math.abs(box[2] - box[0]),
+                                        h: Math.abs(box[3] - box[1])
+                                    }
+                                };
+                            }
+                            return null;
+                        },
+
                         hitToPdfRect: function (hit) {
+                            if (hit.pdfRect) return hit.pdfRect;
                             for (var i = 0; i < pages.length; i++) {
                                 if (pages[i].pageNum !== hit.page) {
                                     continue;
@@ -1235,10 +1970,31 @@
                         }
                         // The PDF view uses the full height, so align the wrapper to the top.
                         var pw = document.getElementById('page-wrapper');
+                        var brandHeader = document.getElementById('brand-header');
+                        // The brand header never shows on 'pdf' (its own inline brand block
+                        // covers it), 'verify' (the brand name is already in the title),
+                        // 'decline' (keep the confirmation form free of the header),
+                        // 'error' (brand identity is tab title/favicon only — see the
+                        // comment at the validateToken error path below), or the
+                        // post-signing confirmation cards 'waiting'/'success' (kept
+                        // deliberately unbranded, matching the generic confirmation
+                        // look across both the "waiting for other signers" and final
+                        // "Signature Complete" screens).
+                        var unbrandedStates = {
+                            verify: true,
+                            error: true,
+                            success: true,
+                            waiting: true,
+                            decline: true
+                        };
                         if (name === 'pdf') {
                             pw.style.justifyContent = 'flex-start';
+                            if (brandHeader) brandHeader.style.display = 'none';
                         } else {
                             pw.style.justifyContent = 'center';
+                            if (brandHeader) {
+                                brandHeader.style.display = signerData && !unbrandedStates[name] ? 'flex' : 'none';
+                            }
                         }
                         pw.style.padding = '1rem';
                     }
@@ -1277,6 +2033,8 @@
                     // (consent + finalize after all spots are signed), 'fields'
                     // (collect signer form fields up front, BEFORE any signing).
                     var modalMode = 'pdf';
+                    var legacyConsentStep = false;
+                    var signatureInputSource = null;
                     var activeSpot = null;
                     // Signer form fields (#161) are collected ONCE, up front — before the
                     // signer captures any signature — because the signature is the
@@ -1288,6 +2046,7 @@
                     // The source PDF bytes (base64), kept so we can composite signatures
                     // onto them client-side with pdf-lib at finish (#163).
                     var sourcePdfBase64 = null;
+                    var sourcePdfRevision = null;
 
                     // ===== CLIENT-SIDE IP CAPTURE =====
                     // The signing page is hosted on a Salesforce Site, so signers are Guest users.
@@ -1312,13 +2071,57 @@
                         /* fetch unavailable — fall back to server-side capture */
                     }
 
+                    // ===== #719 CONSENT TEXT =====
+                    // The server resolves the sentence (the template's, else the org
+                    // default, else the built-in label). Admin-entered, so it is always
+                    // written as plain text: textContent, never innerHTML.
+                    function applyConsentText() {
+                        if (!signerData || !signerData.consentText) return;
+                        var labels = document.querySelectorAll('.consent-text');
+                        for (var i = 0; i < labels.length; i++) {
+                            labels[i].textContent = signerData.consentText;
+                        }
+                    }
+
+                    // Just before a save: confirm the text on screen is still the one the
+                    // server resolves. If an admin changed it after this page loaded, show
+                    // the new text, clear the checkbox and stop; the signer agrees again.
+                    // The save then records the server's text, never the browser's.
+                    function confirmConsentText(onCurrent, onStopped) {
+                        Visualforce.remoting.Manager.invokeAction(
+                            '{!$RemoteAction.DocGenSignatureController.verifyConsentText}',
+                            token,
+                            signerData && signerData.consentHash ? signerData.consentHash : '',
+                            function (result, event) {
+                                if (event.status && result && result.current === true) {
+                                    onCurrent();
+                                    return;
+                                }
+                                if (event.status && result && result.consentText) {
+                                    signerData.consentText = result.consentText;
+                                    signerData.consentHash = result.consentHash;
+                                    applyConsentText();
+                                    document.getElementById('modal-consent-checkbox').checked = false;
+                                    onStopped(
+                                        'The agreement text was updated. Please read it and tick the box again to sign.'
+                                    );
+                                    return;
+                                }
+                                onStopped('We could not confirm the agreement text. Please try again.');
+                            },
+                            { escape: false }
+                        );
+                    }
+
                     // ===== STEP 1: VALIDATE TOKEN =====
                     Visualforce.remoting.Manager.invokeAction(
                         '{!$RemoteAction.DocGenSignatureController.validateToken}',
                         token,
                         function (result, event) {
+                            if (result && (result.brandColor || result.brandName)) applyBrand(result);
                             if (event.status && result && result.isValid) {
                                 signerData = result;
+                                applyConsentText();
                                 if (result.requiresPin) {
                                     initVerifyScreen(result);
                                     // #verification — pre-fill: skip the "type your email" step and
@@ -1335,6 +2138,10 @@
                                     initAfterVerification(result);
                                 }
                             } else {
+                                // Error responses can still contain the resolved brand.
+                                // Apply it before rendering the error state so the browser
+                                // tab keeps the company name and logo favicon.
+                                if (result) applyBrand(result);
                                 showError(
                                     result && result.errorMessage
                                         ? result.errorMessage
@@ -1347,8 +2154,9 @@
 
                     // ===== EMAIL VERIFICATION (PIN) =====
                     function initVerifyScreen(data) {
+                        applyBrand(data);
                         document.getElementById('verify-doc-title').textContent =
-                            data.documentTitle || 'Document Signature';
+                            data.brandName || 'Document Signature';
                         if (data.signerEmail) {
                             var parts = data.signerEmail.split('@');
                             document.getElementById('verify-email').placeholder =
@@ -1463,10 +2271,10 @@
 
                     // ===== AFTER VERIFICATION: SHOW PDF =====
                     function initAfterVerification(data) {
+                        applyBrand(data);
                         isMultiSigner = data.isSignerToken === true;
 
-                        document.getElementById('pdf-doc-title').textContent =
-                            data.documentTitle || 'Document Signature';
+                        document.getElementById('pdf-doc-title').textContent = data.brandName || 'Document Signature';
                         document.getElementById('pdf-signer-name').textContent = data.signerName || '';
                         if (data.roleName) {
                             var badge = document.getElementById('pdf-role-badge');
@@ -1484,6 +2292,13 @@
 
                         // Wire the action bar.
                         document.getElementById('btn-open-sign').addEventListener('click', openSignModal);
+                        // #367 — Decline shows by default. The server sets
+                        // showDecline=false only when an admin turned on "Hide Decline
+                        // Button" org-wide or on this request's template; the gate is
+                        // re-enforced in declineSignature so hiding it can't be bypassed.
+                        if (!data || !data.showDecline) {
+                            document.getElementById('btn-decline').style.display = 'none';
+                        }
                         document.getElementById('btn-decline').addEventListener('click', function () {
                             showState('decline');
                         });
@@ -1499,42 +2314,189 @@
                         loadPdf();
                     }
 
+                    function applyBrand(data) {
+                        var color = data && data.brandColor ? data.brandColor : '#0176d3';
+                        document.documentElement.style.setProperty('--brand-color', color);
+                        if (document.body) document.body.style.setProperty('--brand-color', color);
+                        document.title = (data && data.brandName) || 'Document Signature';
+                        var header = document.getElementById('brand-header');
+                        if (!header || !data) return;
+                        var name = data.brandName || 'Portwood';
+                        var title = data.brandName || 'Document Signature';
+                        var favicon = document.getElementById('brand-favicon');
+                        if (favicon && data.brandLogoUrl) favicon.href = data.brandLogoUrl;
+                        var sameBrandTitle = name.trim().toLowerCase() === title.trim().toLowerCase();
+                        document.getElementById('brand-name').textContent = name;
+                        document.getElementById('brand-page-title').textContent = title;
+                        document.getElementById('pdf-brand-name').textContent = name;
+                        document.getElementById('brand-divider').style.display = sameBrandTitle ? 'none' : '';
+                        document.getElementById('brand-page-title').style.display = sameBrandTitle ? 'none' : '';
+                        document.getElementById('pdf-brand-divider').style.display = sameBrandTitle ? 'none' : '';
+                        // Keep the flexible title slot in the layout so the role badge stays right-aligned.
+                        document.getElementById('pdf-doc-title').style.visibility = sameBrandTitle
+                            ? 'hidden'
+                            : 'visible';
+                        var modalTitle = document.getElementById('modal-title');
+                        if (modalTitle) modalTitle.textContent = title;
+                        var logo = document.getElementById('brand-logo');
+                        if (data.brandLogoUrl) {
+                            logo.src = data.brandLogoUrl;
+                            logo.alt = name;
+                            logo.style.display = '';
+                            var pdfLogo = document.getElementById('pdf-brand-logo');
+                            if (pdfLogo) {
+                                pdfLogo.src = data.brandLogoUrl;
+                                pdfLogo.alt = name;
+                                pdfLogo.style.display = '';
+                            }
+                        }
+                        header.style.display = 'flex';
+                    }
+
                     // ===== PDF LOAD + RENDER (via DocGenPdfViewer) =====
+                    // #576 — the PDF arrives in base64 chunks (getSourcePdfChunk) so no single
+                    // remoting response nears the 15 MB cap. Chunk boundaries are multiples
+                    // of 4 characters, so joining the chunks rebuilds the exact base64. A
+                    // small PDF is one chunk: one call, as before.
                     function loadPdf() {
                         var containerEl = document.getElementById('pdf-viewer-container');
-                        Visualforce.remoting.Manager.invokeAction(
-                            '{!$RemoteAction.DocGenSignatureController.getSourcePdfBase64}',
-                            token,
-                            function (result, event) {
-                                if (event.status && result && result.base64) {
-                                    // Keep the bytes for client-side compositing at finish.
-                                    sourcePdfBase64 = result.base64;
-                                    // The viewer module owns rendering — the page never touches
-                                    // blobs/iframes/PDF.js directly. Once painted, try to set up
-                                    // the guided sign-spot overlay (no-op when there are no
-                                    // placements — the single-modal flow stays in effect).
-                                    DocGenPdfViewer.render(result.base64, containerEl)
-                                        .then(function () {
-                                            initGuidedOverlay();
-                                        })
-                                        .catch(function () {
-                                            /* render error already shown by the viewer */
-                                        });
-                                } else {
-                                    DocGenPdfViewer.render(null, containerEl);
+                        fetchSourcePdf(containerEl, 0, function (result) {
+                            if (result && result.base64) {
+                                // Keep the bytes for client-side compositing at finish.
+                                sourcePdfBase64 = result.base64;
+                                sourcePdfRevision = result.pdfRevision != null ? Number(result.pdfRevision) : null;
+                                // The viewer module owns rendering — the page never touches
+                                // blobs/iframes/PDF.js directly. Once painted, try to set up
+                                // the guided sign-spot overlay (no-op when there are no
+                                // placements — the single-modal flow stays in effect).
+                                DocGenPdfViewer.render(result.base64, containerEl)
+                                    .then(function () {
+                                        initGuidedOverlay();
+                                    })
+                                    .catch(function () {
+                                        /* render error already shown by the viewer */
+                                    });
+                            } else if (result && result.errorCode === 'TOO_LARGE' && result.error) {
+                                // Say why, instead of the Experience Cloud hint (#206), which
+                                // would send the admin after the wrong cause.
+                                DocGenPdfViewer.render(null, containerEl, result.error);
+                            } else {
+                                DocGenPdfViewer.render(null, containerEl);
+                            }
+                        });
+                    }
+
+                    // Fetches every chunk and calls done({base64, pdfRevision}) or done(errorResult).
+                    // Chunk 0 says how many chunks there are; the rest are then fetched in
+                    // parallel (each call re-reads the file server-side, so one-at-a-time was
+                    // the slow part). restarts: how many times the source changed under us
+                    // (another signer finished between chunk calls); start over, not forever.
+                    function fetchSourcePdf(containerEl, restarts, onDone) {
+                        // Called at most once per attempt, even if a callback below throws.
+                        var finished = false;
+                        function done(value) {
+                            if (finished) return;
+                            finished = true;
+                            onDone(value);
+                        }
+                        function fetchChunk(index) {
+                            return new Promise(function (resolve, reject) {
+                                Visualforce.remoting.Manager.invokeAction(
+                                    '{!$RemoteAction.DocGenSignatureController.getSourcePdfChunk}',
+                                    token,
+                                    index,
+                                    function (result, event) {
+                                        if (!event.status) {
+                                            console.error(
+                                                'Portwood: document chunk ' + index + ' failed',
+                                                event.message
+                                            );
+                                            reject({ result: null });
+                                            return;
+                                        }
+                                        if (!result || !result.base64) {
+                                            reject({ result: result });
+                                            return;
+                                        }
+                                        resolve(result);
+                                    },
+                                    { escape: false, buffer: false, timeout: 120000 }
+                                );
+                            });
+                        }
+                        fetchChunk(0)
+                            .then(function (first) {
+                                var count = Number(first.chunkCount) || 1;
+                                if (count === 1) {
+                                    return { first: first, parts: [first.base64] };
                                 }
-                            },
-                            { escape: false, buffer: false, timeout: 120000 }
-                        );
+                                var loaded = 1;
+                                var progress = function () {
+                                    // The viewer's helper — this script can't see its private one.
+                                    DocGenPdfViewer.showMessage(
+                                        containerEl,
+                                        'Loading document… ' + Math.round((loaded / count) * 100) + '%'
+                                    );
+                                };
+                                progress();
+                                var rest = [];
+                                for (var i = 1; i < count; i++) {
+                                    rest.push(
+                                        fetchChunk(i).then(function (r) {
+                                            loaded++;
+                                            progress();
+                                            return r;
+                                        })
+                                    );
+                                }
+                                return Promise.all(rest).then(function (others) {
+                                    var parts = [first.base64];
+                                    for (var j = 0; j < others.length; j++) {
+                                        if (others[j].sourceKey !== first.sourceKey) {
+                                            throw { restart: true };
+                                        }
+                                        parts.push(others[j].base64);
+                                    }
+                                    return { first: first, parts: parts };
+                                });
+                            })
+                            .then(function (loadedPdf) {
+                                var base64 = loadedPdf.parts.join('');
+                                var expected = loadedPdf.first.totalChars;
+                                if (expected != null && base64.length !== Number(expected)) {
+                                    console.error('Portwood: document chunks did not add up', base64.length, expected);
+                                    done(null);
+                                    return;
+                                }
+                                done({ base64: base64, pdfRevision: loadedPdf.first.pdfRevision });
+                            })
+                            .catch(function (err) {
+                                if (err && err.restart) {
+                                    if (restarts < 2) {
+                                        finished = true;
+                                        fetchSourcePdf(containerEl, restarts + 1, onDone);
+                                    } else {
+                                        done(null);
+                                    }
+                                    return;
+                                }
+                                if (!err || err.result === undefined) {
+                                    // A script error, not a server answer — never fail silently.
+                                    console.error('Portwood: document load failed', err);
+                                }
+                                done(err && err.result !== undefined ? err.result : null);
+                            });
                     }
 
                     // ===== GUIDED SIGN-SPOT OVERLAY =====
                     // Maps this signer's placements to located positions in the PDF and
-                    // walks them field-to-field. Degrades to the single-modal flow if the
-                    // signer has no placements or none can be located in the document.
+                    // walks them field-to-field. Only a request with zero placement records
+                    // may use the legacy single-modal flow. If placements exist, every anchor
+                    // must be located or signing fails closed (issue #407).
                     function labelForType(type) {
                         if (type === 'Initials') return 'INITIAL HERE';
                         if (type === 'Date' || type === 'DatePick') return 'DATE';
+                        if (type === 'Title') return 'TITLE';
                         return 'SIGN HERE';
                     }
 
@@ -1543,12 +2505,33 @@
                             '{!$RemoteAction.DocGenSignatureController.getSignerPlacements}',
                             token,
                             function (placements, event) {
-                                if (!event.status || !placements || !placements.length) {
-                                    return; // no placements — keep the single-modal flow
+                                if (!event.status || !placements) {
+                                    showError(
+                                        'The required signature fields could not be loaded. ' +
+                                            'Please refresh the page or contact the sender.'
+                                    );
+                                    return;
+                                }
+                                if (!placements.length) {
+                                    console.info('Portwood signing path: legacy; placements=0; located=0');
+                                    return; // legitimate placement-less request
                                 }
                                 buildGuidedSpots(placements);
                             },
                             { escape: false }
+                        );
+                    }
+
+                    // #617 — what signPlacement stores for a drawn Full/Initials mark. The image
+                    // itself exists only in this page until the composited PDF is saved, so the
+                    // marker must never be drawn on the document as signature text.
+                    var DRAWN_MARKER = 'Signed (drawn)';
+
+                    function isLostDrawing(plc) {
+                        return (
+                            plc.status === 'Signed' &&
+                            plc.signedValue === DRAWN_MARKER &&
+                            (plc.type === 'Full' || plc.type === 'Initials')
                         );
                     }
 
@@ -1557,8 +2540,14 @@
                         // duplicate anchors map to their Nth located occurrence in order.
                         var byNeedle = {};
                         var needles = [];
+                        var coordinateHits = [];
                         for (var i = 0; i < placements.length; i++) {
                             var p = placements[i];
+                            if (p.pdfRect) {
+                                p.tagText = '@@COORD-' + p.id + '@@';
+                                var coordinateHit = DocGenPdfViewer.coordinateHit(p);
+                                if (coordinateHit) coordinateHits.push(coordinateHit);
+                            }
                             if (!p.tagText) continue;
                             if (!byNeedle[p.tagText]) {
                                 byNeedle[p.tagText] = [];
@@ -1566,9 +2555,19 @@
                             }
                             byNeedle[p.tagText].push(p);
                         }
-                        if (!needles.length) return;
+                        if (!needles.length) {
+                            showError(
+                                'This document has required signature fields that cannot be located. ' +
+                                    'Please contact the sender.'
+                            );
+                            return;
+                        }
 
-                        var hits = DocGenPdfViewer.locateAnchors(needles);
+                        var hits = DocGenPdfViewer.locateAnchors(
+                            needles.filter(function (needle) {
+                                return !byNeedle[needle][0].pdfRect;
+                            })
+                        ).concat(coordinateHits);
                         // Bucket hits by needle in document order (locateAnchors already
                         // returns them page-ascending, then left-to-right within a page).
                         var hitsByNeedle = {};
@@ -1584,9 +2583,14 @@
                             var hitList = hitsByNeedle[needle] || [];
                             for (var j = 0; j < plcs.length; j++) {
                                 var hit = hitList[j];
-                                if (!hit) continue; // unlocated placement — skip (no chip)
+                                if (!hit) continue;
                                 var plc = plcs[j];
-                                var isSigned = plc.status === 'Signed';
+                                // #617 — a drawn mark comes back only as DRAWN_MARKER: the image
+                                // lived in the page that was reloaded. Reopen the field so the
+                                // signer draws it again (signPlacement accepts the new value while
+                                // they are still signing) rather than stamping the marker text.
+                                var lostDrawing = isLostDrawing(plc);
+                                var isSigned = plc.status === 'Signed' && !lostDrawing;
                                 var chip = DocGenPdfViewer.addChip(hit, labelForType(plc.type), null);
                                 if (isSigned) {
                                     renderSignedChip(chip, plc.signedValue, plc.type);
@@ -1597,13 +2601,26 @@
                                     placement: plc,
                                     chip: chip,
                                     signed: isSigned,
+                                    redraw: lostDrawing,
                                     hit: hit,
-                                    value: plc.signedValue || null,
+                                    value: lostDrawing ? null : plc.signedValue || null,
                                     imageData: null
                                 });
                             }
                         }
-                        if (!spots.length) return;
+                        console.info(
+                            'Portwood signing path: guided; placements=' +
+                                placements.length +
+                                '; located=' +
+                                spots.length
+                        );
+                        if (spots.length !== placements.length || hits.length !== placements.length) {
+                            showError(
+                                'This document has required signature fields that cannot be located. ' +
+                                    'Please contact the sender.'
+                            );
+                            return;
+                        }
 
                         // Order the walk by sequence (then document position is implicit).
                         spots.sort(function (a, b) {
@@ -1647,16 +2664,11 @@
                         chip.style.width = 'auto';
                         chip.style.minWidth = sentinelWidth + 'px';
                         chip.style.height = 'auto';
-                        while (chip.firstChild) chip.removeChild(chip.firstChild);
-                        var tab = document.createElement('span');
-                        tab.className = 'tab';
-                        tab.textContent = '✓'; // check mark
-                        chip.appendChild(tab);
-                        var val = document.createElement('span');
-                        var isDate = type === 'Date' || type === 'DatePick';
-                        val.className = 'sig-value' + (isDate ? ' plain' : '');
+                        var content = document.getElementById('signed-text-chip').content.cloneNode(true);
+                        var val = content.querySelector('.sig-value');
+                        if (type === 'Date' || type === 'DatePick' || type === 'Title') val.classList.add('plain');
                         val.textContent = value || '';
-                        chip.appendChild(val);
+                        chip.replaceChildren(content);
                     }
 
                     function signedCount() {
@@ -1738,7 +2750,7 @@
                             '{!$RemoteAction.DocGenSignatureController.signPlacement}',
                             token,
                             spot.placement.id,
-                            '',
+                            signerDateContext(),
                             function (placements, event) {
                                 if (!event.status) {
                                     // Don't strand the signer — show the manual modal
@@ -1778,7 +2790,8 @@
                         var canvas,
                             ctx,
                             drawing = false,
-                            inked = false;
+                            inked = false,
+                            drawStarted = false;
                         function pos(e) {
                             var r = canvas.getBoundingClientRect();
                             var cx = (e.touches ? e.touches[0].clientX : e.clientX) - r.left;
@@ -1786,7 +2799,10 @@
                             return { x: cx * (canvas.width / r.width), y: cy * (canvas.height / r.height) };
                         }
                         function start(e) {
+                            if (isTypeOnly()) return;
                             drawing = true;
+                            drawStarted = true;
+                            signatureInputSource = 'draw';
                             var p = pos(e);
                             ctx.beginPath();
                             ctx.moveTo(p.x, p.y);
@@ -1798,21 +2814,20 @@
                             ctx.lineTo(p.x, p.y);
                             ctx.stroke();
                             inked = true;
-                            if (typeof updateSignSubmitState === 'function') updateSignSubmitState();
                             if (e.cancelable) e.preventDefault();
                         }
                         function end() {
                             drawing = false;
+                            // Update validation once per completed stroke, never on every
+                            // touch/mousemove event. The canvas stroke remains immediate.
+                            if (typeof updateSignSubmitState === 'function') updateSignSubmitState();
                         }
                         return {
                             init: function () {
                                 canvas = document.getElementById('modal-draw-canvas');
                                 if (!canvas) return;
                                 ctx = canvas.getContext('2d');
-                                ctx.lineWidth = 2.5;
-                                ctx.lineCap = 'round';
-                                ctx.lineJoin = 'round';
-                                ctx.strokeStyle = '#16324f';
+                                configureContext();
                                 canvas.addEventListener('mousedown', start);
                                 canvas.addEventListener('mousemove', move);
                                 window.addEventListener('mouseup', end);
@@ -1828,15 +2843,41 @@
                             clear: function () {
                                 if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
                                 inked = false;
+                                drawStarted = false;
+                                var typedName = document.getElementById('modal-typed-name');
+                                signatureInputSource = typedName && typedName.value.trim() ? 'typed' : null;
+                                if (typeof syncSignatureInputState === 'function') syncSignatureInputState();
                                 if (typeof updateSignSubmitState === 'function') updateSignSubmitState();
                             },
+                            resize: function () {
+                                if (!canvas || !ctx) return;
+                                var rect = canvas.getBoundingClientRect();
+                                if (!rect.width || !rect.height) return;
+                                var ratio = Math.min(window.devicePixelRatio || 1, 3);
+                                canvas.width = Math.ceil(rect.width * ratio);
+                                canvas.height = Math.ceil(rect.height * ratio);
+                                configureContext(ratio);
+                                inked = false;
+                                drawStarted = false;
+                            },
                             hasInk: function () {
-                                return inked;
+                                return !isTypeOnly() && inked;
+                            },
+                            isStarted: function () {
+                                return !isTypeOnly() && drawStarted;
                             },
                             toPng: function () {
                                 return canvas.toDataURL('image/png');
                             }
                         };
+                        function configureContext(ratio) {
+                            if (!ctx) return;
+                            var scale = ratio || 1;
+                            ctx.lineWidth = 2.5 * scale;
+                            ctx.lineCap = 'round';
+                            ctx.lineJoin = 'round';
+                            ctx.strokeStyle = '#16324f';
+                        }
                     })();
 
                     // Render a signed chip showing the DRAWN signature image (vs. text).
@@ -1844,15 +2885,9 @@
                         chip.classList.remove('current');
                         chip.classList.add('signed');
                         chip.style.height = 'auto';
-                        while (chip.firstChild) chip.removeChild(chip.firstChild);
-                        var tab = document.createElement('span');
-                        tab.className = 'tab';
-                        tab.textContent = '✓';
-                        chip.appendChild(tab);
-                        var img = document.createElement('img');
-                        img.src = dataUrl;
-                        img.style.cssText = 'max-height:26px;width:auto;display:block;';
-                        chip.appendChild(img);
+                        var content = document.getElementById('signed-image-chip').content.cloneNode(true);
+                        content.querySelector('img').src = dataUrl;
+                        chip.replaceChildren(content);
                     }
 
                     // Fetch the certificate roster (all signers + whether this signer
@@ -1868,6 +2903,27 @@
                                 { escape: false }
                             );
                         });
+                    }
+
+                    // The signer's date context, "<IANA time zone>|<browser locale>" (e.g.
+                    // 'Europe/London|en-GB'), sent as the value of an auto Date placement. The zone
+                    // picks the signer's calendar day instead of the site guest user's GMT day (#549);
+                    // the locale picks the format when the tag asks for it ({@Signature_X:1:Date:local}).
+                    // Either part is blank when the browser can't say; the server validates both.
+                    function signerDateContext() {
+                        var zone = '';
+                        var locale = '';
+                        try {
+                            zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+                        } catch (e) {
+                            /* zone is best-effort */
+                        }
+                        try {
+                            locale = (navigator.languages && navigator.languages[0]) || navigator.language || '';
+                        } catch (e2) {
+                            /* locale is best-effort */
+                        }
+                        return zone + '|' + locale;
                     }
 
                     // Build a timestamp matching the server audit format
@@ -2047,40 +3103,70 @@
                             y -= 22;
                         });
                         // Form Field Responses — list configured fields flagged
-                        // listOnCertificate with the value this signer entered (mirrors the
-                        // server certificate's section so the drawn path matches the typed path).
+                        // listOnCertificate (mirrors the server certificate's section so the
+                        // drawn path matches the typed path). #601: each input is owned by one
+                        // signer, so on a multi-signer request the answers are listed PER
+                        // SIGNER — this signer's from what they just entered, every other
+                        // signer's from their saved answers (getSignatureCertificate adds them
+                        // to each roster entry as formFields). A single-signer certificate
+                        // keeps the flat list it always had.
                         var ffCertDefs = signerData && signerData.formFields ? signerData.formFields : [];
-                        var ffCertShown = [];
-                        for (var ci = 0; ci < ffCertDefs.length; ci++) {
-                            if (ffCertDefs[ci].listOnCertificate) ffCertShown.push(ffCertDefs[ci]);
+                        var ffCertVals = {};
+                        try {
+                            ffCertVals = JSON.parse(collectedFormFieldJson || '{}') || {};
+                        } catch (e) {
+                            ffCertVals = {};
                         }
-                        if (ffCertShown.length) {
-                            var ffCertVals = {};
-                            try {
-                                ffCertVals = JSON.parse(collectedFormFieldJson || '{}') || {};
-                            } catch (e) {
-                                ffCertVals = {};
+                        var ffMine = [];
+                        for (var ci = 0; ci < ffCertDefs.length; ci++) {
+                            var fdef = ffCertDefs[ci];
+                            if (!fdef.listOnCertificate) continue;
+                            var frawv = ffCertVals[fdef.key];
+                            var fdisp;
+                            if (fdef.type === 'checkbox') {
+                                fdisp = frawv === true || frawv === 'true' ? 'Yes' : 'No';
+                            } else {
+                                fdisp = frawv == null || frawv === '' ? '—' : String(frawv);
                             }
+                            ffMine.push({ label: fdef.label || fdef.key, value: fdisp });
+                        }
+                        var ffRoster = cert.signers || [];
+                        var ffGroups = [];
+                        if (ffRoster.length > 1) {
+                            ffRoster.forEach(function (s) {
+                                var rows = s.isMe ? ffMine : s.formFields || [];
+                                if (!rows.length) return;
+                                ffGroups.push({
+                                    heading: (s.name || 'Signer') + (s.role ? '  (' + s.role + ')' : ''),
+                                    rows: rows
+                                });
+                            });
+                        } else if (ffMine.length) {
+                            ffGroups.push({ heading: null, rows: ffMine });
+                        }
+                        if (ffGroups.length) {
                             y -= 6;
                             page.drawText('Form Field Responses', { x: 54, y: y, size: 12, font: helvBold });
                             y -= 18;
-                            for (var cj = 0; cj < ffCertShown.length; cj++) {
-                                var fdef = ffCertShown[cj];
-                                var frawv = ffCertVals[fdef.key];
-                                var fdisp;
-                                if (fdef.type === 'checkbox') {
-                                    fdisp = frawv === true || frawv === 'true' ? 'Yes' : 'No';
-                                } else {
-                                    fdisp = frawv == null || frawv === '' ? '—' : String(frawv);
+                            for (var cg = 0; cg < ffGroups.length; cg++) {
+                                var grp = ffGroups[cg];
+                                if (grp.heading) {
+                                    page.drawText(grp.heading, { x: 60, y: y, size: 9, font: helvBold });
+                                    y -= 13;
                                 }
-                                page.drawText((fdef.label || fdef.key) + ': ' + fdisp, {
-                                    x: 60,
-                                    y: y,
-                                    size: 9,
-                                    font: helv,
-                                    color: gray
-                                });
-                                y -= 13;
+                                for (var cj = 0; cj < grp.rows.length; cj++) {
+                                    var frow = grp.rows[cj];
+                                    var fval = frow.value == null || frow.value === '' ? '—' : String(frow.value);
+                                    page.drawText(frow.label + ': ' + fval, {
+                                        x: grp.heading ? 66 : 60,
+                                        y: y,
+                                        size: 9,
+                                        font: helv,
+                                        color: gray
+                                    });
+                                    y -= 13;
+                                }
+                                if (grp.heading) y -= 4;
                             }
                             y -= 9;
                         }
@@ -2116,6 +3202,7 @@
                             // whoever has to check the document. drawWrappedText returns
                             // the y AFTER the last line it drew, so the sentence below
                             // moves down instead of landing on top of a two-line URL.
+                            var verifyTop = y + 8;
                             y = drawWrappedText(page, String(cert.verifyUrl), {
                                 x: 54,
                                 y: y,
@@ -2124,6 +3211,19 @@
                                 color: brand,
                                 lineHeight: 10
                             });
+                            // A wrapped URL is not reliably auto-linked by PDF readers.
+                            // Keep the complete destination on one clickable annotation.
+                            page.node.addAnnot(
+                                doc.context.register(
+                                    doc.context.obj({
+                                        Type: 'Annot',
+                                        Subtype: 'Link',
+                                        Rect: [CERT_LEFT, y + 8, CERT_LEFT + CERT_LINE_WIDTH, verifyTop],
+                                        Border: [0, 0, 0],
+                                        A: { S: 'URI', URI: PDFLib.PDFString.of(String(cert.verifyUrl)) }
+                                    })
+                                )
+                            );
                             y -= 2;
                             page.drawText('Drop the PDF you received at that link to confirm its integrity.', {
                                 x: 54,
@@ -2133,6 +3233,61 @@
                                 color: gray
                             });
                         }
+                    }
+
+                    var koreanSigningFontPromise;
+
+                    function shortSigningDate(date, locale) {
+                        var options = { year: 'numeric', month: 'short', day: 'numeric' };
+                        try {
+                            var localized = date.toLocaleDateString(locale, options);
+                            if (/^ko(?:-|$)/i.test(locale || '') || /^[\u0020-\u007e\u00a0-\u00ff]+$/.test(localized)) {
+                                return localized;
+                            }
+                        } catch (error) {
+                            // Unsupported locale identifiers use the standard caption date.
+                        }
+                        return date.toLocaleDateString('en-US', options);
+                    }
+
+                    function needsKoreanSigningFont(text) {
+                        return /[\u1100-\u11ff\u3130-\u318f\uac00-\ud7ff]/.test(text || '');
+                    }
+
+                    function loadKoreanSigningFont() {
+                        if (!koreanSigningFontPromise) {
+                            if (!window.fontkit) {
+                                return Promise.reject(new Error('Korean signing font library did not load.'));
+                            }
+                            koreanSigningFontPromise = fetch(
+                                "{!URLFOR($Resource.DocGenKoreanSigningFont, 'NanumGothic-Regular.ttf')}"
+                            )
+                                .then(function (response) {
+                                    if (!response.ok) throw new Error('Korean signing font did not load.');
+                                    return response.arrayBuffer();
+                                })
+                                .catch(function (error) {
+                                    koreanSigningFontPromise = null;
+                                    throw error;
+                                });
+                        }
+                        return koreanSigningFontPromise;
+                    }
+
+                    function signingPdfFonts(doc, useKoreanFont) {
+                        if (useKoreanFont) {
+                            return loadKoreanSigningFont().then(function (fontBytes) {
+                                doc.registerFontkit(window.fontkit);
+                                return doc.embedFont(fontBytes, { subset: true }).then(function (font) {
+                                    return [font, font, font];
+                                });
+                            });
+                        }
+                        return Promise.all([
+                            doc.embedFont(PDFLib.StandardFonts.HelveticaOblique),
+                            doc.embedFont(PDFLib.StandardFonts.Helvetica),
+                            doc.embedFont(PDFLib.StandardFonts.HelveticaBold)
+                        ]);
                     }
 
                     // Composite ALL captured fields (drawn images + typed text + dates) onto
@@ -2149,26 +3304,23 @@
                         // Short date for the inline caption (full timestamp lives on the
                         // certificate page) so the caption fits beside the signature without
                         // bleeding into an adjacent column.
-                        var capShort = (function () {
-                            try {
-                                return new Date().toLocaleDateString(undefined, {
-                                    year: 'numeric',
-                                    month: 'short',
-                                    day: 'numeric'
-                                });
-                            } catch (e) {
-                                return '';
-                            }
-                        })();
+                        var capShort = shortSigningDate(new Date(), navigator.language);
                         return getCertificateData()
                             .then(function (cert) {
                                 var bytes = b64ToBytes(sourcePdfBase64);
                                 return PDFLib.PDFDocument.load(bytes).then(function (doc) {
-                                    return Promise.all([
-                                        doc.embedFont(PDFLib.StandardFonts.HelveticaOblique),
-                                        doc.embedFont(PDFLib.StandardFonts.Helvetica),
-                                        doc.embedFont(PDFLib.StandardFonts.HelveticaBold)
-                                    ]).then(function (fonts) {
+                                    var spotValues =
+                                        guided && guided.spots
+                                            ? guided.spots.map(function (spot) {
+                                                  return spot.value || spot.placement.signedValue;
+                                              })
+                                            : [];
+                                    var useKoreanFont = needsKoreanSigningFont(
+                                        [capShort, typedName, formFieldJson, JSON.stringify(cert)]
+                                            .concat(spotValues)
+                                            .join(' ')
+                                    );
+                                    return signingPdfFonts(doc, useKoreanFont).then(function (fonts) {
                                         var oblique = fonts[0],
                                             helv = fonts[1],
                                             helvBold = fonts[2];
@@ -2337,12 +3489,83 @@
                                             });
                                             return cardW;
                                         }
+                                        // Uploaded PDF fields stay strictly inside the sender's saved rectangle.
+                                        // Rotation is applied in PDF user space, keeping ink upright on rotated pages.
+                                        function drawPreparedMark(page, ink, rect) {
+                                            var angle = Number(rect.rotation || 0),
+                                                radians = (angle * Math.PI) / 180;
+                                            var ux = Math.cos(radians),
+                                                uy = Math.sin(radians),
+                                                vx = -uy,
+                                                vy = ux;
+                                            var sideways = angle === 90 || angle === 270;
+                                            var width = sideways ? rect.h : rect.w,
+                                                height = sideways ? rect.w : rect.h;
+                                            var ox = rect.x + (angle === 90 || angle === 180 ? rect.w : 0);
+                                            var oy = rect.yBottom + (angle === 180 || angle === 270 ? rect.h : 0);
+                                            var pad = 3,
+                                                w,
+                                                h;
+                                            if (ink.png) {
+                                                var factor = Math.min(
+                                                    (width - 2 * pad) / ink.png.width,
+                                                    (height - 2 * pad) / ink.png.height
+                                                );
+                                                w = ink.png.width * factor;
+                                                h = ink.png.height * factor;
+                                                var dx = (width - w) / 2,
+                                                    dy = (height - h) / 2;
+                                                page.drawImage(ink.png, {
+                                                    x: ox + ux * dx + vx * dy,
+                                                    y: oy + uy * dx + vy * dy,
+                                                    width: w,
+                                                    height: h,
+                                                    rotate: PDFLib.degrees(angle)
+                                                });
+                                            } else {
+                                                var text = String(ink.text || ''),
+                                                    font = rect.date ? helv : oblique;
+                                                var size = Math.min(
+                                                    rect.date ? 12 : 24,
+                                                    height - 2 * pad,
+                                                    (width - 2 * pad) / Math.max(font.widthOfTextAtSize(text, 1), 0.1)
+                                                );
+                                                var baseline = Math.max(pad, (height - size) / 2 + size * 0.2);
+                                                page.drawText(text, {
+                                                    x: ox + ux * pad + vx * baseline,
+                                                    y: oy + uy * pad + vy * baseline,
+                                                    size: size,
+                                                    font: font,
+                                                    rotate: PDFLib.degrees(angle),
+                                                    color: rgb(0.07, 0.11, 0.25)
+                                                });
+                                            }
+                                        }
                                         var chain = Promise.resolve();
                                         guided.spots.forEach(function (spot) {
                                             chain = chain.then(function () {
                                                 var rect = DocGenPdfViewer.hitToPdfRect(spot.hit);
                                                 if (!rect || !pages[rect.pageIndex]) return;
                                                 var page = pages[rect.pageIndex];
+                                                if (rect.coordinate) {
+                                                    rect.date =
+                                                        spot.placement.type === 'Date' ||
+                                                        spot.placement.type === 'DatePick' ||
+                                                        spot.placement.type === 'Title';
+                                                    if (spot.imageData) {
+                                                        return doc
+                                                            .embedPng(dataUrlToBytes(spot.imageData))
+                                                            .then(function (png) {
+                                                                drawPreparedMark(page, { png: png }, rect);
+                                                            });
+                                                    }
+                                                    drawPreparedMark(
+                                                        page,
+                                                        { text: spot.value || spot.placement.signedValue || '' },
+                                                        rect
+                                                    );
+                                                    return Promise.resolve();
+                                                }
                                                 var markW = 0;
                                                 var p;
                                                 var who =
@@ -2410,15 +3633,16 @@
                                                             'Initialed'
                                                         );
                                                     } else {
-                                                        // Date (and any other) → plain stamped text on the line.
+                                                        // Date and Title → plain stamped text on the line.
                                                         var sz = Math.max(rect.h, 9);
+                                                        var stampFont = type === 'Title' ? helv : oblique;
                                                         page.drawText(String(text), {
                                                             x: rect.x,
                                                             y: rect.yBottom + 1,
                                                             size: sz,
-                                                            font: oblique
+                                                            font: stampFont
                                                         });
-                                                        markW = oblique.widthOfTextAtSize(String(text), sz);
+                                                        markW = stampFont.widthOfTextAtSize(String(text), sz);
                                                     }
                                                     p = Promise.resolve();
                                                 }
@@ -2464,7 +3688,11 @@
                                                 var frect = DocGenPdfViewer.hitToPdfRect(fhit);
                                                 if (!frect || !pages[frect.pageIndex]) continue;
                                                 var fpage = pages[frect.pageIndex];
-                                                var fsz = Math.max(Math.min(frect.h, 12), 8);
+                                                // #601 — sentinels are now 1px tall, so their
+                                                // height no longer carries the text size; use a
+                                                // body-text size for those (older full-size
+                                                // sentinels keep their own height).
+                                                var fsz = frect.h >= 6 ? Math.max(Math.min(frect.h, 12), 8) : 10;
                                                 fpage.drawText(ftext, {
                                                     x: frect.x,
                                                     y: frect.yBottom + 1,
@@ -2491,32 +3719,103 @@
                                 });
                             })
                             .then(function (outBytes) {
-                                var outB64 = bytesToB64(outBytes);
-                                var ua = navigator.userAgent || 'Unknown';
-                                return new Promise(function (resolve, reject) {
-                                    Visualforce.remoting.Manager.invokeAction(
-                                        '{!$RemoteAction.DocGenSignatureController.saveCompositedSignedPdf}',
-                                        token,
-                                        outB64,
-                                        consentGiven,
-                                        capturedIp,
-                                        ua,
-                                        formFieldJson != null ? formFieldJson : '{}',
-                                        function (result, event) {
-                                            if (!event.status || !result || result.success === false) {
-                                                reject(
-                                                    new Error(
-                                                        (result && result.message) || event.message || 'Save failed'
-                                                    )
-                                                );
-                                                return;
-                                            }
-                                            resolve(result);
-                                        },
-                                        { escape: false, buffer: false, timeout: 120000 }
-                                    );
-                                });
+                                return saveSignedPdf(bytesToB64(outBytes), consentGiven, formFieldJson, btn);
                             });
+                    }
+
+                    // #576 — one remoting REQUEST can carry far less than a response
+                    // ("Input too long." on a ~6 MB PDF). Must match
+                    // DocGenSignatureController.UPLOAD_CHUNK_CHARS (a multiple of 4).
+                    var UPLOAD_CHUNK_CHARS = 2000000;
+
+                    function remotingPromise(args) {
+                        return new Promise(function (resolve, reject) {
+                            args.push(
+                                function (result, event) {
+                                    if (!event.status || !result || result.success === false) {
+                                        reject(new Error((result && result.message) || event.message || 'Save failed'));
+                                        return;
+                                    }
+                                    resolve(result);
+                                },
+                                { escape: false, buffer: false, timeout: 120000 }
+                            );
+                            Visualforce.remoting.Manager.invokeAction.apply(Visualforce.remoting.Manager, args);
+                        });
+                    }
+
+                    function newUploadId() {
+                        var bytes = new Uint8Array(16);
+                        (window.crypto || window.msCrypto).getRandomValues(bytes);
+                        var hex = '';
+                        for (var i = 0; i < bytes.length; i++) {
+                            hex += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
+                        }
+                        return hex;
+                    }
+
+                    // Sends the signed PDF and finalizes. A PDF that fits one request takes
+                    // the original single-call path; a larger one is staged in chunks, then
+                    // finalized by saveStagedSignedPdf (same server-side finalize).
+                    function saveSignedPdf(outB64, consentGiven, formFieldJson, btn) {
+                        var ua = navigator.userAgent || 'Unknown';
+                        var ffJson = formFieldJson != null ? formFieldJson : '{}';
+                        if (outB64.length <= UPLOAD_CHUNK_CHARS) {
+                            var saveArguments = [
+                                sourcePdfRevision == null
+                                    ? '{!$RemoteAction.DocGenSignatureController.saveCompositedSignedPdf}'
+                                    : '{!$RemoteAction.DocGenSignatureController.savePreparedSignedPdf}',
+                                token,
+                                outB64,
+                                consentGiven,
+                                capturedIp,
+                                ua,
+                                ffJson
+                            ];
+                            if (sourcePdfRevision != null) saveArguments.push(sourcePdfRevision);
+                            return remotingPromise(saveArguments);
+                        }
+
+                        var uploadId = newUploadId();
+                        var chunkCount = Math.ceil(outB64.length / UPLOAD_CHUNK_CHARS);
+                        var chain = Promise.resolve();
+                        // Finalize reads the staged parts back by Id: a guest's title search
+                        // cannot see the files it staged (#616).
+                        var partIds = [];
+                        for (var c = 0; c < chunkCount; c++) {
+                            (function (index) {
+                                chain = chain.then(function () {
+                                    if (btn) {
+                                        btn.textContent = 'Uploading… ' + Math.round((index / chunkCount) * 100) + '%';
+                                    }
+                                    return remotingPromise([
+                                        '{!$RemoteAction.DocGenSignatureController.stageSignedPdfChunk}',
+                                        token,
+                                        uploadId,
+                                        index,
+                                        chunkCount,
+                                        outB64.substring(index * UPLOAD_CHUNK_CHARS, (index + 1) * UPLOAD_CHUNK_CHARS)
+                                    ]).then(function (staged) {
+                                        partIds[index] = staged && staged.partId;
+                                        return staged;
+                                    });
+                                });
+                            })(c);
+                        }
+                        return chain.then(function () {
+                            if (btn) btn.textContent = 'Signing…';
+                            return remotingPromise([
+                                '{!$RemoteAction.DocGenSignatureController.saveStagedSignedPdf}',
+                                token,
+                                uploadId,
+                                partIds,
+                                consentGiven,
+                                capturedIp,
+                                ua,
+                                ffJson,
+                                sourcePdfRevision
+                            ]);
+                        });
                     }
 
                     function openPlacementCapture(spot, forceModal, openNext) {
@@ -2563,13 +3862,21 @@
                         consentRow.style.display = 'none';
                         // Form fields are collected once at final submit, not per-spot.
                         hideFormFields();
-                        showModalMsg('', 'info');
+                        showModalMsg(
+                            spot.redraw
+                                ? 'Your earlier drawing was not kept when the page reloaded. Please sign this field again.'
+                                : '',
+                            'info'
+                        );
 
                         // Draw-pad: offer free-hand capture for signature + initials fields.
                         var drawGroup = document.getElementById('modal-draw-group');
-                        var allowDraw = type === 'Full' || type === 'Initials';
+                        var allowDraw = !isTypeOnly() && (type === 'Full' || type === 'Initials');
                         DrawPad.clear();
+                        signatureInputSource = null;
                         drawGroup.style.display = allowDraw ? '' : 'none';
+                        document.getElementById('modal-draw-label').textContent =
+                            type === 'Initials' ? 'Draw your initials' : 'Draw your signature';
 
                         if (type === 'Date') {
                             modalMode = 'spot';
@@ -2586,7 +3893,12 @@
                             nameInput.type = type === 'DatePick' ? 'date' : 'text';
                             if (type === 'Initials') {
                                 titleEl.textContent = 'Add Initials';
-                                subEl.textContent = 'Type your initials for this field.';
+                                // #582 — only promise drawing when the pad is actually offered.
+                                // allowDraw is false when the org or template turns on "Allow
+                                // Typed Signatures Only" (#500), which hides the draw group.
+                                subEl.textContent = allowDraw
+                                    ? 'Draw or type your initials for this field.'
+                                    : 'Type your initials for this field.';
                                 nameLabel.textContent = 'Your initials';
                                 nameInput.placeholder = 'e.g., JS';
                                 nameInput.value = '';
@@ -2595,19 +3907,30 @@
                                 subEl.textContent = 'Choose the date for this field.';
                                 nameLabel.textContent = 'Date';
                                 nameInput.value = '';
+                            } else if (type === 'Title') {
+                                titleEl.textContent = 'Add Title';
+                                subEl.textContent = 'Enter your title or role for this field.';
+                                nameLabel.textContent = 'Title';
+                                nameInput.placeholder = 'e.g., Director of Operations';
+                                nameInput.value =
+                                    (activeSpot.value != null ? activeSpot.value : activeSpot.placement.signedValue) ||
+                                    '';
                             } else {
                                 titleEl.textContent = 'Sign Here';
                                 subEl.textContent = 'Type your full name to sign this field.';
                                 nameLabel.textContent = 'Type your full name to sign';
                                 nameInput.placeholder = 'e.g., John Smith';
                                 nameInput.value = signerData && signerData.signerName ? signerData.signerName : '';
+                                // Keep drawing available alongside the default signer name.
                             }
                             updateSignSubmitState();
                         }
                         document.getElementById('sign-modal').style.display = '';
-                        setTimeout(function () {
-                            if (nameGroup.style.display !== 'none') nameInput.focus();
-                        }, 50);
+                        // Paint the modal immediately; resize the already-visible pad without
+                        // delaying the first frame of the signing experience.
+                        DrawPad.resize();
+                        syncSignatureInputState();
+                        if (nameGroup.style.display !== 'none') nameInput.focus();
                     }
 
                     function openFinalSubmit() {
@@ -2763,6 +4086,32 @@
                             }
                             container.innerHTML = html;
                             formFieldsRendered = true;
+                            // #601 — pre-fill from the related record (the input's Mapped
+                            // Field). The signer can still change it before signing.
+                            for (var p = 0; p < fields.length; p++) {
+                                var pf = fields[p];
+                                if (pf.value === undefined || pf.value === null || pf.value === '') continue;
+                                var pel = document.getElementById('ff-' + pf.key);
+                                if (!pel) continue;
+                                if (pel.type === 'checkbox') {
+                                    pel.checked = pf.value === true || pf.value === 'true';
+                                } else {
+                                    var pval = String(pf.value);
+                                    if (pel.tagName === 'SELECT') {
+                                        var hasOpt = false;
+                                        for (var po = 0; po < pel.options.length; po++) {
+                                            if (pel.options[po].value === pval) hasOpt = true;
+                                        }
+                                        if (!hasOpt) {
+                                            var extra = document.createElement('option');
+                                            extra.value = pval;
+                                            extra.textContent = pval;
+                                            pel.appendChild(extra);
+                                        }
+                                    }
+                                    pel.value = pval;
+                                }
+                            }
                             // Live re-validation + submit-state refresh as the signer types.
                             var inputs = container.querySelectorAll('[data-key]');
                             for (var k = 0; k < inputs.length; k++) {
@@ -2868,6 +4217,53 @@
                         document.getElementById('sign-modal').style.display = '';
                     }
 
+                    // #601 — show the signer's answers on the document as soon as they are
+                    // entered, like a signature or date preview. Placed at the same hidden
+                    // @@FF-key@@ anchors, and at the same text size, the finished PDF stamps
+                    // them with (compositeAndFinalize), so the preview matches the result.
+                    // Display only: the values that are submitted are unchanged.
+                    function showFormFieldAnswersOnDocument(values) {
+                        if (!DocGenPdfViewer.isReady()) return;
+                        var defs = signerData && signerData.formFields ? signerData.formFields : [];
+                        if (!defs.length) return;
+                        var old = document.querySelectorAll('.ff-live-answer');
+                        for (var o = 0; o < old.length; o++) old[o].parentNode.removeChild(old[o]);
+                        var needles = [];
+                        var defByKey = {};
+                        for (var d = 0; d < defs.length; d++) {
+                            needles.push('@@FF-' + defs[d].key + '@@');
+                            defByKey[defs[d].key] = defs[d];
+                        }
+                        var hits = DocGenPdfViewer.locateAnchors(needles);
+                        for (var h = 0; h < hits.length; h++) {
+                            var hit = hits[h];
+                            var key = hit.needle.substring(5, hit.needle.length - 2);
+                            var def = defByKey[key];
+                            var raw = values ? values[key] : null;
+                            var text;
+                            if (def && def.type === 'checkbox') {
+                                text = raw === true || raw === 'true' ? 'Yes' : 'No';
+                            } else {
+                                text = raw == null ? '' : String(raw);
+                            }
+                            if (!text) continue;
+                            var rect = DocGenPdfViewer.hitToPdfRect(hit);
+                            if (!rect || !rect.w) continue;
+                            var scale = hit.box.w / rect.w; // screen px per PDF point
+                            var sizePt = rect.h >= 6 ? Math.max(Math.min(rect.h, 12), 8) : 10;
+                            var fontPx = sizePt * scale;
+                            // The PDF draws the text's baseline 1pt above the anchor's bottom.
+                            var baseline = hit.box.y + hit.box.h - scale;
+                            var el = document.createElement('div');
+                            el.className = 'ff-live-answer';
+                            el.textContent = text;
+                            el.style.left = hit.box.x + 'px';
+                            el.style.top = baseline - fontPx * 0.8 + 'px';
+                            el.style.fontSize = fontPx + 'px';
+                            hit.wrapEl.appendChild(el);
+                        }
+                    }
+
                     function handleFieldsContinue() {
                         var ff = validateFormFields();
                         if (!ff.valid) {
@@ -2876,6 +4272,7 @@
                         }
                         collectedFormFieldJson = JSON.stringify(ff.values);
                         formFieldsCollected = true;
+                        showFormFieldAnswersOnDocument(ff.values);
                         document.getElementById('btn-sign-submit').textContent = 'Sign';
                         closeSignModal();
                         var fn = afterFieldsAction;
@@ -2890,9 +4287,18 @@
                         document
                             .getElementById('modal-consent-checkbox')
                             .addEventListener('change', updateSignSubmitState);
-                        document.getElementById('modal-typed-name').addEventListener('input', updateSignSubmitState);
+                        document.getElementById('modal-typed-name').addEventListener('input', function () {
+                            var value = this.value.trim();
+                            signatureInputSource = value ? 'typed' : null;
+                            syncSignatureInputState();
+                            updateSignSubmitState();
+                        });
                         // Native date inputs (DatePick) fire 'change' on selection, not always 'input'.
-                        document.getElementById('modal-typed-name').addEventListener('change', updateSignSubmitState);
+                        document.getElementById('modal-typed-name').addEventListener('change', function () {
+                            signatureInputSource = this.value.trim() ? 'typed' : null;
+                            syncSignatureInputState();
+                            updateSignSubmitState();
+                        });
                         document.getElementById('btn-sign-submit').addEventListener('click', handleSignSubmit);
                         // "Save & Next" — guided per-field capture only (shown in spot mode).
                         document.getElementById('btn-sign-submit-next').addEventListener('click', function () {
@@ -2908,16 +4314,20 @@
                             return;
                         }
                         modalMode = 'pdf';
-                        document.getElementById('modal-draw-group').style.display = 'none';
-                        // Re-show name + consent (the form-fields step hides them).
+                        legacyConsentStep = false;
+                        signatureInputSource = null;
+                        // Respect the input restriction in the no-placement flow too.
+                        document.getElementById('modal-draw-group').style.display = isTypeOnly() ? 'none' : '';
                         document.getElementById('modal-typed-name').parentNode.style.display = '';
-                        document.getElementById('modal-consent-checkbox').parentNode.style.display = '';
+                        document.getElementById('modal-consent-checkbox').parentNode.style.display = 'none';
                         document.querySelector('#sign-modal .modal-header h2').textContent = 'Sign Document';
-                        document.querySelector('#sign-modal .modal-subtitle').textContent =
-                            'Confirm your name and consent to sign electronically.';
-                        document.getElementById('btn-sign-submit').textContent = 'Sign';
+                        document.querySelector('#sign-modal .modal-subtitle').textContent = isTypeOnly()
+                            ? 'Type your full name to sign this document.'
+                            : 'Choose how you want to sign this document.';
+                        document.getElementById('btn-sign-submit').textContent = 'Save & Next';
                         // Prefill the confirmed name from validateToken.signerName.
                         var nameInput = document.getElementById('modal-typed-name');
+                        // Show the verified signer name without claiming the typed method.
                         nameInput.value = signerData && signerData.signerName ? signerData.signerName : '';
                         document.getElementById('modal-consent-checkbox').checked = false;
                         // Form fields were collected up front — don't ask again here.
@@ -2925,13 +4335,30 @@
                         showModalMsg('', 'info');
                         updateSignSubmitState();
                         document.getElementById('sign-modal').style.display = '';
-                        setTimeout(function () {
-                            nameInput.focus();
-                        }, 50);
+                        DrawPad.resize();
+                        syncSignatureInputState();
+                        nameInput.focus();
                     }
 
                     function closeSignModal() {
                         document.getElementById('sign-modal').style.display = 'none';
+                    }
+
+                    function isTypeOnly() {
+                        return !!(signerData && signerData.typeOnly === true);
+                    }
+
+                    // Both inputs remain editable; captured ink takes precedence on Save.
+                    function syncSignatureInputState(source) {
+                        var input = document.getElementById('modal-typed-name');
+                        var drawGroup = document.getElementById('modal-draw-group');
+                        if (!input || !drawGroup) return;
+                        if (isTypeOnly()) drawGroup.style.display = 'none';
+                        if (source === 'draw' && !isTypeOnly()) signatureInputSource = 'draw';
+                        input.disabled = false;
+                        drawGroup.classList.remove('is-disabled');
+                        var canvas = document.getElementById('modal-draw-canvas');
+                        if (canvas) canvas.setAttribute('aria-disabled', isTypeOnly() ? 'true' : 'false');
                     }
 
                     function updateSignSubmitState() {
@@ -2955,9 +4382,9 @@
                             // signer record — we don't re-ask for it).
                             btn.disabled = !consentVal;
                         } else {
-                            // 'pdf' legacy single-modal flow: name + consent (the typed name IS
-                            // the signature). Signer form fields (#161) collected up front.
-                            btn.disabled = !(nameVal && consentVal);
+                            // 'pdf' legacy flow has separate signature-entry and consent steps.
+                            var signatureReady = !!(nameVal || DrawPad.hasInk());
+                            btn.disabled = legacyConsentStep ? !consentVal : !signatureReady;
                         }
                     }
 
@@ -3001,14 +4428,58 @@
                             return;
                         }
 
+                        if (modalMode === 'pdf' && !legacyConsentStep) {
+                            var signatureReady = !!(
+                                document.getElementById('modal-typed-name').value.trim() || DrawPad.hasInk()
+                            );
+                            if (!signatureReady) return;
+                            legacyConsentStep = true;
+                            document.getElementById('modal-draw-group').style.display = 'none';
+                            document.getElementById('modal-name-group').style.display = 'none';
+                            document.getElementById('modal-consent-checkbox').parentNode.style.display = '';
+                            document.querySelector('#sign-modal .modal-header h2').textContent =
+                                'Confirm your signature';
+                            document.querySelector('#sign-modal .modal-subtitle').textContent =
+                                'Review your signature and confirm your consent to finish.';
+                            document.getElementById('btn-sign-submit').textContent = 'Finish & Submit';
+                            document.getElementById('modal-consent-checkbox').checked = false;
+                            updateSignSubmitState();
+                            return;
+                        }
+
                         var typedName = document.getElementById('modal-typed-name').value.trim();
                         var consentGiven = document.getElementById('modal-consent-checkbox').checked;
-                        if (!typedName || !consentGiven) return;
+                        if (!consentGiven) return;
+                        if (!typedName && DrawPad.hasInk()) {
+                            // This legacy 'pdf' flow has no image-compositing path (unlike the
+                            // guided/spot flow's compositeAndFinalize) -- savePdfSignature only
+                            // ever accepts a typed name. A drawn mark is visual confirmation on
+                            // screen; the already-verified signer name on record (same source
+                            // handleFinalSubmit falls back to) is what is actually submitted as
+                            // the signature of record, so drawing-only no longer dead-ends here.
+                            typedName = signerData && signerData.signerName ? signerData.signerName : '';
+                        }
+                        if (!typedName) {
+                            showModalMsg('Please type your name to sign.', 'error');
+                            return;
+                        }
 
                         var btn = document.getElementById('btn-sign-submit');
                         btn.disabled = true;
                         btn.textContent = 'Signing...';
+                        confirmConsentText(
+                            function () {
+                                savePdfTypedSignature(btn, typedName, consentGiven);
+                            },
+                            function (message) {
+                                btn.textContent = 'Finish & Submit';
+                                updateSignSubmitState();
+                                showModalMsg(message, 'error');
+                            }
+                        );
+                    }
 
+                    function savePdfTypedSignature(btn, typedName, consentGiven) {
                         // Capture IP (browser fetch above; server resolveClientIp falls back).
                         var userAgent = navigator.userAgent || 'Unknown';
 
@@ -3025,8 +4496,7 @@
                                 btn.textContent = 'Sign';
                                 if (!event.status || !result || result.success === false) {
                                     showModalMsg(
-                                        'Save failed: ' +
-                                            ((result && result.message) || event.message || 'Unknown error'),
+                                        (result && result.message) || event.message || 'Unable to complete signing.',
                                         'error'
                                     );
                                     return;
@@ -3079,7 +4549,9 @@
                         if (type === 'Date') {
                             activeSpot.imageData = null;
                             activeSpot.value = '';
-                            serverValue = '';
+                            // A Date carries no typed value — send the signer's time zone and
+                            // locale so the server stamps their local date (#549) in their format.
+                            serverValue = signerDateContext();
                         } else if (drew) {
                             activeSpot.imageData = DrawPad.toPng();
                             activeSpot.value = null;
@@ -3144,6 +4616,19 @@
                         var btn = document.getElementById('btn-sign-submit');
                         btn.disabled = true;
                         btn.textContent = 'Submitting...';
+                        confirmConsentText(
+                            function () {
+                                finishFinalSubmit(btn, typedName, consentGiven, formFieldJson);
+                            },
+                            function (message) {
+                                btn.textContent = 'Finish & Submit';
+                                updateSignSubmitState();
+                                showModalMsg(message, 'error');
+                            }
+                        );
+                    }
+
+                    function finishFinalSubmit(btn, typedName, consentGiven, formFieldJson) {
                         var userAgent = navigator.userAgent || 'Unknown';
 
                         // If the signer produced any mark this session — drawn OR typed —
@@ -3155,6 +4640,28 @@
                         // an earlier drawn signature. The server path below is only the
                         // fallback when the source PDF couldn't be read or a returning
                         // signer's session marks are gone.
+                        // #617 — never finish with a drawn field whose image is gone: the composite
+                        // would stamp the marker text and the server path would print it too.
+                        if (guided && guided.spots) {
+                            for (var m = 0; m < guided.spots.length; m++) {
+                                var ms = guided.spots[m];
+                                var markerOnly = ms.value === DRAWN_MARKER || ms.placement.signedValue === DRAWN_MARKER;
+                                if (
+                                    markerOnly &&
+                                    !ms.imageData &&
+                                    (ms.placement.type === 'Full' || ms.placement.type === 'Initials')
+                                ) {
+                                    btn.disabled = false;
+                                    btn.textContent = 'Sign';
+                                    showModalMsg(
+                                        'One of your signature fields needs to be signed again. Please reload the page and sign it.',
+                                        'error'
+                                    );
+                                    return;
+                                }
+                            }
+                        }
+
                         var hasClientMarks = false;
                         if (guided && guided.spots) {
                             for (var i = 0; i < guided.spots.length; i++) {
@@ -3187,7 +4694,7 @@
                                     btn.disabled = false;
                                     btn.textContent = 'Sign';
                                     showModalMsg(
-                                        'Submit failed: ' + (err && err.message ? err.message : 'Unknown error'),
+                                        err && err.message ? err.message : 'Unable to complete signing.',
                                         'error'
                                     );
                                 });
@@ -3207,8 +4714,7 @@
                                 btn.textContent = 'Sign';
                                 if (!event.status || !result || result.success === false) {
                                     showModalMsg(
-                                        'Submit failed: ' +
-                                            ((result && result.message) || event.message || 'Unknown error'),
+                                        (result && result.message) || event.message || 'Unable to complete signing.',
                                         'error'
                                     );
                                     return;

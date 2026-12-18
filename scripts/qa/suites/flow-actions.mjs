@@ -56,8 +56,9 @@ import { runAnonymous, debugMap } from '../lib/sf.mjs';
 import { check, skip, suiteResult, SEVERITY } from '../lib/report.mjs';
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const CLASSES = new URL('../../../force-app/main/default/classes/', import.meta.url).pathname;
+const CLASSES = fileURLToPath(new URL('../../../force-app/main/default/classes/', import.meta.url));
 
 /** Prefix on every record this suite creates. Cleanup keys off it. */
 const P = 'QAFLOW';

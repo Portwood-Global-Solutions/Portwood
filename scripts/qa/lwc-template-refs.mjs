@@ -16,8 +16,9 @@
 // input wired to nothing. Deployment cannot catch it, so this does.
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const LWC_DIR = new URL('../../force-app/main/default/lwc/', import.meta.url).pathname;
+const LWC_DIR = fileURLToPath(new URL('../../force-app/main/default/lwc/', import.meta.url));
 
 // Iteration aliases (for:item / for:index / iterator) are declared by the template
 // itself, so they are legitimately absent from the JS.

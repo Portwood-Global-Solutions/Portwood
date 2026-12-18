@@ -50,7 +50,30 @@ public with sharing class DocGenSetupController {
             !(s != null && s.Signature_Skip_Email_Verification__c == true)
         );
         result.put('Signature_Prefill_Signer_Email__c', s != null && s.Signature_Prefill_Signer_Email__c == true);
+        // #367 — "Hide Decline Button" org-wide switch. Checkbox defaults false
+        // (unchecked = Decline shown), which is exactly the intended default and
+        // needs no reliance on a custom-setting defaultValue.
+        result.put('Signature_Hide_Decline__c', s != null && s.Signature_Hide_Decline__c == true);
+        result.put('Signature_Type_Only__c', s != null && s.Signature_Type_Only__c == true);
         return result;
+    }
+
+    /** Saves the org-wide typed-signature restriction. Unchecked preserves Draw or Type. */
+    @AuraEnabled
+    public static void saveSignatureInputSettings(Boolean typeOnly) {
+        if (
+            !FeatureManagement.checkPermission('DocGen_Admin_Access') &&
+            !Schema.sObjectType.DocGen_Settings__c.isUpdateable()
+        ) {
+            throw DocGenService.ahe('Insufficient privileges to modify Portwood settings.');
+        }
+        DocGen_Settings__c settings = DocGen_Settings__c.getOrgDefaults();
+        settings.Signature_Type_Only__c = (typeOnly == true);
+        Set<String> inputFields = new Set<String>{ 'Signature_Type_Only__c' };
+        DocGenFlsGuard.assertCreateable(settings, inputFields);
+        DocGenFlsGuard.assertUpdateable(settings, inputFields);
+        /* code-analyzer-suppress ApexFlsViolation */
+        Database.upsert(settings, AccessLevel.SYSTEM_MODE);
     }
 
     /**
@@ -460,5 +483,77 @@ public with sharing class DocGenSetupController {
         DocGenFlsGuard.assertUpdateable(settings, verifFields);
         /* code-analyzer-suppress ApexFlsViolation */
         Database.upsert(settings, AccessLevel.SYSTEM_MODE);
+    }
+
+    /**
+     * #367 — org-wide "Hide Decline Button" master switch. Resolved live on every
+     * signing-page load (DocGenSignatureController.validateToken), not stamped at send
+     * time, so flipping this also reaches already-sent, still-pending requests.
+     * Unchecked (the default) shows Decline everywhere. Checked hides it on every
+     * signing page regardless of per-template settings; while it is unchecked, an
+     * individual template can still hide Decline for itself via Hide_Signer_Decline__c
+     * (source-document sends with no template follow this switch alone).
+     * @param hideDecline true hides the Decline button org-wide; false (the default) shows it.
+     */
+    @AuraEnabled
+    public static void saveDeclineSettings(Boolean hideDecline) {
+        if (
+            !FeatureManagement.checkPermission('DocGen_Admin_Access') &&
+            !Schema.sObjectType.DocGen_Settings__c.isUpdateable()
+        ) {
+            throw DocGenService.ahe('Insufficient privileges to modify Portwood settings.');
+        }
+        DocGen_Settings__c settings = DocGen_Settings__c.getOrgDefaults();
+        settings.Signature_Hide_Decline__c = (hideDecline == true);
+        Set<String> declineFields = new Set<String>{ 'Signature_Hide_Decline__c' };
+        DocGenFlsGuard.assertCreateable(settings, declineFields);
+        DocGenFlsGuard.assertUpdateable(settings, declineFields);
+        /* code-analyzer-suppress ApexFlsViolation */
+        Database.upsert(settings, AccessLevel.SYSTEM_MODE);
+    }
+
+    /**
+     * #719 — the org-wide consent text for the Signature Settings screen.
+     * orgDefault: the saved text ('' when none). builtIn: Portwood's own sentence,
+     * used when both the template and the org default are blank. canEdit: whether
+     * this user can save it here (a Metadata API deploy needs Customize Application
+     * or Modify Metadata); otherwise they edit it in Setup > Custom Metadata Types.
+     */
+    @AuraEnabled
+    public static Map<String, Object> getConsentSettings() {
+        String orgText = DocGenSignerConsent.orgDefaultText();
+        return new Map<String, Object>{
+            'orgDefault' => orgText == null ? '' : orgText,
+            'builtIn' => DocGenSignerConsent.builtInText(),
+            'maxLength' => DocGenSignerConsent.MAX_LENGTH,
+            'canEdit' => DocGenButtonAdminController.userCanModifyMetadata()
+        };
+    }
+
+    /**
+     * #719 — saves the org-wide consent text (blank = Portwood's built-in sentence)
+     * as the Org_Default custom metadata record. Asynchronous: it applies a few
+     * seconds later. Returns the deploy job Id (null in tests).
+     */
+    @AuraEnabled
+    public static Id saveConsentDefault(String consentText) {
+        if (
+            !FeatureManagement.checkPermission('DocGen_Admin_Access') &&
+            !Schema.sObjectType.DocGen_Settings__c.isUpdateable()
+        ) {
+            throw DocGenService.ahe('Insufficient privileges to modify Portwood settings.');
+        }
+        if (!DocGenButtonAdminController.userCanModifyMetadata()) {
+            throw DocGenService.ahe(
+                'Saving the consent text needs the "Customize Application" (or "Modify Metadata Through ' +
+                    'Metadata API Functions") permission. An administrator can also edit it in Setup > ' +
+                    'Custom Metadata Types > Portwood Signature Consent > Org_Default.'
+            );
+        }
+        try {
+            return DocGenSignerConsent.saveOrgDefault(consentText);
+        } catch (DocGenException e) {
+            throw DocGenService.ahe(e.getMessage());
+        }
     }
 }

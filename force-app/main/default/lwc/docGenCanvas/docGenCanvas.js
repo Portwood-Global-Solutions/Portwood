@@ -4,9 +4,13 @@ import saveAndPublishHtmlBody from '@salesforce/apex/DocGenController.saveAndPub
 import generatePdf from '@salesforce/apex/DocGenController.generatePdf';
 import getTemplateVersions from '@salesforce/apex/DocGenController.getTemplateVersions';
 import getVersionBody from '@salesforce/apex/DocGenController.getVersionBody';
+import getFontFaces from '@salesforce/apex/DocGenFontController.getFontFaces';
 import getAssets from '@salesforce/apex/DocGenController.getAssets';
 import activateVersion from '@salesforce/apex/DocGenController.activateVersion';
+import previewRecordData from '@salesforce/apex/DocGenController.previewRecordData';
 import { extractQueryShape } from 'c/docGenAuthoringKit';
+import { loadFontFace, fontPickerOptions, CUSTOM_FONTS_ENABLED } from 'c/docGenFontLoader';
+import { downloadBlob } from 'c/docGenUtils';
 import { loadScript } from 'lightning/platformResourceLoader';
 import CHARTJS_RESOURCE from '@salesforce/resourceUrl/DocGenChartJs';
 import { renderChartToCanvas, SAMPLE_CHART_BUCKETS, prepareChartsClientSide } from 'c/docGenChartJs';
@@ -33,6 +37,7 @@ import {
     symbolMarkup,
     newTableBox,
     tablePreviewHtml,
+    substituteSampleTags,
     snapBox,
     suggestTotals,
     buildQueryConfig,
@@ -55,11 +60,13 @@ import {
     signatureBoxSize,
     SIGNATURE_TYPES,
     htmlToCanvas,
+    buildAnchorGroups,
     anchorRoot,
     wouldCycle,
     boxLabel,
     normalizeCustomPage as normalizeCustom,
-    canRenderBold
+    canRenderBold,
+    applyFontFaceToInline
 } from './canvasModel';
 
 /**
@@ -75,6 +82,59 @@ import {
  */
 function isUnicodeFont(font) {
     return !canRenderBold(font);
+}
+
+/** CSS font-family values are commonly quoted and commonly supplied as a fallback list. */
+function normalizeFontFamily(value) {
+    return String(value || '')
+        .split(',')[0]
+        .trim()
+        .replace(/^['"]|['"]$/g, '')
+        .replace(/\s+/g, ' ')
+        .toLowerCase();
+}
+
+/**
+ * Reads the one family used by a pasted paragraph. A mixed-font selection is left
+ * alone: choosing one face for it would hide part of the author's formatting.
+ */
+function pastedFontFamily(html) {
+    const families = [];
+    const add = (value) => {
+        const normalized = normalizeFontFamily(value);
+        if (normalized && !families.includes(normalized)) families.push(normalized);
+    };
+    const markup = String(html || '');
+    const styles = /<[^>]*\sstyle\s*=\s*(['"])([\s\S]*?)\1/gi;
+    let match;
+    while ((match = styles.exec(markup))) {
+        const family = /(?:^|;)\s*font-family\s*:\s*([^;]+)/i.exec(match[2]);
+        if (family) add(family[1]);
+    }
+    const faces = /<font\b[^>]*\bface\s*=\s*(['"])(.*?)\1/gi;
+    while ((match = faces.exec(markup))) add(match[2]);
+    return families.length === 1 ? families[0] : null;
+}
+
+function fontFamilyDisplayName(html) {
+    const markup = String(html || '');
+    const styles = /<[^>]*\sstyle\s*=\s*(['"])([\s\S]*?)\1/gi;
+    let match;
+    while ((match = styles.exec(markup))) {
+        const family = /(?:^|;)\s*font-family\s*:\s*([^;]+)/i.exec(match[2]);
+        if (family)
+            return family[1]
+                .split(',')[0]
+                .trim()
+                .replace(/^['"]|['"]$/g, '');
+    }
+    const face = /<font\b[^>]*\bface\s*=\s*(['"])(.*?)\1/i.exec(markup);
+    return face
+        ? face[2]
+              .split(',')[0]
+              .trim()
+              .replace(/^['"]|['"]$/g, '')
+        : '';
 }
 
 /**
@@ -93,6 +153,52 @@ function isUnicodeFont(font) {
  * box at 2.4in x 3.1in on screen is at 2.4in x 3.1in in the PDF.
  */
 export default class DocGenCanvas extends LightningElement {
+    fontFaces = [];
+    @track detectedPasteFont = null;
+    fontValue(st) {
+        return st?.fontFaceKey ? 'face:' + st.fontFaceKey : st?.fontChoiceKey || st?.font;
+    }
+    fontPatch(value) {
+        const face = this.fontFaces.find((f) => 'face:' + f.key === value);
+        if (face) {
+            return {
+                font: "'" + face.family + "'",
+                fontFaceKey: face.key,
+                fontChoiceKey: null,
+                fontWeight: face.weight,
+                fontStyle: face.style,
+                bold: false,
+                italic: false
+            };
+        }
+        const choice = FONT_CHOICES.find((item) => item.value === value);
+        return {
+            font: choice?.fontFamily || value,
+            fontFaceKey: null,
+            fontChoiceKey: choice?.section === 'Salesforce standard fonts' ? choice.value : null,
+            fontWeight: null,
+            fontStyle: null
+        };
+    }
+
+    async loadFonts() {
+        try {
+            this.fontFaces = await getFontFaces();
+            const previews = this.fontFaces.filter((f) => f.selectable).map((f) => loadFontFace(f));
+            const results = await Promise.allSettled(previews);
+            if (CUSTOM_FONTS_ENABLED && results.some((result) => result.status === 'rejected')) {
+                this.statusText = 'Custom fonts are available, but one or more browser previews could not load.';
+            }
+        } catch (e) {
+            // #747 — with custom fonts retired, a missing font library is not news to the author.
+            if (CUSTOM_FONTS_ENABLED) {
+                this.statusText = 'Font library could not load: ' + (e.body?.message || e.message);
+            }
+        }
+    }
+    previewFont(st) {
+        return st?.fontFaceKey ? "'PW_" + st.fontFaceKey + "'" : st?.font;
+    }
     @api recordId;
 
     /**
@@ -165,6 +271,13 @@ export default class DocGenCanvas extends LightningElement {
     @track _showPageSetup = false;
 
     _loaded = false;
+    // True once loadBody() has actually finished and this.doc reflects the real
+    // template content — not merely once loadBody() has been CALLED. _loaded flips
+    // true synchronously at the top of loadBody(), before the async fetch that
+    // populates this.doc, so it cannot be used as a "the document is ready" signal;
+    // buildQueryConfig(this.doc) run before this is true sees the still-blank
+    // placeholder document and derives a near-empty Query Config.
+    _docLoaded = false;
     _templateId = null;
     _connected = false;
     // The document as STORED, so unsaved-change detection compares like with like.
@@ -337,6 +450,10 @@ export default class DocGenCanvas extends LightningElement {
     async handleSampleRecordChange(event) {
         const id = event.detail ? event.detail.recordId : null;
         this._sampleOverride = id;
+        // The record changed — whatever was resolved for the old one must not linger
+        // and be shown against the new one for even a moment.
+        this.resolvedSampleData = null;
+        this.sampleDataError = null;
         if (!id || !this.templateId) {
             return;
         }
@@ -350,6 +467,82 @@ export default class DocGenCanvas extends LightningElement {
             this.statusText = 'Preview record saved on the template';
         } catch (e) {
             this.statusText = 'Using that record for preview (not saved: ' + this.errText(e) + ')';
+        }
+        if (this.showSampleData) {
+            this.refreshSampleData();
+        }
+    }
+
+    /**
+     * Artboard "Show sample data" toggle — off by default, always an explicit choice.
+     * See refreshSampleData for the fetch this drives and
+     * previewHtmlFor/tablePreviewHtml for where resolvedSampleData is consumed.
+     */
+    @track showSampleData = false;
+    @track resolvedSampleData = null;
+    @track sampleDataLoading = false;
+    @track sampleDataError = null;
+
+    get sampleToggleDisabled() {
+        return !this.effectiveSampleRecordId;
+    }
+
+    get sampleDataStatusLabel() {
+        if (this.sampleDataLoading) {
+            return 'Loading sample data…';
+        }
+        if (this.sampleDataError) {
+            return 'Could not load sample data: ' + this.sampleDataError;
+        }
+        return "Artboard is showing this record's real values.";
+    }
+
+    handleToggleSampleData(event) {
+        this.showSampleData = event.target.checked;
+        if (this.showSampleData && !this.resolvedSampleData) {
+            this.refreshSampleData();
+        }
+    }
+
+    handleRefreshSampleData() {
+        return this.refreshSampleData();
+    }
+
+    /**
+     * The one fetch this feature makes. Called from exactly three places — toggle-on,
+     * a record change (handleSampleRecordChange), and the manual Refresh button —
+     * never per-keystroke and never from renderedCallback. Sends
+     * buildQueryConfig(this.doc), the config derived from tags actually placed right
+     * now, not the saved queryConfig — an author must see a field they just dragged
+     * onto a box before clicking Save or "Update the template's query".
+     *
+     * previewRecordData (DocGenController.cls) is reused as-is: it already resolves
+     * against an ad hoc Query Config string, decoupled from any saved template row,
+     * so this never needs to save anything first.
+     */
+    async refreshSampleData() {
+        if (!this.showSampleData || !this.effectiveSampleRecordId || !this.baseObject) {
+            this.resolvedSampleData = null;
+            return;
+        }
+        const cfg = buildQueryConfig(this.doc);
+        this.sampleDataLoading = true;
+        this.sampleDataError = null;
+        try {
+            const data = await previewRecordData({
+                recordId: this.effectiveSampleRecordId,
+                baseObject: this.baseObject,
+                queryConfig: cfg
+            });
+            this.resolvedSampleData = data || null;
+            if (!data) {
+                this.sampleDataError = 'No data returned for that record';
+            }
+        } catch (e) {
+            this.resolvedSampleData = null;
+            this.sampleDataError = this.errText(e);
+        } finally {
+            this.sampleDataLoading = false;
         }
     }
 
@@ -441,9 +634,18 @@ export default class DocGenCanvas extends LightningElement {
         return b ? b.condition || '' : '';
     }
 
+    get selVariantGroup() {
+        const b = this.selectedBox;
+        return b ? b.variantGroup || '' : '';
+    }
+
     /** A literal example tag cannot live in the markup — LWC compiles {…} as a binding. */
     get conditionPlaceholder() {
         return 'Amount > 200';
+    }
+
+    get variantGroupPlaceholder() {
+        return 'Customer Type';
     }
 
     handleConditionChange(event) {
@@ -456,6 +658,12 @@ export default class DocGenCanvas extends LightningElement {
             .replace(/^\{#IF\s*/i, '')
             .replace(/\}$/, '');
         this.applyToBox(box.id, { condition: raw });
+    }
+
+    handleVariantGroupChange(event) {
+        const box = this.selectedBox;
+        if (!box) return;
+        this.applyToBox(box.id, { variantGroup: (event.target.value || '').trim() });
     }
 
     get selZ() {
@@ -556,26 +764,8 @@ export default class DocGenCanvas extends LightningElement {
     handleExportHtml() {
         try {
             const html = serialize(this.doc, this.geo);
-            // data: URI rather than URL.createObjectURL(new Blob(...)).
-            //
-            // Lightning Web Security refuses the Blob route outright —
-            //   "Cannot 'createObjectURL' using an unsecure [object Blob]"
-            // — and it refuses it whether the Blob is built from a string or from
-            // a typed array, so this is not about the Blob's contents. A data URI
-            // never touches createObjectURL, so it works with LWS on or off.
-            //
-            // The size ceiling that normally rules data URIs out does not bite
-            // here: a canvas body is markup for one page design, a few KB, not an
-            // embedded document. encodeURIComponent also percent-encodes as UTF-8,
-            // so an em dash or a non-ASCII field label survives intact.
-            const href = 'data:text/html;charset=utf-8,' + encodeURIComponent(html);
-            const a = document.createElement('a');
-            a.href = href;
-            a.download = this.exportFileName;
-            // Anchor must be in the document for the click to register in Firefox.
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
+            // Download as plain text so LWS does not sanitize the exported markup.
+            downloadBlob(new Blob([html], { type: 'text/plain' }), this.exportFileName);
             this.statusText = 'Exported ' + this.exportFileName;
         } catch (e) {
             this.statusText = 'Export failed: ' + (e && e.message ? e.message : 'unknown error');
@@ -610,18 +800,37 @@ export default class DocGenCanvas extends LightningElement {
                 }
             }
             this.pushHistory('import');
-            const { doc, page, report } = htmlToCanvas(text);
-            if (page) {
-                this.canvasPageSize = page.size;
-                this.canvasOrientation = page.orientation;
-                this.margins = { ...page.margins };
-                if (page.custom) {
-                    this.customPage = normalizeCustom(page.custom);
+            // A canvas document is OPENED, not converted — the same rule loadBody
+            // already follows, and for the same reason: htmlToCanvas() groups
+            // consecutive blocks into single boxes, which is right for foreign HTML
+            // and destroys every box, condition and coordinate in a canvas-exported
+            // one, because a box's `position: absolute` lives in the .dg-pin/.dg-flow
+            // CLASS rule, not on the box's own inline style, so htmlToCanvas never
+            // recognizes it as already positioned.
+            const parsed = deserialize(text);
+            if (parsed) {
+                this.readPageSetup(text);
+                this.doc = parsed;
+                const boxes = parsed.artboards.reduce((n, b) => n + (b.boxes || []).length, 0);
+                this.importReport = {
+                    dropped: [],
+                    notes: ['Opened as a Canvas document — every element came across exactly as it was saved.'],
+                    boxes
+                };
+            } else {
+                const { doc, page, report } = htmlToCanvas(text);
+                if (page) {
+                    this.canvasPageSize = page.size;
+                    this.canvasOrientation = page.orientation;
+                    this.margins = { ...page.margins };
+                    if (page.custom) {
+                        this.customPage = normalizeCustom(page.custom);
+                    }
                 }
+                this.doc = doc;
+                this.importReport = report;
             }
-            this.doc = doc;
             this.selectedId = null;
-            this.importReport = report;
             this.reseedEditor();
             this.statusText = 'Imported ' + file.name;
             // Assets may be referenced by the imported markup.
@@ -731,6 +940,7 @@ export default class DocGenCanvas extends LightningElement {
     /** Anything that replaces the document wholesale has to re-seed the editor. */
     reseedEditor() {
         this._syncedFor = null;
+        this._richEditorBoxId = this.selectedId;
         this.richSeed = this.richTextValue;
     }
 
@@ -856,50 +1066,114 @@ export default class DocGenCanvas extends LightningElement {
      */
     get renderedBoards() {
         const canDelete = (this.doc.artboards || []).length > 1;
-        return this.doc.artboards.map((board, idx) => ({
-            id: board.id,
-            index: idx + 1,
-            canDelete,
-            boxes: board.boxes.map((b) => ({
-                ...b,
-                // The on-screen box carries the SAME styling the serializer will emit.
-                // If the canvas showed 11pt sans and the PDF rendered 12pt serif, the
-                // whole premise of this editor would be false — so both read the one
-                // style object rather than each having their own idea of it.
-                style:
-                    'position:absolute;left:' +
-                    inToPx(b.x, this.zoom) +
-                    'px;top:' +
-                    inToPx(b.y, this.zoom) +
-                    'px;width:' +
-                    inToPx(b.w, this.zoom) +
-                    'px;min-height:' +
-                    inToPx(b.h, this.zoom) +
-                    'px;z-index:' +
-                    (b.z || 0) +
-                    ';' +
-                    this.screenStyle(b),
-                cls: b.id === this.selectedId ? 'dg-cbox dg-cbox_selected' : 'dg-cbox',
-                isSelected: b.id === this.selectedId,
-                // NOTHING is edited on the artboard now — text through the panel's
-                // rich-text editor, tables through the column editor. The artboard is a
-                // faithful preview you arrange, which is what makes it trustworthy.
-                // A named block leads with its name — on a busy page that is the only
-                // part of this badge anyone reads.
-                readout:
-                    (b.name ? b.name + ' · ' : '') +
-                    b.x.toFixed(2) +
-                    'in, ' +
-                    b.y.toFixed(2) +
-                    'in · ' +
-                    b.w.toFixed(2) +
-                    'in',
-                // A linked box reported "Pinned" here, which is what its `mode` field
-                // still says — but the link is what actually decides where it lands,
-                // so that was the panel confidently describing the wrong thing.
-                modeLabel: this.boxModeLabel(b, board)
-            }))
-        }));
+        return this.doc.artboards.map((board, idx) => {
+            const layout = this.screenFollowLayout(board);
+            return {
+                id: board.id,
+                index: idx + 1,
+                canDelete,
+                boxes: board.boxes.map((b) => this.renderedBox(b, board, layout))
+            };
+        });
+    }
+
+    renderedBox(b, board, layout) {
+        const pos = layout.get(b.id) || { x: b.x, y: b.y, h: b.h };
+        return {
+            ...b,
+            style:
+                'position:absolute;left:' +
+                inToPx(pos.x, this.zoom) +
+                'px;top:' +
+                inToPx(pos.y, this.zoom) +
+                'px;width:' +
+                inToPx(b.w, this.zoom) +
+                'px;min-height:' +
+                inToPx(pos.h, this.zoom) +
+                'px;z-index:' +
+                (b.z || 0) +
+                ';' +
+                this.screenStyle(b),
+            cls: b.id === this.selectedId ? 'dg-cbox dg-cbox_selected' : 'dg-cbox',
+            isSelected: b.id === this.selectedId,
+            readout:
+                (b.name ? b.name + ' · ' : '') +
+                b.x.toFixed(2) +
+                'in, ' +
+                b.y.toFixed(2) +
+                'in · ' +
+                b.w.toFixed(2) +
+                'in',
+            modeLabel: this.boxModeLabel(b, board)
+        };
+    }
+
+    screenFollowLayout(board) {
+        const layout = new Map();
+        for (const b of board.boxes || []) {
+            layout.set(b.id, { x: b.x, y: b.y, h: this.screenBoxHeightIn(b) });
+        }
+        for (const group of buildAnchorGroups(board.boxes || [])) {
+            if (group.length < 2) {
+                continue;
+            }
+            const head = group[0];
+            let visualBottom = head.y + this.screenBoxHeightIn(head);
+            let authoredBottom = head.y + head.h;
+            group.slice(1).forEach((member) => {
+                const authoredGap = Math.max(0, member.y - authoredBottom);
+                const y = visualBottom + authoredGap;
+                const h = this.screenBoxHeightIn(member);
+                layout.set(member.id, { x: member.x, y, h });
+                visualBottom = y + h;
+                authoredBottom = member.y + member.h;
+            });
+        }
+        return layout;
+    }
+
+    screenBoxHeightIn(box) {
+        if (!box) {
+            return 0;
+        }
+        if (box.kind === 'text') {
+            const st = { ...DEFAULT_STYLE, ...(box.style || {}) };
+            const borderPt = st.borderWidth > 0 ? st.borderWidth * 2 : 0;
+            const contentWidth = Math.max(0.1, (box.w || 0.5) - ((st.padding || 0) * 2 + borderPt) / 72);
+            const charsPerLine = Math.max(1, Math.floor((contentWidth * 72) / Math.max(6, st.size || 11) / 0.55));
+            const source = String(box.html != null && box.html !== '' ? box.html : box.text || '')
+                .replace(/<br\s*\/?\s*>/gi, '\n')
+                .replace(/<[^>]*>/g, '');
+            const lines = source
+                .split(/\r?\n/)
+                .reduce((count, line) => count + Math.max(1, Math.ceil(line.length / charsPerLine)), 0);
+            const lineIn = (Math.max(6, st.size || 11) * 1.2 + (st.padding || 0) * 2 + borderPt) / 72;
+            return Math.max(box.h || 0, lines * lineIn);
+        }
+        if (box.kind !== 'table') {
+            return box ? box.h : 0;
+        }
+        const t = box.table || {};
+        const padPt = t.cellPadding == null ? 6 : t.cellPadding;
+        const lineIn = (size) => (Math.max(6, size || 11) * 1.2 + padPt * 2) / 72;
+        let rows = 0;
+        let h = 0;
+        if (t.showHeader) {
+            h += lineIn((t.headerText || {}).size || 10.5);
+        }
+        const sampleRows = t.relationship ? 2 : (t.rows || []).length ? 0 : 1;
+        rows += sampleRows;
+        if (t.relationship) {
+            rows += 1;
+        }
+        rows += (t.rows || []).length;
+        if (t.totals && t.totals.enabled) {
+            rows += 1;
+        }
+        const subRows = (t.subRelationship || '').trim() && (t.subColumns || []).length ? sampleRows : 0;
+        h += rows * lineIn((t.rowText || {}).size || 11);
+        h += subRows * lineIn((t.subText || {}).size || 10);
+        return Math.max(box.h || 0, h);
     }
 
     boxModeLabel(b, board) {
@@ -970,7 +1244,7 @@ export default class DocGenCanvas extends LightningElement {
         const z = this.zoom || 1;
         let css =
             'font-family:' +
-            st.font +
+            this.previewFont(st) +
             ';font-size:' +
             (st.size * z).toFixed(2) +
             'pt;color:' +
@@ -980,8 +1254,9 @@ export default class DocGenCanvas extends LightningElement {
             ';padding:' +
             (st.padding * z).toFixed(2) +
             'pt;';
-        if (st.bold) css += 'font-weight:bold;';
-        if (st.italic) css += 'font-style:italic;';
+        if (st.fontFaceKey) css += 'font-weight:' + st.fontWeight + ';font-style:' + st.fontStyle + ';';
+        if (!st.fontFaceKey && st.bold) css += 'font-weight:bold;';
+        if (!st.fontFaceKey && st.italic) css += 'font-style:italic;';
         if (st.underline) css += 'text-decoration:underline;';
         if (st.fill) css += 'background:' + st.fill + ';';
         if (st.borderWidth > 0) css += 'border:' + (st.borderWidth * z).toFixed(2) + 'pt solid ' + st.borderColor + ';';
@@ -1466,19 +1741,19 @@ export default class DocGenCanvas extends LightningElement {
 
     /** Header and body rows are styled separately — see DEFAULT_HEADER_TEXT. */
     get selHeaderFont() {
-        return this.selHeaderText.font || this.selFont;
+        return this.selHeaderText.font ? this.fontValue(this.selHeaderText) : this.selFont;
     }
 
     get selRowFont() {
-        return this.selRowText.font || this.selFont;
+        return this.selRowText.font ? this.fontValue(this.selRowText) : this.selFont;
     }
 
     get selTotalsFont() {
-        return this.selTotalsText.font || this.selFont;
+        return this.selTotalsText.font ? this.fontValue(this.selTotalsText) : this.selFont;
     }
 
     get selSubFont() {
-        return this.selSubText.font || this.selFont;
+        return this.selSubText.font ? this.fontValue(this.selSubText) : this.selFont;
     }
 
     handleRowTextChange(event) {
@@ -1513,7 +1788,7 @@ export default class DocGenCanvas extends LightningElement {
             value = parseFloat(event.target.value);
             if (isNaN(value)) return;
         } else {
-            value = event.target.value;
+            value = key === 'font' ? event.detail.value : event.target.value;
         }
         const field =
             which === 'header'
@@ -1523,7 +1798,7 @@ export default class DocGenCanvas extends LightningElement {
                   : which === 'sub'
                     ? 'subText'
                     : 'rowText';
-        const patch = { [key]: value };
+        const patch = key === 'font' ? this.fontPatch(value) : { [key]: value };
         if (key === 'font' && isUnicodeFont(value) && current.bold) {
             patch.bold = false;
         }
@@ -1850,7 +2125,68 @@ export default class DocGenCanvas extends LightningElement {
     }
 
     get fontOptions() {
-        return FONT_CHOICES;
+        const options = fontPickerOptions(FONT_CHOICES, this.fontFaces, [
+            this.selFont,
+            this.selHeaderFont,
+            this.selRowFont
+        ]);
+        if (this.detectedPasteFont && !options.some((option) => option.value === this.detectedPasteFont.value)) {
+            options.push(this.detectedPasteFont);
+        }
+        return options;
+    }
+
+    /**
+     * Turns a pasted CSS family into the same value the font picker uses. Registered
+     * faces get the private face:key value; other families remain visible as a normal
+     * CSS option so the author can see exactly what was pasted.
+     */
+    pastedFontPatch(html) {
+        const normalized = pastedFontFamily(html);
+        if (!normalized) return null;
+        const display = fontFamilyDisplayName(html) || normalized;
+        // #747 — retired custom fonts: a pasted family is no longer bound to a registered face.
+        const face = (CUSTOM_FONTS_ENABLED ? this.fontFaces : []).find((candidate) =>
+            [candidate.family, candidate.preferredFamily, candidate.label, candidate.previewFamily]
+                .filter(Boolean)
+                .some((value) => normalizeFontFamily(value) === normalized)
+        );
+        if (face) {
+            return {
+                family: display,
+                value: 'face:' + face.key,
+                patch: this.fontPatch('face:' + face.key),
+                custom: true
+            };
+        }
+        const builtin = FONT_CHOICES.find((choice) =>
+            [choice.value, choice.fontFamily, choice.label].some((value) => normalizeFontFamily(value) === normalized)
+        );
+        const value = builtin ? builtin.value : normalized.replace(/[^a-z0-9_-]+/gi, ' ').trim();
+        if (!value) return null;
+        return {
+            family: display,
+            value,
+            patch: this.fontPatch(value),
+            custom: false
+        };
+    }
+
+    applyPastedFont(box, html) {
+        const detected = this.pastedFontPatch(html);
+        if (!detected) return { html };
+        this.detectedPasteFont = {
+            label: detected.family,
+            value: detected.value,
+            fontFamily: detected.patch.font,
+            fontFace: detected.custom ? this.fontFaces.find((face) => face.key === detected.value.slice(5)) : null,
+            detail: detected.custom ? 'Approved custom font' : 'Detected from pasted paragraph'
+        };
+        this.statusText = 'Detected font: ' + detected.family;
+        return {
+            html: detected.custom ? applyFontFaceToInline(html) : html,
+            style: { ...this.selectedStyle, ...detected.patch }
+        };
     }
 
     get selectedStyle() {
@@ -1858,7 +2194,7 @@ export default class DocGenCanvas extends LightningElement {
     }
 
     get selFont() {
-        return this.selectedStyle.font;
+        return this.fontValue(this.selectedStyle);
     }
     get selSize() {
         return this.selectedStyle.size;
@@ -1883,7 +2219,7 @@ export default class DocGenCanvas extends LightningElement {
     }
     /** Arial Unicode MS has no bold face in the PDF — the Bold toggle is a no-op for it. */
     get boxBoldDisabled() {
-        return isUnicodeFont(this.selFont);
+        return !!this.selectedStyle.fontFaceKey || isUnicodeFont(this.selFont);
     }
     get boldTitle() {
         return this.boxBoldDisabled
@@ -1931,11 +2267,24 @@ export default class DocGenCanvas extends LightningElement {
         const font = event.detail.value;
         // Switching to Arial Unicode MS clears an active bold: it has no bold face, so
         // keeping bold on would show a weight the PDF cannot print (see canRenderBold).
-        const patch = { font };
+        const patch = this.fontPatch(font);
         if (isUnicodeFont(font) && this.selectedStyle.bold) {
             patch.bold = false;
         }
-        this._patchStyle(patch);
+        if (this.selectedBox?.kind === 'table') {
+            const table = { ...this.selectedBox.table };
+            for (const band of ['headerText', 'rowText', 'subText', 'totalsText']) {
+                table[band] = { ...(table[band] || {}), ...patch };
+            }
+            this.applyToBox(this.selectedBox.id, { style: { ...this.selectedStyle, ...patch }, table });
+        } else if (this.selectedBox?.kind === 'text' && patch.fontFaceKey && this.selectedBox.html != null) {
+            this.applyToBox(this.selectedBox.id, {
+                style: { ...this.selectedStyle, ...patch },
+                html: applyFontFaceToInline(this.selectedBox.html)
+            });
+        } else {
+            this._patchStyle(patch);
+        }
     }
 
     handleNumChange(event) {
@@ -2012,6 +2361,7 @@ export default class DocGenCanvas extends LightningElement {
         this._connected = true;
         this._onKey = (e) => this.handleKeyDown(e);
         window.addEventListener('keydown', this._onKey);
+        await this.loadFonts();
         await this.loadBody();
         await this.loadVersions();
     }
@@ -2043,6 +2393,7 @@ export default class DocGenCanvas extends LightningElement {
      */
     resetForTemplate() {
         this._loaded = false;
+        this._docLoaded = false;
         this._savedHtml = null;
         this.doc = blankDocument();
         this.selectedId = null;
@@ -2058,6 +2409,10 @@ export default class DocGenCanvas extends LightningElement {
         this.showData = false;
         this._showPageSetup = false;
         this._sampleOverride = null;
+        this.showSampleData = false;
+        this.resolvedSampleData = null;
+        this.sampleDataError = null;
+        this.sampleDataLoading = false;
         this._past = [];
         this._future = [];
         this.margins = { ...DEFAULT_MARGINS };
@@ -2077,12 +2432,35 @@ export default class DocGenCanvas extends LightningElement {
     }
 
     /**
+     * Reloads the body selected by the template's current active version.
+     *
+     * The admin configuration modal can be opened over an already-mounted Canvas.
+     * Activating a version there changes Salesforce state, not this component's
+     * one-shot load state, so reopening the Canvas otherwise keeps showing its old
+     * in-memory document.
+     */
+    @api
+    async reloadActiveVersion() {
+        if (!this.templateId) {
+            return;
+        }
+        this._loaded = false;
+        this._docLoaded = false;
+        this.activeVersionId = null;
+        await this.loadBody();
+    }
+
+    /**
      * True when the canvas differs from what is stored.
      *
      * Compared by serializing rather than by tracking a dirty flag through every
      * mutation — a flag has to be set at each of the a dozen places that change the
      * document, and the one that gets missed is the one that loses someone's work.
+     *
+     * Public (#596) so the template record page can warn before leaving with unsaved
+     * canvas edits. The component is not exposed, so this adds no packaged API.
      */
+    @api
     get hasUnsavedChanges() {
         if (this._savedHtml == null) {
             return this.boxCount > 0;
@@ -2232,6 +2610,18 @@ export default class DocGenCanvas extends LightningElement {
             this.doc = blankDocument();
             this.statusText = 'Could not load the saved body: ' + (e.body ? e.body.message : e.message);
         }
+        // this.doc now reflects the real template content (or is genuinely blank for
+        // a brand-new one) on every path above, success or failure — safe to derive
+        // a real Query Config from it from this point on.
+        //
+        // Covers the edge case where the toggle was already checked before this
+        // finished (buildQueryConfig(this.doc) against the still-blank placeholder
+        // document would have derived a near-empty Query Config) — nothing auto-turns
+        // the toggle on here, this only retries a fetch the user already asked for.
+        this._docLoaded = true;
+        if (this.showSampleData && !this.resolvedSampleData) {
+            this.refreshSampleData();
+        }
     }
 
     /**
@@ -2254,6 +2644,7 @@ export default class DocGenCanvas extends LightningElement {
         // hand-off explicit instead of relying on the diff to notice.
         if (this._syncedFor !== this.selectedId) {
             this._syncedFor = this.selectedId;
+            this._richEditorBoxId = this.selectedId;
             // Re-seed the editor for the newly selected box. Only here: doing it on
             // every render would put the caret back to the start on every keystroke.
             this.richSeed = this.richTextValue;
@@ -2303,7 +2694,42 @@ export default class DocGenCanvas extends LightningElement {
                 el.innerHTML = want;
             }
         }
+        this.syncRenderedTableHeights(byId);
         this.paintChartPreviews();
+    }
+
+    /**
+     * Tables can grow after their model height was chosen: extra rows, totals, nested
+     * rows and wrapping all change the real footprint. Snap guides read `box.h`, so
+     * after the browser has laid out the preview, copy that rendered height back into
+     * the model in inches.
+     */
+    syncRenderedTableHeights(byId) {
+        const patches = new Map();
+        for (const el of this.template.querySelectorAll('.dg-cbox[data-id]')) {
+            const model = byId.get(el.dataset.id);
+            if (!model || model.kind !== 'table') {
+                continue;
+            }
+            const rect = el.getBoundingClientRect();
+            if (!rect || rect.height <= 0) {
+                continue;
+            }
+            const h = pxToIn(rect.height, this.zoom);
+            if (Math.abs(h - (parseFloat(model.h) || 0)) > 0.005) {
+                patches.set(model.id, h);
+            }
+        }
+        if (!patches.size) {
+            return;
+        }
+        this.doc = {
+            ...this.doc,
+            artboards: this.doc.artboards.map((board) => ({
+                ...board,
+                boxes: board.boxes.map((b) => (patches.has(b.id) ? { ...b, h: patches.get(b.id) } : b))
+            }))
+        };
     }
 
     /**
@@ -2901,7 +3327,15 @@ export default class DocGenCanvas extends LightningElement {
             return '<canvas class="dg-chart-canvas" data-chart-for="' + model.id + '"></canvas>';
         }
         if (model.kind === 'table') {
-            return tablePreviewHtml(model);
+            // preview-only — dataMap is never written back into model/this.doc, only
+            // read here to render real rows; serialize() never sees it.
+            const preview = JSON.parse(JSON.stringify(model));
+            if (preview.style?.fontFaceKey) preview.style.font = this.previewFont(preview.style);
+            for (const field of ['headerText', 'rowText', 'totalsText', 'subText']) {
+                const st = preview.table?.[field];
+                if (st?.fontFaceKey) st.font = this.previewFont(st);
+            }
+            return tablePreviewHtml(preview, this.showSampleData ? this.resolvedSampleData : null);
         }
         if (model.kind === 'image') {
             const img = model.image || {};
@@ -2955,7 +3389,13 @@ export default class DocGenCanvas extends LightningElement {
             const sig = model.signature || {};
             const wPx = Math.max(1, inToPx(model.w, this.zoom));
             const hPx = Math.max(1, inToPx(model.h, this.zoom));
-            const T = { Full: 'Signature', Initials: 'Initials', Date: 'Date signed', DatePick: 'Date picker' };
+            const T = {
+                Full: 'Signature',
+                Initials: 'Initials',
+                Date: 'Date signed',
+                DatePick: 'Date picker',
+                Title: 'Title'
+            };
             const label = (T[sig.type] || 'Signature') + ' · ' + (sig.role || 'Signer');
             // A signing line, because that is what the reader will see space for. The
             // tag itself is stripped from an ordinary render, so drawing the tag text
@@ -3012,7 +3452,15 @@ export default class DocGenCanvas extends LightningElement {
                 '"></div>'
             );
         }
-        return model.html != null ? model.html : model.text || '';
+        const raw = model.html != null ? model.html : model.text || '';
+        if (!this.showSampleData || !this.resolvedSampleData) {
+            return raw;
+        }
+        // preview-only — substituteSampleTags returns a new string; raw is never
+        // mutated and model/this.doc are never written to, so serialize() (Save,
+        // getSerializedHtml) always saves the original tag markup regardless of
+        // toggle state.
+        return substituteSampleTags(raw, this.resolvedSampleData);
     }
 
     handleToolSelect(event) {
@@ -3053,6 +3501,10 @@ export default class DocGenCanvas extends LightningElement {
             fresh = newTextBox(x, y, 2.5, 0.4);
         }
         this.pushHistory('place');
+        const followTarget = this.autoFollowTarget(fresh, target.boxes || []);
+        if (followTarget) {
+            Object.assign(fresh, this.followPatch(fresh, followTarget));
+        }
         const box = clampBox(fresh, this.geo);
         target.boxes = [...target.boxes, box];
         this.doc = { ...this.doc };
@@ -3068,10 +3520,39 @@ export default class DocGenCanvas extends LightningElement {
             signature: 'Signature',
             text: 'Text box'
         };
-        this.statusText = (LABELS[tool] || 'Box') + ' placed';
+        this.statusText = followTarget
+            ? (LABELS[tool] || 'Box') + ' placed, following ' + boxLabel(followTarget)
+            : (LABELS[tool] || 'Box') + ' placed';
         if (tool === 'image') {
             this.loadImageLibrary();
         }
+    }
+
+    autoFollowTarget(box, siblings) {
+        if (!box || box.positionMode === 'follows') {
+            return null;
+        }
+        const overlapsX = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w;
+        return (
+            (siblings || [])
+                .filter((candidate) => candidate && candidate.id !== box.id)
+                .filter((candidate) => overlapsX(box, candidate))
+                .filter((candidate) => box.y >= candidate.y + this.screenBoxHeightIn(candidate))
+                .sort((a, b) => {
+                    const aBottom = a.y + this.screenBoxHeightIn(a);
+                    const bBottom = b.y + this.screenBoxHeightIn(b);
+                    return bBottom - aBottom;
+                })[0] || null
+        );
+    }
+
+    followPatch(box, target) {
+        const visualGap = Math.max(0, box.y - (target.y + this.screenBoxHeightIn(target)));
+        return {
+            positionMode: 'follows',
+            anchorTo: target.id,
+            y: Math.round((target.y + target.h + visualGap) * 1000) / 1000
+        };
     }
 
     handleBoxMouseDown(event) {
@@ -3079,7 +3560,11 @@ export default class DocGenCanvas extends LightningElement {
         // would fight text selection.
         // Let the textarea own its own clicks — dragging from inside the text would
         // fight text selection and caret placement.
-        if (event.target.classList.contains('dg-cbox-body')) {
+        // The preview is manually rendered, so a table click targets a TD/TH rather
+        // than the body itself. Treat every descendant as part of the preview; a
+        // click in a table cell must select the table, not start moving it.
+        const body = event.currentTarget.querySelector('.dg-cbox-body');
+        if (body && (event.target === body || body.contains(event.target))) {
             this.selectedId = event.currentTarget.dataset.id;
             return;
         }
@@ -3195,7 +3680,7 @@ export default class DocGenCanvas extends LightningElement {
      * stay for tables and go for text.
      */
     get showBoxTypography() {
-        return this.selectedIsTable;
+        return this.selectedIsTable || this.canEditRichText;
     }
 
     /**
@@ -3219,7 +3704,6 @@ export default class DocGenCanvas extends LightningElement {
      */
     get richTextFormats() {
         return [
-            'font',
             'size',
             'bold',
             'italic',
@@ -3290,6 +3774,7 @@ export default class DocGenCanvas extends LightningElement {
 
     handleShowRich() {
         this.sourceMode = false;
+        this._richEditorBoxId = this.selectedId;
         // Re-seed: the selection has not changed, so the usual re-seed will not fire,
         // and edits just made in the HTML view would otherwise be invisible here — the
         // editor would show what the box held before the source edit and write that
@@ -3446,11 +3931,14 @@ export default class DocGenCanvas extends LightningElement {
 
     handleSourceChange(event) {
         const box = this.selectedBox;
-        if (!box) return;
+        // Source changes are subject to the same stale-event race as rich-text
+        // changes. Never let an editor event mutate a table or a newly selected box.
+        if (!box || box.kind === 'table' || box.id !== this._richEditorBoxId) return;
         // Sanitized like any other authored markup: a paste from a web page must not
         // put an absolutely-positioned div inside an artboard whose whole layout
         // contract is position.
-        this.applyToBox(box.id, { html: sanitizeInline(event.target.value) });
+        const html = sanitizeInline(event.target.value);
+        this.applyToBox(box.id, { ...this.applyPastedFont(box, html) });
     }
 
     get canEditRichText() {
@@ -3493,11 +3981,16 @@ export default class DocGenCanvas extends LightningElement {
 
     handleRichTextChange(event) {
         const box = this.selectedBox;
-        if (!box) {
+        // The rich editor may dispatch its final change after selection has moved.
+        // Resolve ownership from the box that seeded the editor and require that it
+        // is still the selected text box. Without this guard, text typed for a text
+        // box can be committed to the table selected immediately afterwards.
+        if (!box || box.kind === 'table' || box.id !== this._richEditorBoxId) {
             return;
         }
         // Deliberately does NOT touch richSeed — see above.
-        this.applyToBox(box.id, { html: sanitizeInline(event.target.value) });
+        const html = sanitizeInline(event.target.value);
+        this.applyToBox(box.id, { ...this.applyPastedFont(box, html) });
     }
 
     // The "/" workaround that used to live here is gone. Nothing is typed on the
@@ -3649,8 +4142,11 @@ export default class DocGenCanvas extends LightningElement {
                 .filter((b) => b && b.y <= box.y)
                 .pop();
             const pick = (above && above.id) || (this.anchorOptions[0] || {}).value || '';
-            this.applyToBox(box.id, { positionMode: 'follows', anchorTo: pick });
             const target = this._siblingsById.get(pick);
+            this.applyToBox(
+                box.id,
+                target ? this.followPatch(box, target) : { positionMode: 'follows', anchorTo: pick }
+            );
             this.statusText = target
                 ? 'Now follows ' + boxLabel(target)
                 : 'Set to follow — pick the element it should travel with';
@@ -3682,8 +4178,8 @@ export default class DocGenCanvas extends LightningElement {
             this.statusText = 'That element cannot be followed — it would loop back on itself';
             return;
         }
-        this.applyToBox(box.id, { positionMode: 'follows', anchorTo: id });
         const target = this._siblingsById.get(id);
+        this.applyToBox(box.id, target ? this.followPatch(box, target) : { positionMode: 'follows', anchorTo: id });
         this.statusText = target ? 'Now follows ' + boxLabel(target) : 'Link updated';
     }
 

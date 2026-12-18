@@ -252,6 +252,8 @@
     /* Read-only: content is authored in the panel, so the box is for arranging. */
     cursor: move;
     min-height: 1em;
+    overflow-wrap: anywhere;
+    word-break: break-word;
     font-size: 11pt;
 }
 
@@ -543,6 +545,21 @@ textarea.dg-cbox-text {
     width: auto;
     padding: 0 10px;
     font-size: 0.78rem;
+}
+
+.dg-qb-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.78rem;
+    color: var(--slds-g-color-neutral-base-30, #3e3e3c);
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.dg-qb-toggle input[type='checkbox'] {
+    cursor: pointer;
+    margin: 0;
 }
 
 /* The query is editable HERE because the canvas is where you discover it is wrong. */

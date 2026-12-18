@@ -138,6 +138,24 @@ public without sharing class DocGenSignatureEmailService {
         return reqs.isEmpty() ? null : reqs[0].Expires_At__c;
     }
 
+    // Internal previews never deliver invitations, reminders, or completion notices.
+    private static Boolean isInternalPreview(Id requestId) {
+        if (requestId == null)
+            return false;
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Signature_Request__c.sObjectType,
+            new Set<String>{ 'PDF_Internal_Preview__c' }
+        );
+        List<DocGen_Signature_Request__c> rows = [
+            SELECT PDF_Internal_Preview__c
+            FROM DocGen_Signature_Request__c
+            WHERE Id = :requestId
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        return !rows.isEmpty() && rows[0].PDF_Internal_Preview__c == true;
+    }
+
     private static void sendRequestLikeEmails(
         List<SignerEmail> signers,
         String documentTitle,
@@ -146,15 +164,18 @@ public without sharing class DocGenSignatureEmailService {
         String templateType,
         String subjectOverride
     ) {
-        if (signers == null || signers.isEmpty()) {
+        if (signers == null || signers.isEmpty() || isInternalPreview(requestId)) {
             return;
         }
 
         DocGen_Settings__c settings = DocGen_Settings__c.getOrgDefaults();
-        String owaId = settings == null ? null : settings.Signature_OWA_Id__c;
-        String senderName = UserInfo.getName();
-        String senderEmail = UserInfo.getUserEmail();
-
+        // #369 — the request's template's Brand, if any, supplies its own OWA
+        // ahead of the org default; getBrand() already excludes inactive brands.
+        Id brandId = DocGenBrandResolver.resolveBrandForRequest(requestId);
+        DocGen_Brand__c activeBrand = DocGenBrandResolver.getBrand(brandId);
+        String owaId = (activeBrand != null && String.isNotBlank(activeBrand.OWA_Id__c))
+            ? activeBrand.OWA_Id__c
+            : (settings == null ? null : settings.Signature_OWA_Id__c);
         // OWA is required for signature emails — guest users cannot send without one,
         // and consistent branding requires all emails come from the same address.
         if (String.isBlank(owaId)) {
@@ -164,6 +185,48 @@ public without sharing class DocGenSignatureEmailService {
             return;
         }
 
+        // Sender identity for the {SenderName} token and Reply-To. Resolve from the
+        // request CREATOR, not UserInfo — this method also runs from
+        // DocGenSignaturePdfTrigger as the Automated Process user (sequential signing,
+        // #379), whose non-routable noreply@<orgId> address makes Messaging.sendEmail
+        // reject the whole message on Reply-To. The running user is only the fallback
+        // when there is no request context (or the creator has no email).
+        String senderName = UserInfo.getName();
+        String senderEmail = UserInfo.getUserEmail();
+        if (requestId != null) {
+            try {
+                DocGenFlsGuard.guestAssertAccessible(
+                    DocGen_Signature_Request__c.sObjectType,
+                    new Set<String>{ 'CreatedById' }
+                );
+                /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+                DocGen_Signature_Request__c creatorRow = [
+                    SELECT CreatedById
+                    FROM DocGen_Signature_Request__c
+                    WHERE Id = :requestId
+                    WITH SYSTEM_MODE
+                    LIMIT 1
+                ]; // NOPMD
+                DocGenFlsGuard.guestAssertAccessible(User.sObjectType, new Set<String>{ 'Name', 'Email' });
+                /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+                User creator = [
+                    SELECT Name, Email
+                    FROM User
+                    WHERE Id = :creatorRow.CreatedById
+                    WITH SYSTEM_MODE
+                    LIMIT 1
+                ]; // NOPMD
+                if (String.isNotBlank(creator.Email)) {
+                    senderName = creator.Name;
+                    senderEmail = creator.Email;
+                }
+            } catch (Exception resolveEx) {
+                System.debug(
+                    LoggingLevel.WARN,
+                    'Portwood: could not resolve request creator for Reply-To: ' + resolveEx.getMessage()
+                );
+            }
+        }
         // {ExpirationHours} reflects the request's actual signing window (stamped
         // Expires_At__c, or the legacy 48h when no requestId / no stamp).
         String expirationHours = String.valueOf(DocGenSignatureExpiry.effectiveHours(requestExpiresAt(requestId)));
@@ -194,7 +257,8 @@ public without sharing class DocGenSignatureEmailService {
             DocGenEmailTemplateService.RenderedEmail rendered = DocGenEmailTemplateService.render(
                 templateType,
                 tokens,
-                messageOverride
+                messageOverride,
+                brandId
             );
 
             String subject = String.isNotBlank(subjectOverride)
@@ -211,7 +275,10 @@ public without sharing class DocGenSignatureEmailService {
             email.setOrgWideEmailAddressId(owaId);
 
             // Reply-to the creating user so signer replies reach a human, not the OWA.
-            if (String.isNotBlank(senderEmail)) {
+            // Never set a non-routable noreply@<orgId> address (the Automated Process
+            // user's, when this runs from the platform-event trigger) — Messaging.sendEmail
+            // rejects the whole message with INVALID_EMAIL_ADDRESS (#379).
+            if (String.isNotBlank(senderEmail) && !senderEmail.startsWithIgnoreCase('noreply@')) {
                 email.setReplyTo(senderEmail);
             }
 
@@ -291,6 +358,122 @@ public without sharing class DocGenSignatureEmailService {
         );
     }
 
+    private static String getDocumentTitle(Id contentVersionId) {
+        if (contentVersionId == null)
+            return 'Document';
+        List<ContentVersion> cvs = [
+            SELECT Title
+            FROM ContentVersion
+            WHERE Id = :contentVersionId
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        return !cvs.isEmpty() && String.isNotBlank(cvs[0].Title) ? cvs[0].Title : 'Document';
+    }
+    /** Notifies every signer who had not signed when the request was revoked. */
+    public static void sendSignerRevokedEmails(Id requestId) {
+        if (isInternalPreview(requestId)) {
+            return;
+        }
+        try {
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Signature_Request__c.sObjectType,
+                new Set<String>{ 'Template__c', 'Source_Document_Id__c', 'CreatedById' }
+            );
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Signer__c.sObjectType,
+                new Set<String>{
+                    'Signer_Name__c',
+                    'Signer_Email__c',
+                    'Role_Name__c',
+                    'Status__c',
+                    'Signature_Request__c'
+                }
+            );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            DocGen_Signature_Request__c req = [
+                SELECT
+                    Id,
+                    Template__r.Name,
+                    Source_Document_Id__c,
+                    CreatedById,
+                    (
+                        SELECT Signer_Name__c, Signer_Email__c, Role_Name__c
+                        FROM Signers__r
+                        WHERE Status__c != 'Signed'
+                    )
+                FROM DocGen_Signature_Request__c
+                WHERE Id = :requestId
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ];
+            if (req.Signers__r == null || req.Signers__r.isEmpty()) {
+                return;
+            }
+
+            DocGen_Settings__c settings = DocGen_Settings__c.getOrgDefaults();
+            Id brandId = DocGenBrandResolver.resolveBrandForRequest(requestId);
+            DocGen_Brand__c activeBrand = DocGenBrandResolver.getBrand(brandId);
+            String owaId = (activeBrand != null && String.isNotBlank(activeBrand.OWA_Id__c))
+                ? activeBrand.OWA_Id__c
+                : (settings == null ? null : settings.Signature_OWA_Id__c);
+            if (String.isBlank(owaId)) {
+                updateEmailStatus(requestId, 'Revocation emails not sent — no Org-Wide Email Address configured.');
+                return;
+            }
+
+            String senderName = UserInfo.getName();
+            String senderEmail = UserInfo.getUserEmail();
+            DocGenFlsGuard.guestAssertAccessible(User.sObjectType, new Set<String>{ 'Name', 'Email' });
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            User creator = [SELECT Name, Email FROM User WHERE Id = :req.CreatedById WITH SYSTEM_MODE LIMIT 1];
+            if (String.isNotBlank(creator.Name))
+                senderName = creator.Name;
+            if (String.isNotBlank(creator.Email))
+                senderEmail = creator.Email;
+
+            String documentTitle = req.Template__r != null ? req.Template__r.Name : 'Document';
+            if (String.isBlank(documentTitle) && req.Source_Document_Id__c != null) {
+                documentTitle = getDocumentTitle(req.Source_Document_Id__c);
+            }
+
+            List<Messaging.SingleEmailMessage> emails = new List<Messaging.SingleEmailMessage>();
+            for (DocGen_Signer__c signer : req.Signers__r) {
+                if (String.isBlank(signer.Signer_Email__c))
+                    continue;
+                DocGenEmailTemplateService.RenderedEmail rendered = DocGenEmailTemplateService.render(
+                    DocGenEmailTemplateService.TYPE_REVOKED,
+                    new Map<String, String>{
+                        'SignerName' => signer.Signer_Name__c,
+                        'SenderName' => senderName,
+                        'DocumentTitle' => documentTitle,
+                        'RoleName' => signer.Role_Name__c,
+                        'RequestId' => String.valueOf(requestId),
+                        'Message' => 'This signature request has been revoked. No further action is required.'
+                    },
+                    null,
+                    brandId
+                );
+                Messaging.SingleEmailMessage email = new Messaging.SingleEmailMessage();
+                email.setToAddresses(new List<String>{ signer.Signer_Email__c });
+                email.setSubject(rendered.subject);
+                email.setHtmlBody(rendered.htmlBody);
+                if (String.isNotBlank(rendered.plainBody))
+                    email.setPlainTextBody(rendered.plainBody);
+                email.setSaveAsActivity(false);
+                email.setOrgWideEmailAddressId(owaId);
+                if (String.isNotBlank(senderEmail) && !senderEmail.startsWithIgnoreCase('noreply@')) {
+                    email.setReplyTo(senderEmail);
+                }
+                emails.add(email);
+            }
+            if (!emails.isEmpty())
+                Messaging.sendEmail(emails, false);
+        } catch (Exception e) {
+            System.debug(LoggingLevel.WARN, 'Portwood: signer revocation emails failed: ' + e.getMessage());
+            logSignatureEmailFailure('sendSignerRevokedEmails', requestId, e);
+        }
+    }
     /** Notifies the sender that a signer has declined. */
     public static void sendDeclineNotification(Id requestId, DocGen_Signer__c signer, String reason) {
         sendSenderNotification(
@@ -319,6 +502,8 @@ public without sharing class DocGenSignatureEmailService {
         Map<String, String> tokens,
         Messaging.EmailFileAttachment attachment
     ) {
+        if (isInternalPreview(requestId))
+            return;
         try {
             DocGenFlsGuard.guestAssertAccessible(
                 DocGen_Signature_Request__c.sObjectType,
@@ -340,7 +525,16 @@ public without sharing class DocGenSignatureEmailService {
                 return;
             }
 
-            DocGenEmailTemplateService.RenderedEmail rendered = DocGenEmailTemplateService.render(templateType, tokens);
+            // #369 — the request's template's Brand, if any, supplies its own
+            // identity/OWA ahead of the org default.
+            Id brandId = DocGenBrandResolver.resolveBrandForRequest(requestId);
+            DocGen_Brand__c activeBrand = DocGenBrandResolver.getBrand(brandId);
+            DocGenEmailTemplateService.RenderedEmail rendered = DocGenEmailTemplateService.render(
+                templateType,
+                tokens,
+                null,
+                brandId
+            );
 
             Messaging.SingleEmailMessage email = new Messaging.SingleEmailMessage();
             email.setToAddresses(new List<String>{ sender.Email });
@@ -355,7 +549,9 @@ public without sharing class DocGenSignatureEmailService {
             }
 
             DocGen_Settings__c settings = DocGen_Settings__c.getOrgDefaults();
-            String owaId = settings == null ? null : settings.Signature_OWA_Id__c;
+            String owaId = (activeBrand != null && String.isNotBlank(activeBrand.OWA_Id__c))
+                ? activeBrand.OWA_Id__c
+                : (settings == null ? null : settings.Signature_OWA_Id__c);
             if (String.isNotBlank(owaId)) {
                 email.setOrgWideEmailAddressId(owaId);
             }
@@ -388,6 +584,8 @@ public without sharing class DocGenSignatureEmailService {
      * attachment cap) sends the plain confirmation.
      */
     public static void sendSignerCompletionEmails(Id requestId, Blob signedPdf, String fileName) {
+        if (isInternalPreview(requestId))
+            return;
         Messaging.EmailFileAttachment attachment = buildPdfAttachment(signedPdf, fileName);
         try {
             DocGenFlsGuard.guestAssertAccessible(
@@ -412,8 +610,14 @@ public without sharing class DocGenSignatureEmailService {
                 return;
             }
 
+            // #369 — the request's template's Brand, if any, supplies its own
+            // identity/OWA ahead of the org default.
+            Id brandId = DocGenBrandResolver.resolveBrandForRequest(requestId);
+            DocGen_Brand__c activeBrand = DocGenBrandResolver.getBrand(brandId);
             DocGen_Settings__c settings = DocGen_Settings__c.getOrgDefaults();
-            String owaId = settings == null ? null : settings.Signature_OWA_Id__c;
+            String owaId = (activeBrand != null && String.isNotBlank(activeBrand.OWA_Id__c))
+                ? activeBrand.OWA_Id__c
+                : (settings == null ? null : settings.Signature_OWA_Id__c);
             if (String.isBlank(owaId)) {
                 // Guest/async sends require an OWA; surface the reason instead of failing silently.
                 updateEmailStatus(
@@ -447,7 +651,9 @@ public without sharing class DocGenSignatureEmailService {
                 }
                 DocGenEmailTemplateService.RenderedEmail rendered = DocGenEmailTemplateService.render(
                     DocGenEmailTemplateService.TYPE_COMPLETION,
-                    new Map<String, String>{ 'SignerName' => s.Signer_Name__c, 'DocumentTitle' => docTitle }
+                    new Map<String, String>{ 'SignerName' => s.Signer_Name__c, 'DocumentTitle' => docTitle },
+                    null,
+                    brandId
                 );
                 Messaging.SingleEmailMessage email = new Messaging.SingleEmailMessage();
                 email.setToAddresses(new List<String>{ s.Signer_Email__c });

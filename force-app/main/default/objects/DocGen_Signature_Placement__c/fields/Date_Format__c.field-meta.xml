@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Date_Format__c</fullName>
+    <description
+    >How a Date placement prints the signed date. Set from a suffix on the placement tag. Blank ({@Signature_Buyer:1:Date}) prints "November 13, 2026". "local" ({@Signature_Buyer:1:Date:local}) uses each signer's browser language, e.g. "13 November 2026" for en-GB. A locale code ({@Signature_Buyer:1:Date:en-GB}) uses that format for every signer. Supported languages: English, French, German, Spanish, Italian, Portuguese, Dutch.</description>
+    <externalId>false</externalId>
+    <inlineHelpText
+    >Blank = November 13, 2026. local = each signer's browser language. A locale code such as en-GB = that format for every signer.</inlineHelpText>
+    <label>Date Format</label>
+    <length>40</length>
+    <required>false</required>
+    <type>Text</type>
+    <unique>false</unique>
+</CustomField>

@@ -51,41 +51,114 @@ private class DocGenHtmlTemplateTest {
         String rendered = DocGenService.lastRenderedHtml;
         System.assert(rendered.contains('HTMLTpl Test Co'), 'Body merge tag should resolve: ' + rendered);
         System.assert(rendered.contains('Technology'), 'Industry merge tag should resolve');
-        // Headers WITH counter tokens emit @page content CSS (Flying Saucer only
-        // resolves counter(page)/counter(pages) inside @page rules).
-        System.assert(rendered.contains('@top-center'), '@top-center margin box expected for header with counters');
+        // #683: bands with counters are running elements like any other header/footer,
+        // and each token becomes a span that a :before counter rule fills in.
+        System.assert(rendered.contains('@top-center { content: element(dgheader)'), rendered);
+        System.assert(rendered.contains('@bottom-center { content: element(dgfooter)'), rendered);
+        System.assert(rendered.contains('running(dgheader)'), 'header is a running element');
+        System.assert(rendered.contains('running(dgfooter)'), 'footer is a running element');
         System.assert(
-            rendered.contains('@bottom-center'),
-            '@bottom-center margin box expected for footer with counters'
-        );
-        System.assert(rendered.contains('counter(page)'), 'counter(page) call expected for {PageNumber}');
-        System.assert(rendered.contains('counter(pages)'), 'counter(pages) call expected for {TotalPages}');
-        // #160: counter margin boxes must declare font-family (Flying Saucer @page boxes
-        // don't inherit from body), else they render in default Times serif vs Arial body.
-        System.assert(
-            rendered.contains('@bottom-center { content:') || rendered.contains('@bottom-center {'),
-            '@bottom-center present'
-        );
-        Integer bc = rendered.indexOf('@bottom-center');
-        System.assert(
-            bc != -1 && rendered.substring(bc, Math.min(bc + 260, rendered.length())).contains('font-family'),
-            '#160: @bottom-center counter box must declare font-family: ' +
-            rendered.substring(bc, Math.min(bc + 260, rendered.length()))
-        );
-        // Header text should survive into the CSS content string (with merged {Name} resolved).
-        System.assert(
-            rendered.contains('Hdr HTMLTpl Test Co'),
-            'Header text with {Name} resolved should appear in CSS: ' + rendered
-        );
-        // When all headers/footers contain counter tokens, the running-element scaffolding is skipped.
-        System.assert(
-            !rendered.contains('running(dgheader)'),
-            'Running header CSS should NOT be present when header uses counters'
+            rendered.contains('.docgen-page-number:before { content: counter(page); }'),
+            'counter(page) rule expected for {PageNumber}'
         );
         System.assert(
-            !rendered.contains('running(dgfooter)'),
-            'Running footer CSS should NOT be present when footer uses counters'
+            rendered.contains('.docgen-total-pages:before { content: counter(pages); }'),
+            'counter(pages) rule expected for {TotalPages}'
         );
+        System.assert(
+            rendered.contains('Hdr HTMLTpl Test Co Page <span class="docgen-page-number"></span>'),
+            'Header keeps its text with {Name} resolved and the counter span: ' + rendered
+        );
+        System.assert(
+            rendered.contains(
+                'Ftr <span class="docgen-page-number"></span> of <span class="docgen-total-pages"></span>'
+            ),
+            rendered
+        );
+        System.assert(!rendered.contains('{PageNumber}') && !rendered.contains('{TotalPages}'), rendered);
+        // No band is flattened into an @page `content:` string any more.
+        System.assert(!rendered.contains('content: "'), rendered);
+        // A plain counter band keeps the centred 9pt grey look it had before #683.
+        System.assert(
+            rendered.contains('class="docgen-counter-band" style="text-align: center; font-size: 9pt; color: #444;"'),
+            rendered
+        );
+    }
+
+    @IsTest
+    static void pageCounterTokensAreCaseInsensitiveAndAcceptPageTotal() {
+        // #683 A/B: {pagenumber} printed raw and {pagetotal} merged to blank.
+        Account acct = [SELECT Id FROM Account LIMIT 1];
+        Id tmplId = createHtmlTemplate(
+            '<div>{ pagenumber } / {TOTALPAGES}</div>',
+            '<div>Page {pagenumber} of {pagetotal}</div>',
+            '<html><body><p>{Name}</p></body></html>'
+        );
+
+        Test.startTest();
+        DocGenService.generatePdfBlob(tmplId, acct.Id);
+        Test.stopTest();
+
+        String rendered = DocGenService.lastRenderedHtml;
+        System.assert(
+            rendered.contains('<span class="docgen-page-number"></span> / <span class="docgen-total-pages"></span>'),
+            rendered
+        );
+        System.assert(
+            rendered.contains(
+                'Page <span class="docgen-page-number"></span> of <span class="docgen-total-pages"></span>'
+            ),
+            'lowercase tokens and the {PageTotal} alias must both become counters: ' + rendered
+        );
+        System.assert(!rendered.containsIgnoreCase('{pagenumber'), rendered);
+        System.assert(!rendered.containsIgnoreCase('{pagetotal}'), rendered);
+    }
+
+    @IsTest
+    static void pageTotalAliasSurvivesTheMerge() {
+        // processXml must hand {PageTotal} to wrapHtmlForPdf untouched, not resolve it
+        // as a (non-existent) field and emit ''.
+        System.assertEquals(
+            'of {PageTotal} / {pagetotal}',
+            DocGenService.processXmlForTest('of {PageTotal} / {pagetotal}', new Map<String, Object>())
+        );
+    }
+
+    @IsTest
+    static void counterBandKeepsItsStylingAndImages() {
+        // #683 C: a band with a counter was flattened to centred grey 9pt text and lost
+        // its image. It must now render as authored.
+        String header =
+            '<table style="width:100%;"><tr><td><img src="/sfc/servlet.shepherd/version/download/068000000000001" width="120" height="40"/></td>' +
+            '<td style="text-align:right;">Page {PageNumber} of {TotalPages}</td></tr></table>';
+        String footer = '<div style="text-align:right;color:#c00;"><b>Confidential</b> | Page {PageNumber}</div>';
+        String out = DocGenService.wrapHtmlForPdf('<p>Body</p>', '', header, footer);
+
+        System.assert(out.contains('<img src="/sfc/servlet.shepherd/version/download/068000000000001"'), out);
+        System.assert(out.contains('<td style="text-align:right;">Page <span class="docgen-page-number">'), out);
+        System.assert(out.contains('<div style="text-align:right;color:#c00;"><b>Confidential</b>'), out);
+        System.assert(out.contains('running(dgheader)') && out.contains('running(dgfooter)'), out);
+        System.assert(!out.contains('content: "'), 'nothing is flattened into @page content: ' + out);
+        // A laid-out band renders as authored: no inherited centring from the plain-band default.
+        System.assert(!out.contains('docgen-counter-band'), out);
+    }
+
+    @IsTest
+    static void bodyPageCountersResolveButEncodedBracesStayLiteral() {
+        // #683 D: counters in the body reached Blob.toPdf as raw text.
+        String out = DocGenService.wrapHtmlForPdf(
+            '<p>Page {PageNumber} of {TotalPages}</p><p>Literal &#123;PageNumber&#125;</p>',
+            '',
+            null,
+            null
+        );
+        System.assert(
+            out.contains('Page <span class="docgen-page-number"></span> of <span class="docgen-total-pages"></span>'),
+            out
+        );
+        System.assert(out.contains('.docgen-page-number:before { content: counter(page); }'), out);
+        // &#123;…&#125; is the documented way to print a literal brace in the body.
+        System.assert(out.contains('Literal &#123;PageNumber&#125;'), out);
     }
 
     @IsTest
@@ -299,6 +372,135 @@ private class DocGenHtmlTemplateTest {
     }
 
     @IsTest
+    static void saveTemplate_htmlVersionDoesNotQueueOfficeDecomposition() {
+        DocGen_Template__c tmpl = new DocGen_Template__c(
+            Name = 'HTML version ' + Datetime.now().getTime(),
+            Type__c = 'HTML',
+            Output_Format__c = 'PDF',
+            Base_Object_API__c = 'Account',
+            Query_Config__c = 'Name'
+        );
+        insert tmpl;
+
+        Map<String, Object> body = DocGenController.saveHtmlTemplateBody(
+            tmpl.Id,
+            'import.zip',
+            '<html><body><p>{Name}</p></body></html>'
+        );
+        Id bodyCvId = (Id) body.get('contentVersionId');
+
+        Test.startTest();
+        Map<String, Object> saved = DocGenController.saveTemplate(
+            new Map<String, Object>{
+                'Id' => tmpl.Id,
+                'Name' => tmpl.Name,
+                'Type__c' => 'HTML',
+                'Output_Format__c' => 'PDF',
+                'Base_Object_API__c' => 'Account',
+                'Query_Config__c' => 'Name'
+            },
+            true,
+            bodyCvId
+        );
+        System.assertEquals(0, Limits.getQueueableJobs(), 'HTML saves must not enqueue Office decomposition');
+        Test.stopTest();
+
+        System.assertNotEquals(null, saved.get('createdVersionId'));
+    }
+
+    @IsTest
+    static void saveTemplate_htmlVersionCopiesPriorBodyWithUniqueFile() {
+        String originalHtml = '<html><body><p>immutable body</p></body></html>';
+        Id tmplId = createHtmlTemplate(null, null, originalHtml);
+        DocGen_Template_Version__c prior = [
+            SELECT Content_Version_Id__c
+            FROM DocGen_Template_Version__c
+            WHERE Template__c = :tmplId AND Is_Active__c = TRUE
+            LIMIT 1
+        ];
+
+        Test.startTest();
+        Map<String, Object> saved = DocGenController.saveTemplate(
+            new Map<String, Object>{
+                'Id' => tmplId,
+                'Name' => 'Copied HTML',
+                'Type__c' => 'HTML',
+                'Output_Format__c' => 'PDF',
+                'Base_Object_API__c' => 'Account',
+                'Query_Config__c' => 'Name'
+            },
+            true,
+            null
+        );
+        Test.stopTest();
+
+        DocGen_Template_Version__c fresh = [
+            SELECT Content_Version_Id__c
+            FROM DocGen_Template_Version__c
+            WHERE Id = :(Id) saved.get('createdVersionId')
+            LIMIT 1
+        ];
+        System.assertNotEquals(
+            prior.Content_Version_Id__c,
+            fresh.Content_Version_Id__c,
+            'A legacy HTML version must not reuse the prior body ContentVersion'
+        );
+        ContentVersion copied = [
+            SELECT PathOnClient, VersionData
+            FROM ContentVersion
+            WHERE Id = :(Id) fresh.Content_Version_Id__c
+            LIMIT 1
+        ];
+        System.assertEquals(
+            'template1.html',
+            copied.PathOnClient,
+            'The copied body should have its own version filename'
+        );
+        System.assertEquals(originalHtml, copied.VersionData.toString(), 'The copied version must preserve the body');
+    }
+    @IsTest
+    static void saveAndPublishHtmlBodyUsesTemplatePageSetupWhenActiveVersionHasNone() {
+        DocGen_Template__c tmpl = new DocGen_Template__c(
+            Name = 'Canvas Legal ' + Datetime.now().getTime(),
+            Type__c = 'HTML',
+            Output_Format__c = 'PDF',
+            Base_Object_API__c = 'Account',
+            Query_Config__c = 'Name',
+            Page_Size__c = 'Legal',
+            Page_Orientation__c = 'Landscape',
+            Page_Margins__c = 'Custom',
+            Custom_Margins__c = '0.25,0.5,0.75,1.0'
+        );
+        insert tmpl;
+        insert new DocGen_Template_Version__c(
+            Template__c = tmpl.Id,
+            Is_Active__c = true,
+            Type__c = 'HTML',
+            Base_Object_API__c = 'Account'
+        );
+
+        Test.startTest();
+        Map<String, Object> saved = DocGenController.saveAndPublishHtmlBody(
+            tmpl.Id,
+            'canvas.html',
+            '<html><body><p>{Name}</p></body></html>',
+            true
+        );
+        Test.stopTest();
+
+        DocGen_Template_Version__c fresh = [
+            SELECT Page_Size__c, Page_Orientation__c, Page_Margins__c, Custom_Margins__c
+            FROM DocGen_Template_Version__c
+            WHERE Id = :(Id) saved.get('versionId')
+            LIMIT 1
+        ];
+        System.assertEquals('Legal', fresh.Page_Size__c, 'Designer publish must not fall back to Letter');
+        System.assertEquals('Landscape', fresh.Page_Orientation__c, 'Designer publish must carry orientation');
+        System.assertEquals('Custom', fresh.Page_Margins__c, 'Designer publish must carry margins mode');
+        System.assertEquals('0.25,0.5,0.75,1.0', fresh.Custom_Margins__c, 'Designer publish must carry custom margins');
+    }
+
+    @IsTest
     static void getHtmlTemplateBodyReturnsLatestBody() {
         DocGen_Template__c tmpl = new DocGen_Template__c(
             Name = 'BodyRead ' + Datetime.now().getTime(),
@@ -320,6 +522,37 @@ private class DocGenHtmlTemplateTest {
         Test.stopTest();
 
         System.assertEquals(htmlV2, readBack, 'Read-back should return the most recent body verbatim');
+    }
+
+    @IsTest
+    static void getHtmlTemplateBodyUsesActiveVersionBody() {
+        DocGen_Template__c tmpl = new DocGen_Template__c(
+            Name = 'VersionScopedBody ' + Datetime.now().getTime(),
+            Type__c = 'HTML',
+            Output_Format__c = 'PDF',
+            Base_Object_API__c = 'Account',
+            Query_Config__c = 'Name'
+        );
+        insert tmpl;
+
+        String versionBody = '<html><body><p>version one</p></body></html>';
+        Map<String, Object> saved = DocGenController.saveHtmlTemplateBody(tmpl.Id, 'v1.html', versionBody);
+        insert new DocGen_Template_Version__c(
+            Template__c = tmpl.Id,
+            Type__c = 'HTML',
+            Content_Version_Id__c = (Id) saved.get('contentVersionId'),
+            Is_Active__c = true
+        );
+
+        // This is a newer loose editor body, but it is not the active version's
+        // immutable body and must not be returned by the legacy designer.
+        DocGenController.saveHtmlTemplateBody(tmpl.Id, 'v2.html', '<html><body><p>newer loose draft</p></body></html>');
+
+        System.assertEquals(
+            versionBody,
+            DocGenController.getHtmlTemplateBody(tmpl.Id),
+            'The legacy designer must load the active version body, not the newest loose draft'
+        );
     }
 
     @IsTest
@@ -370,7 +603,9 @@ private class DocGenHtmlTemplateTest {
         List<Map<String, Object>> imgs = DocGenController.listHtmlTemplateImages(tmpl.Id);
         Test.stopTest();
 
-        System.assertEquals(2, imgs.size(), 'Both uploaded images should be listed');
+        // Identical image bytes are content-addressed and reused rather than
+        // creating a duplicate File for every save/version.
+        System.assertEquals(1, imgs.size(), 'Identical uploaded images should be deduplicated');
         String url = (String) imgs[0].get('url');
         System.assert(url.startsWith('/sfc/servlet.shepherd/version/download/'), 'Relative shepherd URL expected');
         System.assertNotEquals(null, imgs[0].get('fileName'), 'File name expected');
@@ -777,6 +1012,61 @@ private class DocGenHtmlTemplateTest {
         System.assert(result.contains('Before') && result.contains('After'), 'Surrounding HTML preserved: ' + result);
     }
 
+    @IsTest
+    static void richTextAbsoluteFileUrlUsesRelativePdfPath() {
+        String path = '/sfc/servlet.shepherd/version/download/068000000000001';
+        String suffix = '?operationContext=S1&amp;dgsz=128x150';
+        String attributes = ' width="128" height="150" alt="Related image"/>';
+        String relativeTag = '<img src="' + path + suffix + '"' + attributes;
+        for (
+            String host : new Set<String>{
+                URL.getOrgDomainUrl().getHost(),
+                DomainCreator.getContentHostname(),
+                DomainCreator.getLightningHostname()
+            }
+        ) {
+            String absoluteTag = '<img src="https://' + host + path + suffix + '"' + attributes;
+            System.assertEquals(
+                '<p>Before ' + relativeTag + ' After</p>',
+                DocGenService.convertRichTextToHtml('<p>Before ' + absoluteTag + ' After</p>'),
+                'Same-org File images should preserve the query and dimensions on a relative URL'
+            );
+        }
+        System.assertEquals(relativeTag, DocGenService.convertRichTextToHtml(relativeTag));
+    }
+
+    @IsTest
+    static void richTextForeignFileUrlIsDiscarded() {
+        String path = '/sfc/servlet.shepherd/version/download/068000000000001';
+        String localHost = URL.getOrgDomainUrl().getHost();
+        for (
+            String src : new List<String>{
+                'https://untrusted.example' + path,
+                'https://' +
+                localHost +
+                '.untrusted.example' +
+                path,
+                'https://' +
+                localHost +
+                '@untrusted.example' +
+                path,
+                'http://' +
+                localHost +
+                path,
+                'https://' +
+                localHost +
+                path +
+                '?redirect=https://untrusted.example'
+            }
+        ) {
+            System.assertEquals(
+                '<p>Before  After</p>',
+                DocGenService.convertRichTextToHtml('<p>Before <img src="' + src + '"/> After</p>'),
+                'Unapproved absolute File URL should not be emitted'
+            );
+        }
+    }
+
     // Lightning inline rich-text images use ContentReference IDs (0EM prefix),
     // which aren't queryable as ContentVersion/ContentDocument. We can't rewrite
     // those to /sfc/, so leave the original absolute rtaImage URL — Blob.toPdf
@@ -812,6 +1102,59 @@ private class DocGenHtmlTemplateTest {
         String result = DocGenService.convertRichTextToHtml(richText);
         Test.stopTest();
         System.assertEquals(richText, result, 'HTML without images should pass through verbatim');
+    }
+
+    // #399 — a rich-text value whose only structural element is a <table> (or a
+    // heading) used to miss the rich-text gate and get XML-escaped, so the raw
+    // markup printed in the PDF. It must now pass through to the renderer.
+    @IsTest
+    static void bareTableRichTextRendersForHtmlTemplates() {
+        Test.startTest();
+        String result = DocGenService.processXmlForTest(
+            '<div>{F}</div>',
+            new Map<String, Object>{ 'F' => '<table><tr><td>Region</td><td>Sales</td></tr></table>' },
+            'HTML'
+        );
+        Test.stopTest();
+        System.assert(result.contains('<td>Region</td>'), 'table cells pass through: ' + result);
+        System.assert(!result.contains('&lt;table'), 'table markup must not be escaped: ' + result);
+    }
+
+    @IsTest
+    static void headingOnlyRichTextRendersForHtmlTemplates() {
+        Test.startTest();
+        String result = DocGenService.processXmlForTest(
+            '<div>{F}</div>',
+            new Map<String, Object>{ 'F' => '<h2>Quarterly Report</h2>' },
+            'HTML'
+        );
+        Test.stopTest();
+        System.assert(result.contains('<h2>Quarterly Report</h2>'), 'heading passes through: ' + result);
+    }
+
+    @IsTest
+    static void plainTextWithAngleBracketsStaysEscapedForHtmlTemplates() {
+        Test.startTest();
+        String result = DocGenService.processXmlForTest(
+            '<div>{F}</div>',
+            new Map<String, Object>{ 'F' => 'true if a < b and c > d' },
+            'HTML'
+        );
+        Test.stopTest();
+        System.assert(result.contains('a &lt; b'), 'angle brackets in prose stay escaped: ' + result);
+        System.assert(!result.contains('<b '), 'must not be treated as a tag: ' + result);
+    }
+
+    @IsTest
+    static void scriptTagInFieldValueStaysEscapedForHtmlTemplates() {
+        Test.startTest();
+        String result = DocGenService.processXmlForTest(
+            '<div>{F}</div>',
+            new Map<String, Object>{ 'F' => '<script>alert(1)</script>' },
+            'HTML'
+        );
+        Test.stopTest();
+        System.assert(result.contains('&lt;script&gt;'), 'script tag must remain escaped: ' + result);
     }
 
     // Plain (non-rich-text) multi-line values previously routed through
@@ -871,6 +1214,36 @@ private class DocGenHtmlTemplateTest {
         String result = DocGenService.processXmlForTest('<p>{Name}</p>', data, 'HTML');
         Test.stopTest();
         System.assertEquals('<p>A &amp; B &lt;C&gt;</p>', result, 'XML-special chars escaped');
+    }
+
+    @IsTest
+    static void designerTableCommentsPreserveNestedRowBoundaries() {
+        String html =
+            '<table><thead><tr><!--{#IF ShowPrice}--><th>Price</th><!--{/IF}--></tr></thead>' +
+            '<tbody><!--{#Items}--><!--{#IF Heading}--><tr><td>{Heading}</td></tr><!--{/IF}-->' +
+            '<tr><td>{Name}</td><td>{Price}</td></tr><!--{/Items}--></tbody></table>';
+        Map<String, Object> data = new Map<String, Object>{
+            'ShowPrice' => true,
+            'Items' => new List<Object>{
+                new Map<String, Object>{ 'Heading' => 'Bundle A', 'Name' => 'First item', 'Price' => 12 },
+                new Map<String, Object>{ 'Name' => 'Second item', 'Price' => 24 }
+            }
+        };
+        String rendered = DocGenService.processXmlForTest(html, data, 'HTML').replace('<!---->', '');
+        System.assertEquals(
+            '<table><thead><tr><th>Price</th></tr></thead><tbody>' +
+                '<tr><td>Bundle A</td></tr><tr><td>First item</td><td>12</td></tr>' +
+                '<tr><td>Second item</td><td>24</td></tr></tbody></table>',
+            rendered,
+            'Designer-preserved controls must repeat both rows without commenting out merged data'
+        );
+        data.put('ShowPrice', false);
+        data.put('Items', new List<Object>());
+        System.assertEquals(
+            '<table><thead><tr></tr></thead><tbody></tbody></table>',
+            DocGenService.processXmlForTest(html, data, 'HTML').replace('<!---->', ''),
+            'False conditions and empty child lists must remove their complete structural blocks'
+        );
     }
 
     // Designer live PDF preview: draft HTML replaces the saved body for the

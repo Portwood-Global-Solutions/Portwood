@@ -50,11 +50,11 @@ See [`TRIAGE.md`](TRIAGE.md) for the full priority rubric.
 
 ## Reporting bugs
 
-[Open a bug report](https://github.com/Portwood-Global-Solutions/Portwood/issues/new?template=bug_report.md). Include your package version, Salesforce edition, output format (PDF/DOCX/PPTX/XLSX), whether the template is HTML or DOCX, and steps to reproduce. Attach the template body if you can — it's the single most useful thing.
+[Open a bug report](https://github.com/Portwood-Global-Solutions/Portwood/issues/new?template=bug_report.yml). Tell us what happened. A package version, output format, or small made-up example can help us reproduce it. Keep customer documents and Salesforce record links private.
 
 ## Suggesting features
 
-[Open a feature request](https://github.com/Portwood-Global-Solutions/Portwood/issues/new?template=feature_request.md) or start a [Discussion](https://github.com/Portwood-Global-Solutions/Portwood/discussions) to talk through the idea first.
+[Open a feature request](https://github.com/Portwood-Global-Solutions/Portwood/issues/new?template=feature_request.yml) or start a [Discussion](https://github.com/Portwood-Global-Solutions/Portwood/discussions) to talk through the idea first.
 
 ## Submitting code
 
@@ -93,6 +93,16 @@ sf code-analyzer run --workspace "force-app/" --rule-selector "Security" --rule-
 
 0 High severity required. ~30 Moderate false positives are expected and documented in `code-analyzer.yml`.
 
+### Keep the source deployment manifest current
+
+When you add, remove, rename, or move base-app metadata, or change what `.forceignore` excludes, run this from the repository root and commit the resulting `manifest/package.xml` in the same PR:
+
+```bash
+npm run manifest:update
+```
+
+The command uses Salesforce CLI to list the deployable contents of `force-app`. The optional Agentforce extension has its own package directory. CI regenerates the base manifest and compares it with the checked-in file. Before tagging a release, confirm that the **Source manifest** check passed on the release commit, so the tag includes the correct file. If the minimum deployment API version changes, update `manifest:update` and the customer deploy command together.
+
 ### Code guidelines
 
 - **Read `CLAUDE.md`** before touching the merge engine or PDF pipeline. It documents constraints that are easy to regress — relative image URLs, zero-heap PDF rendering, no `VersionData` in PDF-path queries.
@@ -108,6 +118,17 @@ sf code-analyzer run --workspace "force-app/" --rule-selector "Security" --rule-
 - **Tests included.**
 - **Clear description.** What changed, why, and how you tested it.
 - **No unrelated changes.** Don't refactor surrounding code or add comments to files you didn't change.
+
+## Knowledgebase changes
+
+Edit task articles in `docs/knowledgebase/articles/` and their metadata in
+`docs/knowledgebase/guide.json`, then run `npm run guide:build` and
+`npm run guide:check`. `UserGuide.md` and the website catalog are generated outputs.
+Use `npm run guide:affected -- <base-ref> <head-ref>` to find lessons that need review
+after a product change. Keep stable article slugs and screenshot provenance.
+
+See [Maintaining the knowledgebase](docs/knowledgebase/MAINTAINING.md) for the writing
+pattern, fresh subscriber-org setup, release checklist, and website preview workflow.
 
 ## Architecture overview
 

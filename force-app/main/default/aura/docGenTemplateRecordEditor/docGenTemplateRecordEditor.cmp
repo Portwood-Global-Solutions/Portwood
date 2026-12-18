@@ -1,0 +1,21 @@
+<!--
+  #596 — Portwood Template Editor: the template editor on a Portwood Template record page.
+
+  A thin shell around c:docGenAdmin in record mode. It is Aura for one reason:
+  lightning:unsavedChanges is the only way to get Salesforce's own "unsaved changes"
+  prompt when someone navigates away inside Lightning (a record tab, the app nav, a
+  console tab) — LWC has no equivalent. All of the UI lives in docGenAdmin.
+-->
+<aura:component
+    implements="flexipage:availableForRecordHome,force:hasRecordId"
+    access="global"
+    description="Edit a Portwood template on its own record page"
+>
+    <lightning:unsavedChanges aura:id="unsaved" onsave="{!c.handleSave}" ondiscard="{!c.handleDiscard}" />
+    <c:docGenAdmin
+        aura:id="editor"
+        variant="record"
+        templateId="{!v.recordId}"
+        ondirtychange="{!c.handleDirtyChange}"
+    />
+</aura:component>

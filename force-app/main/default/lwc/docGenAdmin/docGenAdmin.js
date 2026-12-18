@@ -1,5 +1,11 @@
-import { LightningElement, track, wire } from 'lwc';
-import { createRecord, updateRecord } from 'lightning/uiRecordApi';
+import { LightningElement, api, track, wire } from 'lwc';
+import getTemplatePdfAttachments from '@salesforce/apex/DocGenController.getTemplatePdfAttachments';
+import findTemplatePdfAttachmentFiles from '@salesforce/apex/DocGenController.findTemplatePdfAttachmentFiles';
+import saveTemplatePdfAttachments from '@salesforce/apex/DocGenController.saveTemplatePdfAttachments';
+import { createRecord, updateRecord, notifyRecordUpdateAvailable } from 'lightning/uiRecordApi';
+// #596 — record-page mode refreshes the page's own related lists after a save.
+import { RefreshEvent } from 'lightning/refresh';
+import FORM_FACTOR from '@salesforce/client/formFactor';
 // #236 — Type__c is a RESTRICTED picklist and the wizard defaults to 'HTML', a value
 // added in v1.61.0. Orgs installed before that and later upgraded may not have it, in
 // which case every create fails. Read the org's real values instead of hardcoding them.
@@ -8,7 +14,17 @@ import LightningConfirm from 'lightning/confirm';
 import { ShowToastEvent } from 'lightning/platformShowToastEvent';
 import { NavigationMixin } from 'lightning/navigation';
 import { refreshApex } from '@salesforce/apex';
-import { downloadBase64 as downloadBase64Util, parseSOQLFields, stripOuterSelectFrom } from 'c/docGenUtils';
+import getFontFaces from '@salesforce/apex/DocGenFontController.getFontFaces';
+import { loadFontFace, CUSTOM_FONTS_ENABLED } from 'c/docGenFontLoader';
+import {
+    downloadBase64 as downloadBase64Util,
+    downloadBlob,
+    parseSOQLFields,
+    stripOuterSelectFrom,
+    base64ToUtf8,
+    utf8ToBase64,
+    embedSalesforceFiles
+} from 'c/docGenUtils';
 // HTML-first authoring: starter designs, AI prompt builder, query-shape extractor
 import {
     STARTERS,
@@ -17,6 +33,7 @@ import {
     buildAiPrompt,
     prettyPrintHtml,
     scopeHtmlForInlinePreview,
+    protectTableMergeTags,
     buildTagPalette,
     buildBlockPalette,
     splitRegions,
@@ -49,6 +66,8 @@ function columnsSectionSnippet(n) {
 // Apex
 import getTemplateList from '@salesforce/apex/DocGenController.getTemplateList';
 import getTemplateById from '@salesforce/apex/DocGenController.getTemplateById';
+// #369 — Sending Brand picker
+import getBrands from '@salesforce/apex/DocGenBrandController.getBrands';
 import deleteTemplate from '@salesforce/apex/DocGenController.deleteTemplate';
 import saveTemplate from '@salesforce/apex/DocGenController.saveTemplate';
 import generateDocumentData from '@salesforce/apex/DocGenController.generateDocumentData';
@@ -57,10 +76,11 @@ import getVersionBodyFileInfo from '@salesforce/apex/DocGenController.getVersion
 import deleteTemplateVersion from '@salesforce/apex/DocGenController.deleteTemplateVersion';
 import generateDocumentParts from '@salesforce/apex/DocGenController.generateDocumentParts';
 import getContentVersionBase64 from '@salesforce/apex/DocGenController.getContentVersionBase64';
+import getVersionBody from '@salesforce/apex/DocGenController.getVersionBody';
 import getLatestContentVersionId from '@salesforce/apex/DocGenController.getLatestContentVersionId';
 import generatePdf from '@salesforce/apex/DocGenController.generatePdf';
+import generateHtmlDocument from '@salesforce/apex/DocGenController.generateHtmlDocument';
 import previewDraftPdf from '@salesforce/apex/DocGenController.previewDraftPdf';
-import previewDraftPdfData from '@salesforce/apex/DocGenController.previewDraftPdfData';
 import generatePdfAsync from '@salesforce/apex/DocGenController.generatePdfAsync';
 import getPdfSampleGenerationStatus from '@salesforce/apex/DocGenController.getPdfSampleGenerationStatus';
 import prepareChartImages from '@salesforce/apex/DocGenChartImageController.prepareChartImages';
@@ -79,10 +99,13 @@ import getParentRelationships from '@salesforce/apex/DocGenController.getParentR
 // #161 — updateable-only field list for writeback-target dropdowns (Signer Inputs tab).
 // New Apex method (backend agent); if not yet deployed, QA deploys — import/usage is wired here.
 import getUpdateableObjectFields from '@salesforce/apex/DocGenController.getUpdateableObjectFields';
+import getTemplateSignatureRoles from '@salesforce/apex/DocGenSignatureSenderController.getTemplateSignatureRoles';
 import getObjectOptions from '@salesforce/apex/DocGenController.getObjectOptions';
 import getChildRelationships from '@salesforce/apex/DocGenController.getChildRelationships';
 import previewRecordData from '@salesforce/apex/DocGenController.previewRecordData';
 import saveWatermarkImage from '@salesforce/apex/DocGenController.saveWatermarkImage';
+import getWatermarkSource from '@salesforce/apex/DocGenController.getWatermarkSource';
+import getWatermarkOpacity from '@salesforce/apex/DocGenController.getWatermarkOpacity';
 import clearWatermarkImage from '@salesforce/apex/DocGenController.clearWatermarkImage';
 import searchDataProviders from '@salesforce/apex/DocGenController.searchDataProviders';
 import getHtmlTemplateBody from '@salesforce/apex/DocGenController.getHtmlTemplateBody';
@@ -92,13 +115,19 @@ import getAssets from '@salesforce/apex/DocGenController.getAssets';
 import createAsset from '@salesforce/apex/DocGenController.createAsset';
 import addAssetVersion from '@salesforce/apex/DocGenController.addAssetVersion';
 import validateDataProvider from '@salesforce/apex/DocGenController.validateDataProvider';
+import getTemplateAccess from '@salesforce/apex/DocGenTemplateRecordController.getTemplateAccess';
 
 // Schema
 import DOCGEN_TEMPLATE_OBJECT from '@salesforce/schema/DocGen_Template__c';
 import NAME_FIELD from '@salesforce/schema/DocGen_Template__c.Name';
 import CATEGORY_FIELD from '@salesforce/schema/DocGen_Template__c.Category__c';
 import TYPE_FIELD from '@salesforce/schema/DocGen_Template__c.Type__c';
+// The version object carries its OWN restricted Type picklist — see #303.
+import DOCGEN_VERSION_OBJECT from '@salesforce/schema/DocGen_Template_Version__c';
+import VERSION_TYPE_FIELD from '@salesforce/schema/DocGen_Template_Version__c.Type__c';
 import BASE_OBJECT_FIELD from '@salesforce/schema/DocGen_Template__c.Base_Object_API__c';
+// #369 — which Portwood Brand this template's signature emails use
+import BRAND_FIELD from '@salesforce/schema/DocGen_Template__c.Brand__c';
 import QUERY_CONFIG_FIELD from '@salesforce/schema/DocGen_Template__c.Query_Config__c';
 import DESC_FIELD from '@salesforce/schema/DocGen_Template__c.Description__c';
 import OUTPUT_FORMAT_FIELD from '@salesforce/schema/DocGen_Template__c.Output_Format__c';
@@ -123,6 +152,12 @@ import CUSTOM_MARGINS_FIELD from '@salesforce/schema/DocGen_Template__c.Custom_M
 // #verification — template-level signer-verification defaults
 import SIGNER_VERIFICATION_FIELD from '@salesforce/schema/DocGen_Template__c.Signer_Verification__c';
 import PREFILL_SIGNER_EMAIL_FIELD from '@salesforce/schema/DocGen_Template__c.Prefill_Signer_Email__c';
+// #367
+import HIDE_SIGNER_DECLINE_FIELD from '@salesforce/schema/DocGen_Template__c.Hide_Signer_Decline__c';
+import SIGNATURE_TYPE_ONLY_FIELD from '@salesforce/schema/DocGen_Template__c.Signature_Type_Only__c';
+// #534 — flatten fillable PDF output so merged values can't be edited after download
+import FLATTEN_PDF_FIELD from '@salesforce/schema/DocGen_Template__c.Flatten_PDF__c';
+import getSettingsFresh from '@salesforce/apex/DocGenSetupController.getSettingsFresh';
 import testRecordFilter from '@salesforce/apex/DocGenController.testRecordFilter';
 // 1.61 — HTML zip sidesteps File Upload Security via client-side unzip + per-part upload
 import saveHtmlTemplateImage from '@salesforce/apex/DocGenController.saveHtmlTemplateImage';
@@ -144,7 +179,7 @@ import renderImageAsPdfBase64 from '@salesforce/apex/DocGenController.renderImag
 import { readZip, bytesToBase64 } from './docGenZipReader';
 import { buildDocx } from './docGenZipWriter';
 import { extractFirstImageFromPdfBase64 } from './docGenPdfImageExtractor';
-import { decomposePdfAcroFormBase64 } from './docGenPdfAcroFormDecomposer';
+import { decomposePdfAcroFormBase64, PDF_NO_FILLABLE_FIELDS } from './docGenPdfAcroFormDecomposer';
 // Version fields (DocGen_Template_Version__c)
 import VER_IS_ACTIVE_FIELD from '@salesforce/schema/DocGen_Template_Version__c.Is_Active__c';
 import VER_CV_ID_FIELD from '@salesforce/schema/DocGen_Template_Version__c.Content_Version_Id__c';
@@ -154,6 +189,10 @@ import VER_PAGE_ORIENTATION_FIELD from '@salesforce/schema/DocGen_Template_Versi
 import VER_PAGE_SIZE_FIELD from '@salesforce/schema/DocGen_Template_Version__c.Page_Size__c';
 import VER_PAGE_MARGINS_FIELD from '@salesforce/schema/DocGen_Template_Version__c.Page_Margins__c';
 import VER_CUSTOM_MARGINS_FIELD from '@salesforce/schema/DocGen_Template_Version__c.Custom_Margins__c';
+import VER_OUTPUT_FORMAT_FIELD from '@salesforce/schema/DocGen_Template_Version__c.Output_Format__c';
+import VER_DOCUMENT_TITLE_FORMAT_FIELD from '@salesforce/schema/DocGen_Template_Version__c.Document_Title_Format__c';
+import VER_HEADER_HTML_FIELD from '@salesforce/schema/DocGen_Template_Version__c.Header_Html__c';
+import VER_FOOTER_HTML_FIELD from '@salesforce/schema/DocGen_Template_Version__c.Footer_Html__c';
 
 // Field API name map — resolves namespace automatically
 // #236 — every Type__c picklist value this build knows about, mapped to the release
@@ -165,7 +204,8 @@ const TYPE_VALUE_HISTORY = {
     PowerPoint: '1.0',
     Excel: '1.5x',
     HTML: '1.61.0',
-    PDF: '3.03.0'
+    PDF: '3.03.0',
+    Canvas: '3.54.0'
 };
 
 /**
@@ -221,6 +261,7 @@ const F = {
     Type: TYPE_FIELD.fieldApiName,
     OutputFormat: OUTPUT_FORMAT_FIELD.fieldApiName,
     BaseObject: BASE_OBJECT_FIELD.fieldApiName,
+    Brand: BRAND_FIELD.fieldApiName,
     QueryConfig: QUERY_CONFIG_FIELD.fieldApiName,
     // #161 follow-up — dedicated storage for Signer Inputs form-field config.
     // The field has no @salesforce/schema import yet (backend ships it in
@@ -251,6 +292,9 @@ const F = {
     // #verification — template-level defaults
     SignerVerification: SIGNER_VERIFICATION_FIELD.fieldApiName,
     PrefillSignerEmail: PREFILL_SIGNER_EMAIL_FIELD.fieldApiName,
+    HideSignerDecline: HIDE_SIGNER_DECLINE_FIELD.fieldApiName,
+    SignatureTypeOnly: SIGNATURE_TYPE_ONLY_FIELD.fieldApiName,
+    FlattenPdf: FLATTEN_PDF_FIELD.fieldApiName,
     // PHD-9 — stable developer key for Flow lookups; namespace resolved from an
     // already-imported field (same pattern as FormFieldsConfig).
     ApiName:
@@ -261,6 +305,19 @@ const F = {
     DefaultEmailMessage:
         QUERY_CONFIG_FIELD.fieldApiName.slice(0, QUERY_CONFIG_FIELD.fieldApiName.length - 'Query_Config__c'.length) +
         'Default_Email_Message__c',
+    DefaultSigningOrder:
+        QUERY_CONFIG_FIELD.fieldApiName.slice(0, QUERY_CONFIG_FIELD.fieldApiName.length - 'Query_Config__c'.length) +
+        'Default_Signing_Order__c',
+    DefaultSignedTitle:
+        QUERY_CONFIG_FIELD.fieldApiName.slice(0, QUERY_CONFIG_FIELD.fieldApiName.length - 'Query_Config__c'.length) +
+        'Default_Signed_Title__c',
+    DefaultSignatureExpiryDays:
+        QUERY_CONFIG_FIELD.fieldApiName.slice(0, QUERY_CONFIG_FIELD.fieldApiName.length - 'Query_Config__c'.length) +
+        'Default_Signature_Expiry_Days__c',
+    // #719 — per-template e-signature consent text (blank = the org default)
+    SignerConsentText:
+        QUERY_CONFIG_FIELD.fieldApiName.slice(0, QUERY_CONFIG_FIELD.fieldApiName.length - 'Query_Config__c'.length) +
+        'Signer_Consent_Text__c',
     // Version fields
     VerIsActive: VER_IS_ACTIVE_FIELD.fieldApiName,
     VerCvId: VER_CV_ID_FIELD.fieldApiName,
@@ -268,7 +325,11 @@ const F = {
     VerPageOrientation: VER_PAGE_ORIENTATION_FIELD.fieldApiName,
     VerPageSize: VER_PAGE_SIZE_FIELD.fieldApiName,
     VerPageMargins: VER_PAGE_MARGINS_FIELD.fieldApiName,
-    VerCustomMargins: VER_CUSTOM_MARGINS_FIELD.fieldApiName
+    VerCustomMargins: VER_CUSTOM_MARGINS_FIELD.fieldApiName,
+    VerOutputFormat: VER_OUTPUT_FORMAT_FIELD.fieldApiName,
+    VerDocumentTitleFormat: VER_DOCUMENT_TITLE_FORMAT_FIELD.fieldApiName,
+    VerHeaderHtml: VER_HEADER_HTML_FIELD.fieldApiName,
+    VerFooterHtml: VER_FOOTER_HTML_FIELD.fieldApiName
 };
 
 const COLUMNS = [
@@ -391,6 +452,14 @@ const VERSION_COLUMNS = [
     }
 ];
 
+// #596 — record-page mode. RECORD_SURFACE_TAB is the activeMainTab value while the
+// inline editor (not the designer) is showing; the hub never uses it.
+const RECORD_SURFACE_TAB = 'record';
+// Below this width the eight-tab editor cannot lay out usefully (the query builder
+// alone needs ~600px), so a narrow region gets the read-only card instead.
+const RECORD_MIN_EDITOR_WIDTH = 640;
+const NATIVE_EXTENSION = { Word: 'DOCX', Excel: 'XLSX', PowerPoint: 'PPTX' };
+
 export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     @track templates = [];
     columns = COLUMNS;
@@ -400,6 +469,27 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     @track versions = [];
 
     // Form/Wizard State
+    @api initialTab = 'new_template';
+    // #596 — 'hub' (the Command Hub, and the default) or 'record' (inline on a
+    // Portwood Template record page, hosted by docGenTemplateRecordEditor). Every
+    // record-mode branch checks isRecordVariant, so the hub gets this component
+    // exactly as before. Public and permanent once released — keep the surface small.
+    @api variant = 'hub';
+    // #596 — the template to open. On a record page it is the record. In the hub it
+    // is the Command Hub's c__templateId deep link, opened in the edit modal.
+    @api
+    get templateId() {
+        return this._templateId;
+    }
+    set templateId(value) {
+        const changed = value !== this._templateId;
+        this._templateId = value;
+        if (changed && this._isConnected) {
+            this._openRequestedTemplate();
+        }
+    }
+    _templateId;
+    _isConnected = false;
     @track activeMainTab = 'new_template';
     @track currentWizardStep = '1';
 
@@ -413,9 +503,11 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     @track newTemplateType = 'Canvas';
     @track newTemplateOutputFormat = 'PDF';
     @track newTemplatePageOrientation = 'Portrait';
-    @track newTemplatePageSize = 'Letter';
+    @track newTemplatePageSize = null;
     @track newTemplatePageMargins = 'Default';
     @track newTemplateCustomMargins = '';
+    // #534 — only offered (and only saved) when Type = PDF (fillable AcroForm)
+    @track newTemplateFlattenPdf = false;
     newTemplateObject = 'Account';
     newTemplateDesc = '';
     newTemplateQuery = '';
@@ -443,9 +535,148 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     // Edit State
     @track isEditModalOpen = false;
     @track activeEditTab = 'details';
+    templatePdfAttachments = [];
+    pdfAttachmentOptions = [];
+    pdfAttachmentSearch = '';
+    pdfAttachmentSelected = '';
+    pdfAttachmentsTemplateId;
+    pdfAttachmentsBusy = false;
+    pdfAttachmentsReady = false;
+    pdfAttachmentSequence = 0;
+    pdfAttachmentPlacements = [
+        { label: 'Before generated document', value: 'before' },
+        { label: 'After generated document', value: 'after' }
+    ];
+
+    get disablePdfAttachmentSearch() {
+        return this.pdfAttachmentsBusy || this.pdfAttachmentSearch.trim().length < 2;
+    }
+
+    get disableAddPdfAttachment() {
+        return !this.pdfAttachmentsReady || !this.pdfAttachmentSelected || this.pdfAttachmentsBusy;
+    }
+
+    get disableSavePdfAttachments() {
+        return !this.pdfAttachmentsReady || this.pdfAttachmentsBusy;
+    }
+
+    _setTemplatePdfAttachments(config) {
+        const entries = JSON.parse(config || '[]');
+        this.templatePdfAttachments = entries.map((entry) => ({ ...entry, key: ++this.pdfAttachmentSequence }));
+    }
+
+    async handlePdfAttachmentsActive() {
+        const templateId = this.editTemplateId;
+        if (!templateId || (this.pdfAttachmentsTemplateId === templateId && this.pdfAttachmentsReady)) return;
+        this.pdfAttachmentsTemplateId = templateId;
+        this.pdfAttachmentsBusy = true;
+        this.pdfAttachmentsReady = false;
+        this.templatePdfAttachments = [];
+        this.pdfAttachmentOptions = [];
+        this.pdfAttachmentSearch = '';
+        this.pdfAttachmentSelected = '';
+        try {
+            const config = await getTemplatePdfAttachments({ templateId });
+            if (this.pdfAttachmentsTemplateId !== templateId || this.editTemplateId !== templateId) return;
+            this._setTemplatePdfAttachments(config);
+            this.pdfAttachmentsReady = true;
+        } catch (error) {
+            this.showToast('Could not load PDF attachments', error.body?.message || error.message, 'error');
+        } finally {
+            if (this.pdfAttachmentsTemplateId === templateId) this.pdfAttachmentsBusy = false;
+        }
+    }
+
+    handlePdfAttachmentSearchChange(event) {
+        this.pdfAttachmentSearch = event.target.value || '';
+    }
+
+    async handleFindPdfAttachments() {
+        this.pdfAttachmentsBusy = true;
+        this.pdfAttachmentSelected = '';
+        const templateId = this.editTemplateId;
+        try {
+            const options = await findTemplatePdfAttachmentFiles({ title: this.pdfAttachmentSearch });
+            if (this.editTemplateId !== templateId || this.pdfAttachmentsTemplateId !== templateId) return;
+            this.pdfAttachmentOptions = options;
+            if (!options.length) this.showToast('No PDFs found', 'Try another file name.', 'info');
+        } catch (error) {
+            this.showToast('Could not find PDFs', error.body?.message || error.message, 'error');
+        } finally {
+            if (this.pdfAttachmentsTemplateId === templateId) this.pdfAttachmentsBusy = false;
+        }
+    }
+
+    handlePdfAttachmentSelection(event) {
+        this.pdfAttachmentSelected = event.detail.value;
+    }
+
+    handleAddPdfAttachment() {
+        const choice = this.pdfAttachmentOptions.find((item) => item.value === this.pdfAttachmentSelected);
+        if (!choice) return;
+        this.templatePdfAttachments = [
+            ...this.templatePdfAttachments,
+            { key: ++this.pdfAttachmentSequence, versionId: choice.value, title: choice.label, placement: 'after' }
+        ];
+        this.pdfAttachmentSelected = '';
+    }
+
+    handlePdfAttachmentPlacement(event) {
+        const key = Number(event.currentTarget.dataset.key);
+        const placement = event.detail.value;
+        this.templatePdfAttachments = this.templatePdfAttachments.map((entry) =>
+            entry.key === key ? { ...entry, placement } : entry
+        );
+    }
+
+    handleMovePdfAttachment(event) {
+        const key = Number(event.currentTarget.dataset.key);
+        const index = this.templatePdfAttachments.findIndex((entry) => entry.key === key);
+        const target = index + Number(event.currentTarget.dataset.step);
+        if (index < 0 || target < 0 || target >= this.templatePdfAttachments.length) return;
+        const reordered = [...this.templatePdfAttachments];
+        const [entry] = reordered.splice(index, 1);
+        reordered.splice(target, 0, entry);
+        this.templatePdfAttachments = reordered;
+    }
+
+    handleRemovePdfAttachment(event) {
+        const key = Number(event.currentTarget.dataset.key);
+        this.templatePdfAttachments = this.templatePdfAttachments.filter((entry) => entry.key !== key);
+    }
+
+    async handleSavePdfAttachments() {
+        const templateId = this.editTemplateId;
+        if (this.disableSavePdfAttachments || this.pdfAttachmentsTemplateId !== templateId) return;
+        this.pdfAttachmentsBusy = true;
+        try {
+            const config = JSON.stringify(
+                this.templatePdfAttachments.map(({ versionId, placement }) => ({
+                    versionId,
+                    placement
+                }))
+            );
+            const saved = await saveTemplatePdfAttachments({ templateId, config });
+            if (this.editTemplateId !== templateId) return;
+            this._setTemplatePdfAttachments(saved);
+            this.showToast(
+                'PDF attachments saved',
+                'They will be included in generated PDFs for this template.',
+                'success'
+            );
+        } catch (error) {
+            this.showToast('Could not save PDF attachments', error.body?.message || error.message, 'error');
+        } finally {
+            if (this.pdfAttachmentsTemplateId === templateId) this.pdfAttachmentsBusy = false;
+        }
+    }
+
     editTemplateId;
     editTemplateName;
     editTemplateCategory;
+    // #369 — which Portwood Brand this template's signature emails use
+    @track editTemplateBrand = '';
+    @track brandOptions = [];
     @track editTemplateType;
     // @track so children re-render when it arrives. The canvas mounts before the
     // template record finishes loading, and without this the Data picker was handed
@@ -453,9 +684,10 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     @track editTemplateObject;
     @track editTemplateOutputFormat;
     @track editTemplatePageOrientation = 'Portrait';
-    @track editTemplatePageSize = 'Letter';
+    @track editTemplatePageSize = null;
     @track editTemplatePageMargins = 'Default';
     @track editTemplateCustomMargins = '';
+    editTemplatePageSetupTouched = false;
     @track editTemplateWatermarkCvId;
     @track isUploadingWatermark = false;
     editTemplateDesc;
@@ -477,7 +709,20 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     @track editTemplateApiName = '';
     // #208 — per-template default {Message} for signature emails
     @track editTemplateDefaultEmailMessage = '';
+    @track editTemplateDefaultSignatureExpiryDays = null;
+    @track editTemplateDefaultSignedTitle = '';
+    @track editTemplateDefaultSigningOrder = '';
     @track editTemplatePrefillSignerEmail = 'Inherit';
+    // #367 — "Hide Decline Button" for this template; unchecked by default (Decline shown).
+    @track editTemplateHideDecline = false;
+    // #719 — blank uses the organization default consent text
+    @track editTemplateSignerConsentText = '';
+    @track editTemplateTypeOnly = false;
+    // #534 — flatten fillable PDF output; offered only while Type = PDF
+    @track editTemplateFlattenPdf = false;
+    // #367 — org-wide "Hide Decline Button", fetched once on mount so this template
+    // toggle can hide itself when the org has already hidden Decline everywhere.
+    @track orgHideDecline = false;
     editTemplateSpecificRecordIds;
     editTemplateRequiredPermissionSets;
     editTemplateRecordFilter;
@@ -587,6 +832,10 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     // Last HTML body text this session touched (upload, starter, or Apply) so
     // reopening the editor doesn't need a server round-trip.
     _lastUploadedHtmlText = null;
+    // Monotonic suffix for HTML body files staged by the legacy designer. The
+    // version list can refresh asynchronously, so do not rely on its length alone.
+    _lastLegacyHtmlVersionNumber = 0;
+    _legacyHtmlVersionStem = null;
 
     @track currentFileId;
     @track uploadedFileName = '';
@@ -669,6 +918,10 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     // mergeTag, choices, listOnCertificate }.
     @track _allUpdateableFields = [];
     @track signerFields = [];
+    // #601 — signer roles found in the template ({@Signature_Role} tags), offered in
+    // the Signer Inputs "Signer" column so each input can be assigned to one signer.
+    @track signerRoleNames = [];
+    _signerKeyRenames = {};
 
     get builderFieldsTabClass() {
         return this.builderTab === 'fields' ? 'builder-tab-active' : '';
@@ -754,7 +1007,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     }
 
     get pdfAcroFormFilterOptions() {
-        return [
+        const builtins = [
             { label: 'All fields', value: 'all' },
             { label: 'Mapped', value: 'mapped' },
             { label: 'Unmapped', value: 'unmapped' },
@@ -1311,6 +1564,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
 
     @track isInstallingSamples = false;
     _samplesChecked = false;
+    templateListLoading = true;
+    templateListFailed = false;
 
     // LIST light, LOAD heavy on demand. getTemplateList returns only what the
     // grid, the search and the pickers read — no long-text bodies, no attached
@@ -1320,6 +1575,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     wiredTemplates(result) {
         this.wiredTemplatesResult = result;
         if (result.data) {
+            this.templateListLoading = false;
+            this.templateListFailed = false;
             this.templates = result.data.map((t) => {
                 // F.IsActive may be undefined on rows created before the field
                 // shipped — treat null/undefined as Active to match the server
@@ -1344,8 +1601,35 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 };
             });
             this._samplesChecked = true;
+            if (this.isRecordVariant) {
+                this._onRecordListRefreshed(result.data);
+            }
         } else if (result.error) {
-            this.showToast('Error', 'Error loading templates', 'error');
+            this.templateListLoading = false;
+            this.templateListFailed = true;
+            // #596 — the record page never shows the list, so a list failure is not
+            // the user's problem there; the template itself loads separately.
+            if (!this.isRecordVariant) {
+                this.showToast('Error', 'Error loading templates', 'error');
+            }
+        }
+    }
+
+    // #369 — the Sending Brand picker on the edit modal's Details tab.
+    // Imperative, not @wire: getBrands() is cacheable=false (the Brands admin
+    // screen needs a fresh read right after a save), and @wire only works
+    // against cacheable=true Apex methods — a wired call here silently never
+    // populates.
+    async loadBrandOptions() {
+        try {
+            const data = await getBrands();
+            this.brandOptions = [
+                { label: '— None — (uses org default)', value: '' },
+                ...data.filter((b) => b.isActive !== false).map((b) => ({ label: b.name, value: b.id })),
+                { label: 'Manage brands…', value: '__manage__' }
+            ];
+        } catch (error) {
+            // Non-fatal — the picker just stays empty; template editing still works.
         }
     }
 
@@ -1452,6 +1736,16 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     // standard browser flow when the dialog DOM unmounts; full focus trap
     // (Tab/Shift+Tab cycling) is deferred to v1.85.
     handleEditModalKeydown(event) {
+        // #596 — inline on a record page there is nothing to close. Ctrl/Cmd+S saves.
+        if (this.isRecordVariant) {
+            if ((event.ctrlKey || event.metaKey) && (event.key === 's' || event.key === 'S')) {
+                event.preventDefault();
+                if (this.isRecordDirty) {
+                    this.handleRecordSave();
+                }
+            }
+            return;
+        }
         if (event.key === 'Escape') {
             event.preventDefault();
             this.handleCloseEditModal();
@@ -1467,14 +1761,32 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     // --- Wizard Logic ---
 
     connectedCallback() {
-        // Both the wizard's AI step and the designer toolbar key off this, so
-        // resolve it once on mount rather than per-surface. Never awaited and
-        // never throws — an org without Einstein simply keeps the copy-paste
-        // path as the only visible option.
-        this._refreshAgentforceAvailability();
+        this.activeMainTab = this.isRecordVariant ? RECORD_SURFACE_TAB : this.initialTab;
+        this._isConnected = true;
+        if (this.isRecordVariant) {
+            this._startRecordMode();
+        }
+        this._openRequestedTemplate();
+    }
+
+    handleTemplateSettingsActive() {
+        this.loadBrandOptions();
+        this._refreshOrgHideDecline();
+    }
+
+    // #367
+    async _refreshOrgHideDecline() {
+        try {
+            const data = await getSettingsFresh();
+            this.orgHideDecline = data.Signature_Hide_Decline__c === true;
+        } catch (_err) {
+            // Leave the per-template toggle visible if the org setting can't be read.
+        }
     }
 
     disconnectedCallback() {
+        this._isConnected = false;
+        this._stopRecordMode();
         this._cancelOverlayClear();
         if (this._selListenerAdded) {
             document.removeEventListener('selectionchange', this._onSelectionChange);
@@ -1670,6 +1982,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     }
 
     renderedCallback() {
+        if (this.isRecordVariant) {
+            this._afterRecordRender();
+        }
         // Floating chrome is position: fixed in viewport coordinates, so it can only
         // be placed once the element exists and has been laid out.
         if (this.selectionBubble) {
@@ -2186,10 +2501,15 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     async _loadWizardAssets() {
         try {
             const assets = (await getAssets()) || [];
-            this.wizardAssets = assets.map((a) => ({
+            // The Images tool is intentionally image-only. Shared HTML snippets
+            // use the separate Terms & Snippets asset experience and must never
+            // appear in image pickers, logo selectors, or the slash menu.
+            const imageAssets = assets.filter((a) => String(a.assetType || '').toLowerCase() !== 'htmlsnippet');
+            this.wizardAssets = imageAssets.map((a) => ({
                 id: a.id,
                 name: a.name,
                 assetKey: a.assetKey,
+                assetType: a.assetType,
                 mergeTag: a.mergeTag || '{%asset:' + a.assetKey + '}',
                 previewUrl: a.latestVersionCvId ? '/sfc/servlet.shepherd/version/download/' + a.latestVersionCvId : null
             }));
@@ -2263,6 +2583,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     }
 
     handleWizardTabActive() {
+        this._refreshAgentforceAvailability();
         this.activeMainTab = 'new_template';
         this.resetForm();
         // Existing shared assets feed the logo picker and the AI prompt.
@@ -2298,13 +2619,35 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     }
     handleTypeChange(event) {
         this.newTemplateType = event.detail.value;
-        // Excel only supports Native output — auto-switch from PDF
-        if (event.detail.value === 'Excel' && this.newTemplateOutputFormat === 'PDF') {
-            this.newTemplateOutputFormat = 'Native';
+        this.newTemplateOutputFormat = this._outputFormatForType(event.detail.value, this.newTemplateOutputFormat);
+        // #534 — flatten only applies to fillable PDF templates; drop it when the type moves away.
+        if (event.detail.value !== 'PDF') {
+            this.newTemplateFlattenPdf = false;
         }
-        if (event.detail.value === 'HTML' || event.detail.value === 'PDF') {
-            this.newTemplateOutputFormat = 'PDF';
-        }
+    }
+
+    /** #534 — "Flatten PDF on generation" is offered only for Type = PDF on the file path. */
+    get showNewFlattenPdfOption() {
+        return this.isAuthoringFile && this.newTemplateType === 'PDF' && this.canEditFlattenPdf;
+    }
+
+    /**
+     * #534 — Flatten_PDF__c arrived in a package upgrade. Users whose access comes from a
+     * custom permission set may not have it yet; hide the option rather than let
+     * createRecord fail on a field they cannot write.
+     */
+    get canEditFlattenPdf() {
+        const info = this.templateObjectInfo && this.templateObjectInfo.data;
+        const field = info && info.fields ? info.fields[F.FlattenPdf] : null;
+        return Boolean(field && field.updateable);
+    }
+
+    get showEditFlattenPdfOption() {
+        return this.isEditTypePdf && this.canEditFlattenPdf;
+    }
+
+    handleNewFlattenPdfChange(event) {
+        this.newTemplateFlattenPdf = event.target.checked;
     }
 
     // --- HTML-first authoring path ---
@@ -2430,7 +2773,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         const s = STARTERS.find((x) => x.key === this.newStarterKey);
         if (s && s.page) {
             this.newTemplatePageOrientation = s.page.orientation || 'Portrait';
-            this.newTemplatePageSize = s.page.size || 'Letter';
+            this.newTemplatePageSize = s.page.size || null;
             this.newTemplatePageMargins = s.page.margins || 'Default';
         }
     }
@@ -3216,7 +3559,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.newTemplatePageOrientation = event.detail.value;
     }
     handleNewPageSizeChange(event) {
-        this.newTemplatePageSize = event.detail.value;
+        this.newTemplatePageSize = event.detail.value || null;
     }
     handleNewPageMarginsChange(event) {
         this.newTemplatePageMargins = event.detail.value;
@@ -3793,14 +4136,46 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     handleEditCategoryChange(event) {
         this.editTemplateCategory = event.detail.value;
     }
+    // #369
+    handleEditBrandChange(event) {
+        const val = event.detail.value;
+        if (val === '__manage__') {
+            // #596 — no hub around the record page to catch the event; go to the hub's
+            // Brands section instead.
+            if (this.isRecordVariant) {
+                this._navigateToHub({ section: 'brands' });
+                return;
+            }
+            this.dispatchEvent(new CustomEvent('managebrands'));
+            return;
+        }
+        this.editTemplateBrand = val;
+    }
     handleEditTypeChange(event) {
         this.editTemplateType = event.detail.value;
-        if (event.detail.value === 'Excel' && this.editTemplateOutputFormat === 'PDF') {
-            this.editTemplateOutputFormat = 'Native';
+        this.editTemplateOutputFormat = this._outputFormatForType(event.detail.value, this.editTemplateOutputFormat);
+    }
+
+    /**
+     * The output format to keep when a template's type changes.
+     * Excel and PowerPoint only output native Office files; a fillable PDF only
+     * outputs PDF; an HTML template outputs PDF unless it already chose HTML
+     * (#718); HTML output belongs to HTML and Canvas alone, so Word falls back to PDF.
+     */
+    _outputFormatForType(type, currentFormat) {
+        if (['Excel', 'PowerPoint'].includes(type) && (currentFormat === 'PDF' || currentFormat === 'HTML')) {
+            return 'Native';
         }
-        if (event.detail.value === 'HTML' || event.detail.value === 'PDF') {
-            this.editTemplateOutputFormat = 'PDF';
+        if (type === 'PDF') {
+            return 'PDF';
         }
+        if (type === 'HTML' || type === 'Canvas') {
+            return currentFormat === 'HTML' ? 'HTML' : 'PDF';
+        }
+        if (currentFormat === 'HTML') {
+            return 'PDF';
+        }
+        return currentFormat;
     }
     handleEditHeaderHtmlChange(event) {
         this.editTemplateHeaderHtml = event.detail.value;
@@ -3824,15 +4199,19 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.editTemplateOutputFormat = event.detail.value;
     }
     handleEditPageOrientationChange(event) {
+        this.editTemplatePageSetupTouched = true;
         this.editTemplatePageOrientation = event.detail.value;
     }
     handleEditPageSizeChange(event) {
-        this.editTemplatePageSize = event.detail.value;
+        this.editTemplatePageSetupTouched = true;
+        this.editTemplatePageSize = event.detail.value || null;
     }
     handleEditPageMarginsChange(event) {
+        this.editTemplatePageSetupTouched = true;
         this.editTemplatePageMargins = event.detail.value;
     }
     handleEditCustomMarginsChange(event) {
+        this.editTemplatePageSetupTouched = true;
         this.editTemplateCustomMargins = event.detail.value;
     }
     handleEditDescChange(event) {
@@ -3964,11 +4343,10 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     // ============================================================
     // #161 — Signer Inputs (form fields with optional record writeback)
     // ------------------------------------------------------------
-    // Rows live as parsed.formFields on the editTemplateQuery JSON:
+    // Rows live in the dedicated signer fields configuration:
     //   { key, label, fieldApiName, type, required, writeback, mergeTag,
     //     choices, listOnCertificate }
-    // `key` is a stable [A-Za-z0-9_]+ id generated once and NEVER reused after
-    // delete; `mergeTag` is `{?<key>}` and never changes when the label is edited.
+    // The signer-facing label and the document merge key are independent.
     // ============================================================
 
     get signerFieldTypeOptions() {
@@ -4011,6 +4389,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             choicesText: Array.isArray(row.choices) ? row.choices.join(', ') : row.choices || '',
             isPicklist: (row.type || 'text') === 'picklist',
             fieldOptions: row.writeback ? this.signerFieldWritebackOptions : this.signerFieldMappedOptions,
+            assignee: this._signerAssigneeValue(row),
+            assigneeOptions: this._signerAssigneeOptions(row),
             isFirst: index === 0,
             isLast: index === (this.signerFields || []).length - 1
         }));
@@ -4018,6 +4398,70 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
 
     get hasSignerFields() {
         return (this.signerFields || []).length > 0;
+    }
+
+    // #601 — Signer column. Encoded combobox value: '' = first signer (default),
+    // 'role:<Role>' = the signer with that role, 'order:<n>' = nth in signing order.
+    _signerAssigneeValue(row) {
+        if (row.signerRole) return 'role:' + row.signerRole;
+        if (row.signerOrder && Number(row.signerOrder) > 1) return 'order:' + Number(row.signerOrder);
+        return '';
+    }
+
+    _signerAssigneeOptions(row) {
+        const opts = [{ label: 'Signer 1 (first to sign)', value: '' }];
+        const roles = [...(this.signerRoleNames || [])];
+        if (row && row.signerRole && !roles.some((r) => r.toLowerCase() === row.signerRole.toLowerCase())) {
+            roles.push(row.signerRole); // keep a saved role visible even if the template no longer has it
+        }
+        roles.forEach((r) => opts.push({ label: 'Role: ' + r, value: 'role:' + r }));
+        const maxOrder = Math.max(5, roles.length, Number((row && row.signerOrder) || 0));
+        for (let n = 2; n <= maxOrder; n++) {
+            opts.push({ label: 'Signer ' + n + ' in signing order', value: 'order:' + n });
+        }
+        return opts;
+    }
+
+    async _loadSignerRoleNames() {
+        const templateId = this.editTemplateId;
+        this.signerRoleNames = [];
+        if (!templateId) return;
+        try {
+            const roles = await getTemplateSignatureRoles({ templateId });
+            if (this.editTemplateId === templateId) {
+                this.signerRoleNames = Array.isArray(roles) ? roles.filter((r) => !!r) : [];
+            }
+        } catch (e) {
+            this.signerRoleNames = []; // no roles detected — position-based options still work
+        }
+    }
+
+    handleSignerFieldAssigneeChange(event) {
+        const value = String((event.detail ? event.detail.value : event.target.value) || '');
+        let patch = { signerRole: '', signerOrder: null };
+        if (value.startsWith('role:')) {
+            patch = { signerRole: value.substring(5), signerOrder: null };
+        } else if (value.startsWith('order:')) {
+            patch = { signerRole: '', signerOrder: Number(value.substring(6)) || null };
+        }
+        this._updateSignerFieldRow(Number(event.currentTarget.dataset.index), patch);
+    }
+
+    // #601 — warn when inputs on a multi-signer template are all left on the default.
+    get signerFieldsAssignmentHint() {
+        const rows = this.signerFields || [];
+        if ((this.signerRoleNames || []).length < 2 || !rows.length) return null;
+        const unassigned = rows.filter((r) => !r.signerRole && !(Number(r.signerOrder) > 1)).length;
+        if (!unassigned) return null;
+        return (
+            'This template has ' +
+            this.signerRoleNames.length +
+            ' signer roles. ' +
+            unassigned +
+            ' input' +
+            (unassigned === 1 ? ' is' : 's are') +
+            ' assigned to Signer 1 — choose a signer for each input meant for someone else.'
+        );
     }
 
     _buildSignerMergeTag(key) {
@@ -4063,7 +4507,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                         writeback: !!f.writeback,
                         mergeTag: f.mergeTag || this._buildSignerMergeTag(f.key),
                         choices: Array.isArray(f.choices) ? f.choices : [],
-                        listOnCertificate: !!f.listOnCertificate
+                        listOnCertificate: !!f.listOnCertificate,
+                        signerRole: f.signerRole || '',
+                        signerOrder: Number(f.signerOrder) > 0 ? Number(f.signerOrder) : null
                     }));
                 }
             } catch (e) {
@@ -4071,6 +4517,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             }
         }
         this.signerFields = rows;
+        this._signerKeyRenames = {};
     }
 
     // Serialize the current signerFields into the dedicated Form_Fields_Config__c
@@ -4086,7 +4533,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             writeback: !!f.writeback,
             mergeTag: f.mergeTag || this._buildSignerMergeTag(f.key),
             choices: Array.isArray(f.choices) ? f.choices : [],
-            listOnCertificate: !!f.listOnCertificate
+            listOnCertificate: !!f.listOnCertificate,
+            signerRole: f.signerRole || '',
+            signerOrder: Number(f.signerOrder) > 0 ? Number(f.signerOrder) : null
         }));
         this.editFormFieldsConfig = JSON.stringify({ formFields: serialized });
     }
@@ -4105,7 +4554,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 writeback: false,
                 mergeTag: this._buildSignerMergeTag(key),
                 choices: [],
-                listOnCertificate: false
+                listOnCertificate: false,
+                signerRole: '',
+                signerOrder: null
             }
         ];
         this._persistSignerFields();
@@ -4150,6 +4601,86 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         });
     }
 
+    handleSignerFieldKeyChange(event) {
+        const input = event.currentTarget;
+        const index = Number(input.dataset.index);
+        const row = this.signerFields[index];
+        if (!row) return;
+
+        const key = String(input.value || '').trim();
+        const originals = Object.keys(this._signerKeyRenames);
+        const original = originals.find((previous) => this._signerKeyRenames[previous] === row.key) || row.key;
+        const duplicate =
+            this.signerFields.some(
+                (field, i) => i !== index && String(field.key || '').toLowerCase() === key.toLowerCase()
+            ) || originals.some((previous) => previous !== original && previous.toLowerCase() === key.toLowerCase());
+        const error = !/^[A-Za-z0-9_]+$/.test(key)
+            ? 'Use letters, numbers, and underscores.'
+            : duplicate
+              ? 'Use a unique merge tag key.'
+              : '';
+        input.setCustomValidity(error);
+        input.reportValidity();
+        if (error) {
+            input.value = row.key;
+            this.showToast('Merge tag key unchanged', error, 'error');
+            return;
+        }
+        if (key === row.key) return;
+
+        const renames = { ...this._signerKeyRenames, [original]: key };
+        if (key === original) delete renames[original];
+        this._signerKeyRenames = renames;
+        this._updateSignerFieldRow(index, { key, mergeTag: this._buildSignerMergeTag(key) });
+    }
+
+    get hasSignerKeyRenames() {
+        return Object.keys(this._signerKeyRenames).length > 0;
+    }
+
+    _rewriteSignerTags(html) {
+        return (html || '').replace(/\{\?([A-Za-z0-9_]+)(?=[|}])/g, (match, key) =>
+            Object.prototype.hasOwnProperty.call(this._signerKeyRenames, key)
+                ? '{?' + this._signerKeyRenames[key]
+                : match
+        );
+    }
+
+    async _stageSignerTagRenames() {
+        if (!this.hasSignerKeyRenames) return;
+        if (this.editTemplateType !== 'HTML' && !this.isCanvasTemplate) {
+            if (!this.uploadedContentVersionId) {
+                throw new Error('Update the tags in your source file and upload it before saving a new version.');
+            }
+        } else {
+            const active = (this.versions || []).find((version) => version.isActive);
+            const canvas = this.isCanvasTemplate && this.template.querySelector('c-doc-gen-canvas');
+            const draft = this.isCanvasTemplate ? canvas?.getSerializedHtml() : this._currentDraftHtml();
+            const source =
+                draft ||
+                (active && (await getVersionBody({ versionId: active.Id }))) ||
+                (await getHtmlTemplateBody({ templateId: this.editTemplateId }));
+            const body = this._rewriteSignerTags(source);
+            if (body && (body !== source || this.htmlEditorDirty)) {
+                if (this.isCanvasTemplate) {
+                    const staged = await saveHtmlTemplateBody({
+                        templateId: this.editTemplateId,
+                        fileName: 'canvas.html',
+                        htmlContent: body
+                    });
+                    this.uploadedContentVersionId = staged.contentVersionId;
+                    this.uploadedFileName = 'canvas.html';
+                } else {
+                    const fileName = this._legacyHtmlVersionFileName(this.uploadedFileName || 'template.html');
+                    await this._processAndSaveHtmlBody(this.editTemplateId, body, fileName, null, 'editor');
+                }
+                this.htmlEditorDirty = false;
+            }
+        }
+        this.editTemplateHeaderHtml = this._rewriteSignerTags(this.editTemplateHeaderHtml);
+        this.editTemplateFooterHtml = this._rewriteSignerTags(this.editTemplateFooterHtml);
+    }
+
     handleSignerFieldMappedChange(event) {
         this._updateSignerFieldRow(Number(event.currentTarget.dataset.index), {
             fieldApiName: (event.detail ? event.detail.value : event.target.value) || ''
@@ -4171,9 +4702,12 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     handleSignerFieldWritebackChange(event) {
         const index = Number(event.currentTarget.dataset.index);
         const writeback = event.detail ? event.detail.checked : event.target.checked;
-        // Toggling writeback swaps the field-picker option set; clear the mapped
-        // field so a stale (possibly non-updateable) selection can't leak through.
-        this._updateSignerFieldRow(index, { writeback, fieldApiName: '' });
+        // Toggling writeback swaps the field-picker option set. #601 — keep the mapped
+        // field when it is updateable (so mapping first, then turning Write Back on, no
+        // longer silently drops the mapping); clear it only when it can't be written.
+        const current = ((this.signerFields || [])[index] || {}).fieldApiName || '';
+        const keep = !writeback || !current || (this._allUpdateableFields || []).some((f) => f.value === current);
+        this._updateSignerFieldRow(index, { writeback, fieldApiName: keep ? current : '' });
     }
 
     handleSignerFieldChoicesChange(event) {
@@ -4463,11 +4997,49 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.editTemplateApiName = (event.detail.value || '').trim();
     }
 
+    get defaultSigningOrderOptions() {
+        return [
+            { label: 'Use sender default', value: '' },
+            { label: 'All at once (parallel)', value: 'Parallel' },
+            { label: 'One at a time (sequential)', value: 'Sequential' }
+        ];
+    }
+
+    handleDefaultSigningOrderChange(event) {
+        this.editTemplateDefaultSigningOrder = event.detail.value || '';
+    }
+
+    handleDefaultSignedTitleChange(event) {
+        this.editTemplateDefaultSignedTitle = event.detail.value || '';
+    }
+
+    handleDefaultSignatureExpiryDaysChange(event) {
+        this.editTemplateDefaultSignatureExpiryDays = event.detail.value || null;
+    }
+
     handleDefaultEmailMessageChange(event) {
         this.editTemplateDefaultEmailMessage = event.detail.value || '';
     }
     handlePrefillSignerEmailChange(event) {
         this.editTemplatePrefillSignerEmail = event.detail.value;
+    }
+
+    handleTypeOnlyChange(event) {
+        this.editTemplateTypeOnly = event.target.checked;
+    }
+
+    // #367
+    handleHideDeclineChange(event) {
+        this.editTemplateHideDecline = event.target.checked;
+    }
+
+    // #719
+    handleSignerConsentTextChange(event) {
+        this.editTemplateSignerConsentText = event.detail.value || '';
+    }
+
+    handleEditFlattenPdfChange(event) {
+        this.editTemplateFlattenPdf = event.target.checked;
     }
 
     get isBuilderDisabled() {
@@ -4497,6 +5069,34 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     _typePicklist;
     @track _orgTypeValues = null;
 
+    // The SECOND restricted Type picklist (#303).
+    //
+    // Saving a template writes Type__c on DocGen_Template__c AND on the version
+    // record, and BOTH fields are restricted picklists carrying the same value
+    // set. The check above only ever read the template's, so the warning named
+    // one object — and an admin who followed it exactly still could not save:
+    //
+    //   "I added the 'Canvas' type manually which got me over the initial error
+    //    message ... the save failed ... Type: bad value for restricted
+    //    picklist field: Canvas"
+    //
+    // They fixed the field the message named and hit the one it did not.
+    @wire(getObjectInfo, { objectApiName: DOCGEN_VERSION_OBJECT })
+    versionObjectInfo;
+
+    @wire(getPicklistValues, {
+        recordTypeId: '$versionObjectInfo.data.defaultRecordTypeId',
+        fieldApiName: VERSION_TYPE_FIELD
+    })
+    wiredVersionTypePicklist(result) {
+        this._versionTypePicklist = result;
+        if (result && result.data && Array.isArray(result.data.values)) {
+            this._orgVersionTypeValues = result.data.values.map((v) => v.value);
+        }
+    }
+    _versionTypePicklist;
+    @track _orgVersionTypeValues = null;
+
     get typeOptions() {
         const fallback = Object.keys(TYPE_VALUE_HISTORY);
         // Until the wire resolves (and if it errors) keep the historical hardcoded
@@ -4520,18 +5120,95 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         return Object.keys(TYPE_VALUE_HISTORY).filter((v) => !this._orgTypeValues.includes(v));
     }
 
-    get hasMissingTypeValues() {
-        return this.missingTypeValues.length > 0;
+    /** Values missing from the VERSION object's Type picklist (#303). */
+    get missingVersionTypeValues() {
+        if (!this._orgVersionTypeValues || !this._orgVersionTypeValues.length) {
+            return [];
+        }
+        return Object.keys(TYPE_VALUE_HISTORY).filter((v) => !this._orgVersionTypeValues.includes(v));
     }
 
+    get hasMissingTypeValues() {
+        return this.missingTypeValues.length > 0 || this.missingVersionTypeValues.length > 0;
+    }
+
+    /**
+     * Names EVERY field that needs the value, not just the first one (#303).
+     *
+     * The old message named only "Portwood Template > Type". Saving also writes
+     * the version record's own restricted Type picklist, so an admin who did
+     * exactly what the message said still hit
+     * "Type: bad value for restricted picklist field: Canvas" on save.
+     */
     get missingTypeValuesMessage() {
-        const missing = this.missingTypeValues.map((v) => `${v} (added in v${TYPE_VALUE_HISTORY[v]})`).join(', ');
+        const onTemplate = this.missingTypeValues;
+        const onVersion = this.missingVersionTypeValues;
+        const all = Array.from(new Set([...onTemplate, ...onVersion]));
+
+        const fields = [];
+        if (onTemplate.length) {
+            fields.push('Portwood Template > Type');
+        }
+        if (onVersion.length) {
+            fields.push('Portwood Template Version > Type');
+        }
+
         return (
-            `This org's Template Type picklist is missing: ${missing}. ` +
-            'That means the package upgrade did not fully apply its schema. ' +
-            'Re-run the package upgrade, or add the missing values to the ' +
-            'Portwood Template > Type field in Setup. Until then those template types cannot be created.'
+            `Missing Type picklist value: ${all.join(', ')}. ` +
+            `${all.includes('Canvas') ? 'Canvas must be active on ' : 'Add or activate the missing value on '}` +
+            `${fields.join(' and ')}. ` +
+            'Open the field link below, add or activate the value in Picklist Values, then click Re-check.'
         );
+    }
+
+    /**
+     * Direct Setup links for every field that is short a value (#303).
+     *
+     * Apex cannot add a picklist value — the Apex Metadata API exposes only
+     * CustomMetadata and Layout, not CustomField/ValueSet — so this is an admin
+     * task by necessity. The least we can do is take them to the exact field
+     * rather than describing where it lives. Object API names come from the wire,
+     * so these carry the package namespace in a subscriber org.
+     */
+    get missingTypeFieldLinks() {
+        const links = [];
+        const base = '/lightning/setup/ObjectManager/';
+        const tmplApi = this.templateObjectInfo && this.templateObjectInfo.data && this.templateObjectInfo.data.apiName;
+        const versApi = this.versionObjectInfo && this.versionObjectInfo.data && this.versionObjectInfo.data.apiName;
+        if (this.missingTypeValues.length && tmplApi) {
+            links.push({
+                objectApiName: tmplApi,
+                label: 'Portwood Template > Type',
+                url: base + tmplApi + '/FieldsAndRelationships/view'
+            });
+        }
+        if (this.missingVersionTypeValues.length && versApi) {
+            links.push({
+                objectApiName: versApi,
+                label: 'Portwood Template Version > Type',
+                url: base + versApi + '/FieldsAndRelationships/view'
+            });
+        }
+        return links;
+    }
+
+    /** Re-read both picklists after the admin has added the values. */
+    handleRecheckTypeValues() {
+        Promise.all([refreshApex(this._typePicklist), this._refreshVersionTypePicklist()])
+            .then(() => {
+                if (this.hasMissingTypeValues) {
+                    this.showToast('Still missing', this.missingTypeValuesMessage, 'warning');
+                } else {
+                    this.showToast('Schema is complete', 'Every template type is available now.', 'success');
+                }
+            })
+            .catch(() => {
+                this.showToast('Could not re-check', 'Reload the page to check again.', 'warning');
+            });
+    }
+
+    _refreshVersionTypePicklist() {
+        return this._versionTypePicklist ? refreshApex(this._versionTypePicklist) : Promise.resolve();
     }
 
     get outputFormatOptions() {
@@ -4539,10 +5216,20 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         if (type === 'Excel') {
             return [{ label: 'Native (.xlsx / .xlsm)', value: 'Native' }];
         }
-        // Canvas belongs here: it renders through the HTML path, which sets PDF
-        // unconditionally. Offering "Native (.docx)" was offering a format the engine
-        // will never produce for it.
-        if (type === 'HTML' || type === 'PDF' || type === 'Canvas') {
+        if (type === 'PowerPoint') {
+            return [{ label: 'Native (.pptx)', value: 'Native' }];
+        }
+        // Canvas belongs with HTML: it renders through the HTML path. Offering
+        // "Native (.docx)" was offering a format the engine will never produce for it.
+        // #718 — both can also hand over the merged .html itself, to edit by hand
+        // before making the PDF.
+        if (type === 'HTML' || type === 'Canvas') {
+            return [
+                { label: 'PDF', value: 'PDF' },
+                { label: 'HTML (.html, to edit before making the PDF)', value: 'HTML' }
+            ];
+        }
+        if (type === 'PDF') {
             return [{ label: 'PDF', value: 'PDF' }];
         }
         return [
@@ -4572,6 +5259,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
 
     get pageSizeOptions() {
         return [
+            { label: '-- None --', value: '' },
             { label: 'Letter (8.5 x 11 in)', value: 'Letter' },
             { label: 'Legal (8.5 x 14 in)', value: 'Legal' },
             { label: 'A4 (210 x 297 mm)', value: 'A4' }
@@ -4691,21 +5379,23 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         fields[CATEGORY_FIELD.fieldApiName] = this.newTemplateCategory;
         fields[TYPE_FIELD.fieldApiName] = this.newTemplateType;
         fields[OUTPUT_FORMAT_FIELD.fieldApiName] = this.newTemplateOutputFormat;
-        // Page setup only meaningful for PDF output. v1.90 — skip for HTML
-        // templates: their @page CSS owns page layout, and engine suppresses
-        // template-level overrides when source @page is present. Saving the
-        // create-wizard defaults would just leave conflicting values that
-        // confuse later editors.
-        if (
-            this.newTemplateOutputFormat === 'PDF' &&
-            (this.newTemplateType !== 'HTML' || this.newAuthoringMode === 'starter')
-        ) {
+        const newTemplatePageSize = this.newTemplatePageSize || 'Letter';
+        // Page setup only meaningful for PDF output. Do not seed a default page
+        // size, but if the author explicitly picked one during create, persist it
+        // so the first designer save/new version can inherit that choice.
+        if (this.newTemplateOutputFormat === 'PDF' && this.newTemplateType !== 'Canvas') {
             fields[PAGE_ORIENTATION_FIELD.fieldApiName] = this.newTemplatePageOrientation;
-            fields[PAGE_SIZE_FIELD.fieldApiName] = this.newTemplatePageSize;
+            fields[PAGE_SIZE_FIELD.fieldApiName] = newTemplatePageSize;
             fields[PAGE_MARGINS_FIELD.fieldApiName] = this.newTemplatePageMargins;
             if (this.newTemplatePageMargins === 'Custom') {
                 fields[CUSTOM_MARGINS_FIELD.fieldApiName] = this.newTemplateCustomMargins;
             }
+        }
+        // #534 — written only for fillable PDF templates; the field defaults to false otherwise.
+        const flattenPdf =
+            this.newTemplateType === 'PDF' && this.newTemplateFlattenPdf === true && this.canEditFlattenPdf;
+        if (flattenPdf) {
+            fields[FLATTEN_PDF_FIELD.fieldApiName] = true;
         }
         fields[BASE_OBJECT_FIELD.fieldApiName] = this.newTemplateObject;
         fields[QUERY_CONFIG_FIELD.fieldApiName] = this._sanitizeQueryConfig(this.newTemplateQuery);
@@ -4760,9 +5450,10 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 [F.Type]: this.newTemplateType,
                 [F.OutputFormat]: this.newTemplateOutputFormat,
                 [F.PageOrientation]: this.newTemplatePageOrientation,
-                [F.PageSize]: this.newTemplatePageSize,
+                [F.PageSize]: newTemplatePageSize,
                 [F.PageMargins]: this.newTemplatePageMargins,
                 [F.CustomMargins]: this.newTemplateCustomMargins,
+                [F.FlattenPdf]: flattenPdf,
                 [F.BaseObject]: this.newTemplateObject,
                 [F.Desc]: this.newTemplateDesc,
                 // Must carry the API name into the edit modal — resetForm() clears the
@@ -4837,17 +5528,34 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
      * Returns an error string, or null when the create looks safe to attempt.
      */
     _preflightCreate() {
-        if (this._orgTypeValues && this._orgTypeValues.length && !this._orgTypeValues.includes(this.newTemplateType)) {
+        const missingFields = this._missingTypeFieldsForValue(this.newTemplateType);
+        if (missingFields.length) {
+            const versionSuffix = TYPE_VALUE_HISTORY[this.newTemplateType]
+                ? ` (added in v${TYPE_VALUE_HISTORY[this.newTemplateType]})`
+                : '';
+            const fieldText = missingFields.join(missingFields.length > 1 ? ' AND ' : '');
             return (
-                `This org's Template Type picklist does not contain "${this.newTemplateType}"` +
-                (TYPE_VALUE_HISTORY[this.newTemplateType]
-                    ? ` (added in v${TYPE_VALUE_HISTORY[this.newTemplateType]})`
-                    : '') +
-                '. The package upgrade did not fully apply its schema. Re-run the upgrade, or pick one of: ' +
-                this._orgTypeValues.join(', ')
+                `This org cannot create "${this.newTemplateType}" templates because ` +
+                `"${this.newTemplateType}"${versionSuffix} is missing from ${fieldText}. ` +
+                'Add or reactivate that picklist value in Setup, then click Re-check.'
             );
         }
         return null;
+    }
+
+    _missingTypeFieldsForValue(value) {
+        const fields = [];
+        if (this._orgTypeValues && this._orgTypeValues.length && !this._orgTypeValues.includes(value)) {
+            fields.push('Portwood Template > Type');
+        }
+        if (
+            this._orgVersionTypeValues &&
+            this._orgVersionTypeValues.length &&
+            !this._orgVersionTypeValues.includes(value)
+        ) {
+            fields.push('Portwood Template Version > Type');
+        }
+        return fields;
     }
 
     /**
@@ -4875,7 +5583,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                     return chosenHasSize || !size ? logoTag : logoTag.slice(0, -1) + size + '}';
                 });
             }
-            const fileName = (this.selectedStarterLabelFor(starterKey) || 'Starter').replace(/[^\w]+/g, '_') + '.html';
+            const fileName = this._legacyHtmlVersionFileName(
+                (this.selectedStarterLabelFor(starterKey) || 'Starter').replace(/[^\w]+/g, '_') + '.html'
+            );
             // PUBLISHED as the active version, not left as a loose body CV.
             //
             // The canvas reads the active version's body — deliberately, so the editor
@@ -4894,10 +5604,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.htmlEditorDirty = false;
             // Starters declare @page — same handling as an uploaded body that owns it.
             this.editHtmlBodyOwnsPageRule = true;
-            this.editTemplatePageOrientation = null;
-            this.editTemplatePageSize = null;
-            this.editTemplatePageMargins = null;
-            this.editTemplateCustomMargins = '';
+            this._clearPageSetupIfNoExplicitSize();
             // Land the author inside the HTML with the draft loaded.
             this.showHtmlBodyEditor = true;
             this._syncHtmlBodyEditorDom(html);
@@ -4923,7 +5630,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
      */
     async _applyPastedBody(templateId, html, templateName) {
         try {
-            const fileName = (templateName || 'AI_Template').replace(/[^\w]+/g, '_') + '.html';
+            const fileName = this._legacyHtmlVersionFileName(
+                (templateName || 'AI_Template').replace(/[^\w]+/g, '_') + '.html'
+            );
             const bodyResult = await saveHtmlTemplateBody({ templateId, fileName, htmlContent: html });
             this.currentFileId = bodyResult.contentDocumentId;
             this.uploadedContentVersionId = bodyResult.contentVersionId;
@@ -4933,10 +5642,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.htmlEditorDirty = false;
             if (/@page\b/i.test(html)) {
                 this.editHtmlBodyOwnsPageRule = true;
-                this.editTemplatePageOrientation = null;
-                this.editTemplatePageSize = null;
-                this.editTemplatePageMargins = null;
-                this.editTemplateCustomMargins = '';
+                this._clearPageSetupIfNoExplicitSize();
             }
             this.showHtmlBodyEditor = true;
             this._syncHtmlBodyEditorDom(html);
@@ -4949,6 +5655,586 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             const msg = err && err.body && err.body.message ? err.body.message : (err && err.message) || String(err);
             this.showToast('Paste attach failed', msg, 'error');
         }
+    }
+
+    // =========================================================================
+    // #596 — record-page mode
+    //
+    // On a Portwood Template record page (variant="record", hosted by the
+    // docGenTemplateRecordEditor Aura shell) this component shows ONE template's
+    // editor inline instead of the hub's list + modal. It is the same editor: the
+    // edit "modal" markup renders in place with its modal chrome swapped for the
+    // record header and save bar (see editSurfaceClass), so every tab, save path and
+    // version action is the code the Command Hub runs. Nothing below runs in the hub.
+    // =========================================================================
+
+    recordLoading = false;
+    recordError = null;
+    recordCanEdit = false;
+    recordHeader = null;
+    recordIsNarrow = false;
+    recordSaving = false;
+    _lastDirtySent = false;
+    _lastSeenModified = null;
+    _recordReturnTab = 'details';
+    _skipSaveBeforeGenerate = false;
+    _lastSaveOk = false;
+    _recordRo = null;
+    _designerEnteredClean = false;
+    _preDesignerFields = null;
+
+    get isRecordVariant() {
+        return this.variant === 'record';
+    }
+    get isHubVariant() {
+        return !this.isRecordVariant;
+    }
+    /** The hub's Create / Your Templates / Designer tabset. On a record page: designer only. */
+    get showMainTabset() {
+        return this.isHubVariant || this.activeMainTab === 'design';
+    }
+    get isRecordDesigning() {
+        return this.isRecordVariant && this.activeMainTab === 'design';
+    }
+    get recordIsPhone() {
+        return FORM_FACTOR === 'Small';
+    }
+    /** Phone, or a region too narrow for the editor: the read-only card. */
+    get recordCompact() {
+        return this.recordIsPhone || this.recordIsNarrow;
+    }
+
+    /**
+     * Unsaved work on the record page: any edited field (the same signature the hub's
+     * close warning uses), a staged upload, or unapplied designer edits.
+     */
+    get isRecordDirty() {
+        if (!this.isRecordVariant || !this.recordCanEdit || this._editSnapshot == null) {
+            return false;
+        }
+        if (this.isRecordDesigning && this._canvasDirty) {
+            return true;
+        }
+        return (
+            this._editFieldSignature() !== this._editSnapshot ||
+            !!this.uploadedContentVersionId ||
+            !!this.htmlEditorDirty ||
+            !!this.stagedBodySource
+        );
+    }
+
+    get showRecordReady() {
+        return this.isRecordVariant && !this.recordLoading && !this.recordError && !!this.recordHeader;
+    }
+    get showRecordReadOnlyBanner() {
+        return this.showRecordReady && !this.recordCanEdit && !this.recordCompact;
+    }
+    /** Read-only summary in a wide region (users who cannot edit). */
+    get showRecordFullSummary() {
+        return this.showRecordReady && !this.recordCanEdit && !this.recordCompact;
+    }
+    /** The card for phones and narrow regions, for everyone. */
+    get showRecordCompactCard() {
+        return this.showRecordReady && this.recordCompact && !this.isRecordDesigning;
+    }
+    get showRecordHeaderActions() {
+        return this.showRecordReady && !this.recordCompact;
+    }
+    get showRecordDesignerButton() {
+        return (
+            this.showRecordHeaderActions &&
+            this.recordCanEdit &&
+            !this.isRecordDesigning &&
+            !!this.recordHeader &&
+            this.recordHeader.canDesign
+        );
+    }
+    get showRecordBackButton() {
+        // The HTML designer's toolbar already carries "Back to template settings";
+        // the Canvas toolbar's own back button is labelled "Templates", so give
+        // Canvas an unambiguous way home in the header.
+        return this.showRecordHeaderActions && this.isRecordDesigning && this.isCanvasTemplate;
+    }
+    get showRecordHubButton() {
+        return this.recordCanEdit && !this.recordIsPhone;
+    }
+    get showRecordGenerateButton() {
+        return this.showRecordReady && !this.isRecordDesigning && this.isRealObject;
+    }
+    get showRecordSaveBar() {
+        return this.isRecordVariant && this.isEditModalOpen && this.isRecordDirty;
+    }
+    get recordGenerateLabel() {
+        return this.isRecordDirty ? 'Save and generate' : 'Generate test document';
+    }
+    get recordGenerateTitle() {
+        if (!this.editTemplateTestRecordId) {
+            return 'Choose a sample record first';
+        }
+        return this.isRecordDirty
+            ? 'Saves your changes, then generates a document from the sample record'
+            : 'Generates a document from the sample record and downloads it';
+    }
+    get recordGenerateDisabled() {
+        return !this.editTemplateTestRecordId || this.editGenerateSampleDisabled || this.recordSaving;
+    }
+    get recordSaveLabel() {
+        return this.recordSaving ? 'Saving…' : 'Save as new version';
+    }
+    get recordHubLabel() {
+        return this.recordCompact ? 'Edit in Command Hub' : 'Open in Command Hub';
+    }
+    get recordCompactNote() {
+        if (this.recordIsPhone) {
+            return 'Editing templates needs a desktop browser. Everything here is read-only on mobile.';
+        }
+        return this.recordCanEdit
+            ? 'This column is too narrow for the editor. Place the Portwood Template Editor in a wide region to edit here, or open the Command Hub.'
+            : 'View only. Editing needs the Portwood Admin permission set.';
+    }
+    get recordActiveVersionLabel() {
+        const active = (this.versions || []).find((v) => v.isActive);
+        return active ? active.VersionNumber : '—';
+    }
+    get recordVersionRows() {
+        return (this.versions || []).map((v) => ({
+            id: v.Id,
+            name: v.VersionNumber,
+            createdDate: v.CreatedDate,
+            createdBy: v.CreatedByName || '',
+            statusLabel: v.isActive ? 'Active' : 'Inactive',
+            statusClass: v.isActive ? 'dg-rec-chip dg-rec-chip_ok' : 'dg-rec-chip dg-rec-chip_off'
+        }));
+    }
+    get hasRecordVersions() {
+        return (this.versions || []).length > 0;
+    }
+    get recordQuerySummary() {
+        return this.readableEditQueryConfig || 'No data configured yet.';
+    }
+    get recordHasDescription() {
+        return !!this.editTemplateDesc;
+    }
+
+    // ── the edit surface: the hub's modal, or the record page's inline panel ──
+    get editSurfaceClass() {
+        return this.isRecordVariant ? 'dg-edit-inline' : 'slds-modal slds-fade-in-open slds-modal_large';
+    }
+    get editContainerClass() {
+        return this.isRecordVariant ? 'dg-edit-inline__container' : 'slds-modal__container modern-modal';
+    }
+    get editSurfaceRole() {
+        return this.isRecordVariant ? 'region' : 'dialog';
+    }
+    get editSurfaceAriaModal() {
+        return this.isRecordVariant ? null : 'true';
+    }
+    get editSurfaceAriaLabel() {
+        return this.isRecordVariant ? 'Template settings' : null;
+    }
+    get editTabsetVariant() {
+        return this.isRecordVariant ? 'standard' : 'scoped';
+    }
+    get designerBackLabel() {
+        return this.isRecordVariant ? 'Back to template settings' : 'Back to Library';
+    }
+    get designerBackTitle() {
+        return this.isRecordVariant ? 'Return to this template’s settings' : 'Return to the template library';
+    }
+
+    // ── lifecycle ──
+    _startRecordMode() {
+        // Styles the host as a record-page card (see :host(.dg-record-host) in the CSS).
+        this.classList.add('dg-record-host');
+        if (!this._onBeforeUnload) {
+            this._onBeforeUnload = (event) => {
+                if (this.isRecordDirty) {
+                    event.preventDefault();
+                    event.returnValue = '';
+                }
+            };
+            window.addEventListener('beforeunload', this._onBeforeUnload);
+        }
+    }
+
+    _stopRecordMode() {
+        if (this._onBeforeUnload) {
+            window.removeEventListener('beforeunload', this._onBeforeUnload);
+            this._onBeforeUnload = null;
+        }
+        if (this._recordRo) {
+            try {
+                this._recordRo.disconnect();
+            } catch (e) {
+                /* already gone */
+            }
+            this._recordRo = null;
+        }
+    }
+
+    _afterRecordRender() {
+        this._ensureRecordResizeObserver();
+        // The shell turns this into Salesforce's own "unsaved changes" prompt.
+        const dirty = this.isRecordDirty;
+        if (dirty !== this._lastDirtySent) {
+            this._lastDirtySent = dirty;
+            this.dispatchEvent(new CustomEvent('dirtychange', { detail: { dirty } }));
+        }
+    }
+
+    _ensureRecordResizeObserver() {
+        if (this._recordRo || typeof ResizeObserver === 'undefined') {
+            return;
+        }
+        const root = this.template.querySelector('.admin-workspace');
+        if (!root) {
+            return;
+        }
+        this._recordRo = new ResizeObserver((entries) => {
+            const width = entries && entries[0] ? entries[0].contentRect.width : 0;
+            const narrow = width > 0 && width < RECORD_MIN_EDITOR_WIDTH;
+            if (narrow !== this.recordIsNarrow) {
+                this.recordIsNarrow = narrow;
+                this._syncRecordSurface();
+            }
+        });
+        this._recordRo.observe(root);
+    }
+
+    /** templateId arrived (or changed): record page loads it; hub opens its modal. */
+    _openRequestedTemplate() {
+        if (!this._templateId) {
+            return;
+        }
+        if (this.isRecordVariant) {
+            this._loadRecordTemplate('details');
+            return;
+        }
+        this.activeMainTab = 'list';
+        this.openEditModal({ Id: this._templateId }, 'details');
+    }
+
+    async _loadRecordTemplate(tab, quiet) {
+        const id = this._templateId;
+        if (!id) {
+            this.recordError = 'This component works only on a Portwood Template record page.';
+            return;
+        }
+        if (!quiet) {
+            this.recordLoading = true;
+        }
+        this.recordError = null;
+        try {
+            const access = await getTemplateAccess({ templateId: id });
+            if (!access || access.canRead !== true) {
+                throw new Error('You don’t have access to this template.');
+            }
+            this.recordCanEdit = access.canEdit === true;
+            this.editTemplateId = null;
+            // The same loader the hub's Edit uses: full record, versions, query tree.
+            await this.openEditModal({ Id: id }, tab || 'details');
+            if (this.editTemplateId !== id) {
+                throw new Error('The template could not be loaded.');
+            }
+            // openEditModal opens the hub's modal; the record page decides for itself.
+            this.isEditModalOpen = false;
+            this._captureRecordHeader(true);
+            this._syncRecordSurface();
+        } catch (error) {
+            this.isEditModalOpen = false;
+            this.recordError =
+                (error && error.body && error.body.message) || (error && error.message) || 'Something went wrong.';
+        } finally {
+            this.recordLoading = false;
+        }
+    }
+
+    /** Show the inline editor only to editors, in a region wide enough for it. */
+    _syncRecordSurface() {
+        if (!this.isRecordVariant || this.isRecordDesigning || !this.editTemplateId) {
+            return;
+        }
+        const show = this.recordCanEdit && !this.recordCompact && !this.recordError;
+        if (show !== this.isEditModalOpen) {
+            this.isEditModalOpen = show;
+            if (show) {
+                // Same deferred init openEditModal does: the query tree and the native
+                // textarea only exist once the editor has rendered.
+                // eslint-disable-next-line @lwc/lwc/no-async-operation
+                setTimeout(() => {
+                    this._updateQueryTree();
+                    const ta = this.template.querySelector('.edit-query-textarea');
+                    if (ta && this.editTemplateQuery) {
+                        ta.value = this.editTemplateQuery;
+                    }
+                }, 300);
+            }
+        }
+    }
+
+    /** The header shows SAVED values — never a half-typed name. */
+    _captureRecordHeader(force) {
+        if (!force && this.isRecordDirty) {
+            return;
+        }
+        const type = this.editTemplateType;
+        const htmlBacked = type === 'HTML' || type === 'Canvas';
+        const outputLabel =
+            htmlBacked && this.editTemplateOutputFormat === 'HTML'
+                ? 'HTML output'
+                : type === 'PDF' || htmlBacked || this.editTemplateOutputFormat === 'PDF'
+                  ? 'PDF output'
+                  : (NATIVE_EXTENSION[type] || 'Native') + ' output';
+        const base = this.editTemplateObject;
+        this.recordHeader = {
+            name: this.editTemplateName,
+            typeLabel: type === 'PDF' ? 'Fillable PDF' : type,
+            outputLabel,
+            baseObject:
+                base === 'FlowJsonData'
+                    ? 'JSON Data (from Flow)'
+                    : base === 'ApexProvider'
+                      ? 'Apex Data Provider'
+                      : base,
+            isActive: this.editTemplateIsActive !== false,
+            isDefault: this.editTemplateIsDefault === true,
+            canDesign: htmlBacked
+        };
+    }
+
+    /**
+     * Every save path in this component ends with refreshApex(wiredTemplatesResult).
+     * On the record page that refresh is the signal: when this template's
+     * LastModifiedDate moves, the record changed, so the page's highlights, Details
+     * and related lists are told to reload. One hook covers Save, Save-and-generate,
+     * version activation and anything added later, with no per-path wiring.
+     */
+    _onRecordListRefreshed(rows) {
+        const row = (rows || []).find((t) => t.Id === this._templateId);
+        if (!row) {
+            return;
+        }
+        const modified = row.LastModifiedDate;
+        if (this._lastSeenModified && modified !== this._lastSeenModified) {
+            this._captureRecordHeader();
+            this._notifyRecordChanged();
+        }
+        this._lastSeenModified = modified;
+    }
+
+    _notifyRecordChanged() {
+        if (!this.isRecordVariant || !this._templateId) {
+            return;
+        }
+        try {
+            const pending = notifyRecordUpdateAvailable([{ recordId: this._templateId }]);
+            if (pending && pending.catch) {
+                pending.catch(() => {
+                    /* the page refreshes on next load regardless */
+                });
+            }
+        } catch (e) {
+            /* best effort */
+        }
+        this.dispatchEvent(new RefreshEvent());
+    }
+
+    /**
+     * Back from the designer to the inline editor.
+     *
+     * Leaving the HTML designer reads the header/footer back off its bands, which
+     * normalizes their markup — so without care an untouched designer visit leaves
+     * the settings looking edited. "Back" means "leave without saving", so put the
+     * template back the way it was: reload it from the server when it was clean on
+     * the way in (this also picks up anything saved inside the designer), or restore
+     * just what the designer touches when the admin had unsaved settings.
+     *
+     * keepEdits — the designer's own "Edit Template" button, which (as in the hub)
+     * carries real designer edits back to the settings to be saved there.
+     */
+    _returnFromRecordDesigner(keepEdits) {
+        this._canvasDirty = false;
+        const tab = this._recordReturnTab || 'details';
+        const designerChanged = this.htmlEditorDirty || !!this.stagedBodySource;
+        this.activeMainTab = RECORD_SURFACE_TAB;
+        this.activeEditTab = tab;
+        if (!(keepEdits && designerChanged)) {
+            this.htmlEditorDirty = false;
+            this.stagedBodySource = null;
+            if (this._designerEnteredClean) {
+                this._loadRecordTemplate(tab, true).then(() => this._notifyRecordChanged());
+                return;
+            }
+            const before = this._preDesignerFields;
+            if (before) {
+                this.editTemplateHeaderHtml = before.header;
+                this.editTemplateFooterHtml = before.footer;
+                this.editTemplateTestRecordId = before.testRecordId;
+            }
+        }
+        this._syncRecordSurface();
+        this._captureRecordHeader();
+        this._notifyRecordChanged();
+    }
+
+    _currentEditTab() {
+        const tabset = this.template.querySelector('.dg-edit-tabset');
+        return (tabset && tabset.activeTabValue) || this.activeEditTab || 'details';
+    }
+
+    _hubNamespacePrefix() {
+        // The schema import carries the package namespace in a subscriber org
+        // (portwoodglobal__DocGen_Template__c) and none in a source-deployed one.
+        const api = (DOCGEN_TEMPLATE_OBJECT && DOCGEN_TEMPLATE_OBJECT.objectApiName) || '';
+        const at = api.indexOf('__DocGen_Template__c');
+        return at > 0 ? api.substring(0, at) + '__' : '';
+    }
+
+    _navigateToHub(params) {
+        const ns = this._hubNamespacePrefix();
+        // Page-state keys need a namespace: the package's own in a subscriber org, c__ otherwise.
+        const key = ns || 'c__';
+        const state = {};
+        if (params && params.templateId) {
+            state[key + 'templateId'] = params.templateId;
+        }
+        if (params && params.section) {
+            state[key + 'section'] = params.section;
+        }
+        this[NavigationMixin.Navigate]({
+            type: 'standard__navItemPage',
+            attributes: { apiName: ns + 'DocGen_Command_Hub' },
+            state
+        });
+    }
+
+    // ── handlers ──
+    async handleRecordSave() {
+        if (this.recordSaving) {
+            return false;
+        }
+        this.recordSaving = true;
+        this._lastSaveOk = false;
+        try {
+            // The hub's own "Save as New Version" — same validation, same new version.
+            await this.handleSaveAndClose();
+            if (this._lastSaveOk) {
+                // The save reloads versions, and the active version's snapshot is
+                // re-applied to the fields (an empty page size comes back as Letter).
+                // Wait for that, then re-baseline, or the form reads as unsaved
+                // straight after a successful save.
+                await this.loadVersions(this.editTemplateId);
+                this._editSnapshot = this._editFieldSignature();
+                this._captureRecordHeader(true);
+                this._notifyRecordChanged();
+            }
+            return this._lastSaveOk;
+        } finally {
+            this.recordSaving = false;
+        }
+    }
+
+    /**
+     * For the record-page shell: Salesforce's "unsaved changes" dialog offers Save.
+     * Resolves true when the template saved, false when it did not.
+     */
+    @api
+    saveRecordChanges() {
+        return this.handleRecordSave();
+    }
+
+    async handleRecordDiscard() {
+        const confirmed = await LightningConfirm.open({
+            message: 'Discard your unsaved changes to this template? It goes back to its last saved version.',
+            label: 'Discard changes?',
+            theme: 'warning'
+        });
+        if (!confirmed) {
+            return;
+        }
+        const tab = this._currentEditTab();
+        this._editSnapshot = null;
+        await this._loadRecordTemplate(tab, true);
+        this.showToast('Changes discarded', 'The template is back to its last saved version.', 'info');
+    }
+
+    async handleRecordGenerate() {
+        if (!this.editTemplateTestRecordId) {
+            this.showToast(
+                'Choose a sample record',
+                'Pick the record to generate from under "Sample record".',
+                'warning'
+            );
+            return;
+        }
+        this._skipSaveBeforeGenerate = !this.recordCanEdit;
+        try {
+            await this.handleTestGenerate();
+        } finally {
+            this._skipSaveBeforeGenerate = false;
+        }
+    }
+
+    async handleRecordOpenDesigner() {
+        this._recordReturnTab = this._currentEditTab();
+        // What "Back" restores (see _returnFromRecordDesigner).
+        this._designerEnteredClean = !this.isRecordDirty;
+        this._preDesignerFields = {
+            header: this.editTemplateHeaderHtml,
+            footer: this.editTemplateFooterHtml,
+            testRecordId: this.editTemplateTestRecordId
+        };
+        // Unsaved settings travel with you, exactly as from the hub's Edit modal.
+        await this.handleOpenDesignerFromModal();
+    }
+
+    async handleRecordBackFromDesigner(event) {
+        if (this.isCanvasTemplate) {
+            // Same question the canvas's own back button asks.
+            const canvas = this.template.querySelector('c-doc-gen-canvas');
+            if (canvas && canvas.hasUnsavedChanges) {
+                const discard = await LightningConfirm.open({
+                    message: 'This canvas has changes that have not been saved. Leave and discard them?',
+                    label: 'Discard changes?',
+                    theme: 'warning'
+                });
+                if (!discard) {
+                    return;
+                }
+            }
+            this._canvasDirty = false;
+            this.handleCanvasBack();
+            return;
+        }
+        // The HTML designer's own back path, with its unsaved-edits prompt.
+        this.handleCloseDesigner(event);
+    }
+
+    /**
+     * The canvas keeps its document to itself, so the record page asks it after each
+     * pointer or key interaction (debounced — the check serializes the document).
+     */
+    _canvasDirty = false;
+    handleRecordCanvasActivity() {
+        if (!this.isRecordVariant) {
+            return;
+        }
+        clearTimeout(this._canvasDirtyTimer);
+        // eslint-disable-next-line @lwc/lwc/no-async-operation
+        this._canvasDirtyTimer = setTimeout(() => this._refreshCanvasDirty(), 400);
+    }
+
+    _refreshCanvasDirty() {
+        const canvas = this.template.querySelector('c-doc-gen-canvas');
+        this._canvasDirty = !!(canvas && canvas.hasUnsavedChanges);
+    }
+
+    handleRecordOpenHub() {
+        this._navigateToHub({ templateId: this._templateId });
+    }
+
+    handleRecordRetry() {
+        this._loadRecordTemplate(this._recordReturnTab);
     }
 
     // --- Row Action ---
@@ -5032,15 +6318,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         try {
             this.showToast('Exporting', 'Preparing ' + row.Name + '...', 'info');
             const jsonStr = await exportTemplate({ templateId: row.Id });
-            // application/json is not on the LWS createObjectURL allowlist, so a
-            // Blob URL is refused outright in an LWS-enabled org. A data: URI is.
-            const a = document.createElement('a');
-            a.href = 'data:application/json;charset=utf-8,' + encodeURIComponent(jsonStr);
-            a.download = (row.Name || 'template').replace(/[^a-zA-Z0-9_-]/g, '_') + '.docgen.json';
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
+            const fileName = (row.Name || 'template').replace(/[^a-zA-Z0-9_-]/g, '_') + '.docgen.json';
+            downloadBlob(new Blob([jsonStr], { type: 'text/plain' }), fileName);
             this.showToast('Exported', row.Name + ' exported successfully', 'success');
         } catch (error) {
             this.showToast('Export Error', error.body ? error.body.message : error.message, 'error');
@@ -5121,18 +6400,23 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         try {
             this._editContext = true;
             this.editTemplateId = row.Id;
+            this.pdfAttachmentsTemplateId = null;
+            this.pdfAttachmentsReady = false;
             // Findings belong to the body that was linted — a different template
             // must never see the previous one's report.
             this.lintFindings = [];
             this.editTemplateName = row.Name;
             this.editTemplateCategory = row[F.Category];
+            this.editTemplateBrand = row[F.Brand] || '';
             this.editTemplateType = row[F.Type];
             this.editTemplateObject = row[F.BaseObject];
-            this.editTemplateOutputFormat = row[F.OutputFormat] || 'Native';
+            const loadedOutputFormat = row[F.OutputFormat] || 'Native';
+            this.editTemplateOutputFormat = this.editTemplateType === 'PowerPoint' ? 'Native' : loadedOutputFormat;
             this.editTemplatePageOrientation = row[F.PageOrientation] || 'Portrait';
-            this.editTemplatePageSize = row[F.PageSize] || 'Letter';
+            this.editTemplatePageSize = row[F.PageSize] || null;
             this.editTemplatePageMargins = row[F.PageMargins] || 'Default';
             this.editTemplateCustomMargins = row[F.CustomMargins] || '';
+            this.editTemplatePageSetupTouched = false;
             this.editTemplateDesc = row[F.Desc];
             // Pass the raw stored config to the visual builder. V3 JSON must
             // NOT be flattened to V1 SOQL here — V1 can't represent filtered
@@ -5144,6 +6428,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             // Form_Fields_Config__c field (independent of Query_Config__c).
             this.editFormFieldsConfig = row[F.FormFieldsConfig] || '';
             this._hydrateSignerFields();
+            this._loadSignerRoleNames();
             // Auto-detect v4 (Apex Data Provider) bindings so admins re-opening
             // a provider-backed template land in the right mode immediately.
             this.editUseApexProvider = false;
@@ -5173,8 +6458,15 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.editTemplateLockOutputFormat = row[F.LockOutputFormat] || false;
             this.editTemplateSignerVerification = row[F.SignerVerification] || 'Inherit';
             this.editTemplatePrefillSignerEmail = row[F.PrefillSignerEmail] || 'Inherit';
+            this.editTemplateHideDecline = row[F.HideSignerDecline] === true;
+            this.editTemplateSignerConsentText = row[F.SignerConsentText] ?? '';
+            this.editTemplateTypeOnly = row[F.SignatureTypeOnly] === true;
+            this.editTemplateFlattenPdf = row[F.FlattenPdf] === true;
             this.editTemplateApiName = row[F.ApiName] || '';
             this.editTemplateDefaultEmailMessage = row[F.DefaultEmailMessage] || '';
+            this.editTemplateDefaultSignatureExpiryDays = row[F.DefaultSignatureExpiryDays] ?? null;
+            this.editTemplateDefaultSignedTitle = row[F.DefaultSignedTitle] ?? '';
+            this.editTemplateDefaultSigningOrder = row[F.DefaultSigningOrder] ?? '';
             this.editTemplateSpecificRecordIds = row[F.SpecificRecordIds];
             this.editTemplateRequiredPermissionSets = row[F.RequiredPermSets];
             this.editTemplateRecordFilter = row[F.RecordFilter];
@@ -5198,6 +6490,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             // HTML body editor state is per-template too.
             this.showHtmlBodyEditor = false;
             this._lastUploadedHtmlText = null;
+            this._lastLegacyHtmlVersionNumber = 0;
+            this._legacyHtmlVersionStem = null;
             this.isLoadingHtmlBody = false;
             this.isApplyingHtmlBody = false;
             this.stagedBodySource = null;
@@ -5235,7 +6529,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 this.activeEditTab = activeTab || 'details';
             }
 
-            this.loadVersions(row.Id);
+            await this.loadVersions(row.Id);
             if (row[F.Type] === 'PDF') {
                 this.loadPdfAcroFormMapping();
             }
@@ -5274,6 +6568,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         return JSON.stringify([
             this.editTemplateName,
             this.editTemplateCategory,
+            this.editTemplateBrand,
             this.editTemplateType,
             this.editTemplateObject,
             this.editTemplateOutputFormat,
@@ -5297,8 +6592,15 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.editTemplateCustomMargins,
             this.editTemplateSignerVerification,
             this.editTemplatePrefillSignerEmail,
+            this.editTemplateHideDecline,
+            this.editTemplateSignerConsentText,
+            this.editTemplateTypeOnly,
+            this.editTemplateFlattenPdf,
             this.editTemplateApiName,
-            this.editTemplateDefaultEmailMessage
+            this.editTemplateDefaultEmailMessage,
+            this.editTemplateDefaultSigningOrder,
+            this.editTemplateDefaultSignedTitle,
+            this.editTemplateDefaultSignatureExpiryDays
         ]);
     }
 
@@ -5351,7 +6653,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     }
 
     loadVersions(templateId) {
-        getTemplateVersions({ templateId })
+        return getTemplateVersions({ templateId })
             .then((data) => {
                 if (!data) {
                     this.versions = [];
@@ -5362,6 +6664,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                     const isActive = v[F.VerIsActive];
                     return {
                         ...v,
+                        isActive,
                         // Show the real version record name (e.g. V-0024), not a synthetic index.
                         VersionNumber: v.Name,
                         CreatedByName: v.CreatedBy ? v.CreatedBy.Name : '',
@@ -5378,7 +6681,23 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 });
                 // Sync watermark CV from the active version so the tab shows current state
                 const active = data.find((v) => v[F.VerIsActive]);
+                this._applyActiveVersionSettings(active);
+                this._applyActiveVersionPageSetup(active);
                 this.editTemplateWatermarkCvId = active ? active[F.VerWatermarkCv] || null : null;
+                this._watermarkSourceFile = null;
+                // Seed the strength control from what's actually stored, so it
+                // doesn't report the default over an image at another value (#313).
+                if (this.editTemplateWatermarkCvId && active) {
+                    getWatermarkOpacity({ versionId: active.Id })
+                        .then((pct) => {
+                            if (pct) {
+                                this.watermarkOpacityPct = String(pct);
+                            }
+                        })
+                        .catch(() => {
+                            // Non-fatal — leave the control at its default.
+                        });
+                }
 
                 // Enrich with the body ContentVersion's number + filename so the table
                 // shows which underlying file each version points at (diagnostic).
@@ -5405,6 +6724,107 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             });
     }
 
+    _applyActiveVersionSettings(active) {
+        if (!active) {
+            return;
+        }
+        // Version history stores the render-affecting settings separately from the
+        // template headline. Reapply them whenever the active version changes so
+        // the open modal never keeps displaying the prior version's values.
+        if (active[F.QueryConfig] != null) {
+            this.editTemplateQuery = active[F.QueryConfig];
+        }
+        if (active[F.Category] != null) {
+            this.editTemplateCategory = active[F.Category];
+        }
+        if (active[F.Desc] != null) {
+            this.editTemplateDesc = active[F.Desc];
+        }
+        if (active[F.Type] != null) {
+            this.editTemplateType = active[F.Type];
+        }
+        if (active[F.BaseObject] != null) {
+            this.editTemplateObject = active[F.BaseObject];
+        }
+        if (active[F.VerOutputFormat] != null) {
+            this.editTemplateOutputFormat = active[F.VerOutputFormat];
+        }
+        if (active[F.VerDocumentTitleFormat] != null) {
+            this.editTemplateTitleFormat = active[F.VerDocumentTitleFormat];
+        }
+        if (active[F.VerHeaderHtml] != null) {
+            this.editTemplateHeaderHtml = active[F.VerHeaderHtml];
+        }
+        if (active[F.VerFooterHtml] != null) {
+            this.editTemplateFooterHtml = active[F.VerFooterHtml];
+        }
+    }
+    _applyActiveVersionPageSetup(active) {
+        if (!active) {
+            return;
+        }
+        // The edit form saves a new version from these fields. For existing
+        // templates, the active version snapshot is the source of truth for the
+        // page setup that the next version should inherit. Without this, a stale
+        // template-level default can make Legal/A4 versions reopen as Letter and
+        // then save the wrong snapshot.
+        if (active[F.VerPageOrientation]) {
+            this.editTemplatePageOrientation = active[F.VerPageOrientation];
+        }
+        if (active[F.VerPageSize]) {
+            this.editTemplatePageSize = active[F.VerPageSize];
+        }
+        if (active[F.VerPageMargins]) {
+            this.editTemplatePageMargins = active[F.VerPageMargins];
+        }
+        if (active[F.VerCustomMargins]) {
+            this.editTemplateCustomMargins = active[F.VerCustomMargins];
+        }
+    }
+
+    _clearPageSetupIfNoExplicitSize() {
+        if (this.editTemplatePageSize) {
+            return;
+        }
+        this.editTemplatePageOrientation = null;
+        this.editTemplatePageSize = null;
+        this.editTemplatePageMargins = null;
+        this.editTemplateCustomMargins = '';
+    }
+
+    async _refreshLegacyDesignerAfterActivation() {
+        if (this.isCanvasTemplate) {
+            return;
+        }
+        // Activation changes the server-side pointer. Discard every client-side
+        // staged-body reference so the designer cannot keep showing the version
+        // that was active before the restore.
+        this._lastUploadedHtmlText = null;
+        this.uploadedContentVersionId = null;
+        this.uploadedFileName = '';
+        this.stagedBodySource = null;
+        this.htmlEditorDirty = false;
+        this.lintFindings = [];
+        const wasVisual = this.showHtmlBodyVisual;
+        if (wasVisual) {
+            this.showHtmlBodyVisual = false;
+            this._visualOriginalCode = null;
+            this._visualEnteredDom = null;
+        }
+        await this._loadBodyIntoEditor();
+        const body = this._lastUploadedHtmlText || '';
+        if (!body.trim()) {
+            return;
+        }
+        if (wasVisual) {
+            // Let the source/visual DOM unmount before painting the newly active body.
+            // eslint-disable-next-line @lwc/lwc/no-async-operation
+            setTimeout(() => this._enterVisualMode(body), 0);
+        } else {
+            this._syncHtmlBodyEditorDom(body);
+        }
+    }
+
     async handleRestoreVersion(event) {
         const action = event.detail.action.name;
         const row = event.detail.row;
@@ -5416,12 +6836,19 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
 
                 this.showToast('Success', 'Version activated.', 'success');
 
-                this.editTemplateQuery = row[F.QueryConfig]; // raw — preserves V3 alias slots
-                this.editTemplateCategory = row[F.Category];
-                this.editTemplateDesc = row[F.Desc];
-                this.editTemplateType = row[F.Type];
-
-                this.loadVersions(this.editTemplateId);
+                // Reload from the server after activation. The active version carries
+                // its own settings snapshot; using the clicked row alone left fields
+                // outside this small headline set stale.
+                await this.loadVersions(this.editTemplateId);
+                // The legacy designer keeps a client-side copy of the body; drop it so it
+                // re-reads the newly active version (#489).
+                // #596 — on the record page Activate is clicked from Document & History,
+                // where the designer is not open; reloading its body there would try to
+                // read a Word/Excel/PowerPoint/PDF file as HTML and toast an error.
+                if (!this.isRecordVariant || this.isRecordDesigning) {
+                    await this._refreshLegacyDesignerAfterActivation();
+                }
+                this._editSnapshot = this._editFieldSignature();
                 refreshApex(this.wiredTemplatesResult);
             } catch (error) {
                 this.showToast('Error activating version', error.body ? error.body.message : error.message, 'error');
@@ -5454,6 +6881,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.showToast('Success', verName + ' deleted.', 'success');
             this.loadVersions(this.editTemplateId);
             refreshApex(this.wiredTemplatesResult);
+            // #596 — the template row is unchanged, so the list refresh cannot tell the
+            // record page; its Versions related list still needs to drop the row.
+            this._notifyRecordChanged();
         } catch (error) {
             this.showToast('Error deleting version', error.body ? error.body.message : error.message, 'error');
         } finally {
@@ -5557,19 +6987,23 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             if (!this.previewVersion[F.VerIsActive]) {
                 // CxSAST: CSRF protection handled by Salesforce Aura/LWC framework
                 await activateVersion({ versionId: this.previewVersion.Id });
-                // Sync version config to local edit state
-                this.editTemplateQuery = this.previewVersion[F.QueryConfig]; // raw — preserves V3 alias slots
-                this.editTemplateCategory = this.previewVersion[F.Category];
-                this.editTemplateDesc = this.previewVersion[F.Desc];
-                this.editTemplateType = this.previewVersion[F.Type];
-                this.loadVersions(this.editTemplateId);
+                // Reload the active version snapshot into every edit field before
+                // generating, not only the query/category/description headline.
+                await this.loadVersions(this.editTemplateId);
                 refreshApex(this.wiredTemplatesResult);
             }
 
             const previewTemplateType = this.previewVersion[F.Type] || this.editTemplateType;
             const isPPT = ['PowerPoint', 'PPT', 'PPTX'].includes(previewTemplateType);
 
-            if (isPPT || this.editTemplateOutputFormat === 'Native') {
+            if (this._isHtmlFileOutput(previewTemplateType)) {
+                await this._downloadHtmlSample('Preview_' + this.previewVersion.VersionNumber + '_');
+                this.showToast(
+                    'Success',
+                    'Sample HTML file generated for ' + this.previewVersion.VersionNumber,
+                    'success'
+                );
+            } else if (isPPT || this.editTemplateOutputFormat === 'Native') {
                 let result;
                 const chartContext = await this._prepareChartsForAdmin(
                     this.editTemplateId,
@@ -5642,7 +7076,85 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     }
 
     // --- Save Logic ---
+    /**
+     * Lightning rich-text image inserts are stored as rtaImage/ContentReference
+     * URLs. Those URLs are session/permission-sensitive and can render as
+     * Salesforce's "Image Not Available" placeholder after the template has
+     * aged or is generated by another user. Convert them to the same durable
+     * template-owned ContentVersion URLs used by the HTML body pipeline.
+     *
+     * Extraction uses the existing privileged single-image PDF path because the
+     * browser cannot fetch rtaImage directly under LWS/CORS. If an image cannot
+     * be resolved, keep its original markup so a save never destroys content.
+     */
+    async _materializeRichTextImages(html, templateId, region) {
+        if (!html || !templateId || !/rtaImage/i.test(html)) {
+            return html || '';
+        }
+
+        const urls = [];
+        const seen = new Set();
+        const imageRe = /src\s*=\s*(["'])([^"']*rtaImage[^"']*)\1/gi;
+        let match;
+        while ((match = imageRe.exec(html)) !== null) {
+            const url = match[2];
+            if (!seen.has(url)) {
+                seen.add(url);
+                urls.push(url);
+            }
+        }
+
+        let rewritten = html;
+        for (let i = 0; i < urls.length; i++) {
+            const sourceUrl = urls[i];
+            try {
+                // eslint-disable-next-line no-await-in-loop
+                const pdfB64 = await renderImageAsPdfBase64({ imageUrl: sourceUrl });
+                if (!pdfB64) continue;
+                // eslint-disable-next-line no-await-in-loop
+                const extracted = await extractFirstImageFromPdfBase64(pdfB64);
+                if (!extracted || !extracted.base64) continue;
+                // eslint-disable-next-line no-await-in-loop
+                const saved = await saveHtmlTemplateImage({
+                    templateId,
+                    fileName: 'richtext_' + (region || 'chrome') + '_' + (i + 1) + '.' + (extracted.ext || 'png'),
+                    base64Content: extracted.base64
+                });
+                if (saved && saved.url) {
+                    rewritten = rewritten.split(sourceUrl).join(saved.url);
+                }
+            } catch (error) {
+                // Preserve the original image if the source is no longer
+                // readable. This keeps unrelated template edits saveable.
+                // eslint-disable-next-line no-console
+                console.warn('Portwood: rich-text ' + (region || 'chrome') + ' image migration failed', error);
+            }
+        }
+        return rewritten;
+    }
+
+    async _materializeHeaderFooterImages() {
+        this.editTemplateHeaderHtml = await this._materializeRichTextImages(
+            this.editTemplateHeaderHtml,
+            this.editTemplateId,
+            'header'
+        );
+        this.editTemplateFooterHtml = await this._materializeRichTextImages(
+            this.editTemplateFooterHtml,
+            this.editTemplateId,
+            'footer'
+        );
+    }
+
     async handleSaveOnly() {
+        if (this.hasSignerKeyRenames) {
+            this.showToast(
+                'Save a new version',
+                'Use Save as New Version to apply the renamed signer merge tags.',
+                'info'
+            );
+            return;
+        }
         if (!this.editTemplateName || !this.editTemplateType) {
             this.showToast('Error', 'Name and Type are required.', 'error');
             return;
@@ -5658,10 +7170,27 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             );
         }
 
+        // #322 — a header/footer band only reaches editTemplateHeaderHtml/FooterHtml
+        // through the band's native 'input' listener. A chip click, a drag-drop
+        // insert or a pill retype all mutate the band DOM directly and never fire
+        // that event, so without this the field below could still be what the band
+        // held BEFORE the edit. _liveChrome() re-reads the live bands the same way
+        // Preview already does, so Save can never persist a stale chrome value.
+        try {
+            this._liveChrome();
+            await this._materializeHeaderFooterImages();
+        } catch (err) {
+            const msg = err && err.message ? err.message : String(err);
+            this.showToast('Could not read the header/footer', msg, 'error');
+            return;
+        }
+
+        const editTemplatePageSize = this.editTemplatePageSize || 'Letter';
         const fields = {
             Id: this.editTemplateId,
             Name: this.editTemplateName,
             Category__c: this.editTemplateCategory,
+            Brand__c: this.editTemplateBrand || null,
             Type__c: this.editTemplateType,
             Output_Format__c: this.editTemplateOutputFormat,
             Base_Object_API__c: this.editTemplateObject,
@@ -5681,13 +7210,21 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             Header_Html__c: this.editTemplateHeaderHtml,
             Footer_Html__c: this.editTemplateFooterHtml,
             Page_Orientation__c: this.editTemplatePageOrientation,
-            Page_Size__c: this.editTemplatePageSize,
+            Page_Size__c: editTemplatePageSize,
             Page_Margins__c: this.editTemplatePageMargins,
             Custom_Margins__c: this.editTemplateCustomMargins,
             Signer_Verification__c: this.editTemplateSignerVerification,
             Prefill_Signer_Email__c: this.editTemplatePrefillSignerEmail,
+            Hide_Signer_Decline__c: this.editTemplateHideDecline,
+            Signer_Consent_Text__c: this.editTemplateSignerConsentText,
+            Signature_Type_Only__c: this.editTemplateTypeOnly,
+            // #534 — only a PDF (fillable) template can be flattened
+            Flatten_PDF__c: this.editTemplateType === 'PDF' && this.editTemplateFlattenPdf === true,
             API_Name__c: this.editTemplateApiName,
-            Default_Email_Message__c: this.editTemplateDefaultEmailMessage
+            Default_Email_Message__c: this.editTemplateDefaultEmailMessage,
+            Default_Signing_Order__c: this.editTemplateDefaultSigningOrder,
+            Default_Signed_Title__c: this.editTemplateDefaultSignedTitle,
+            Default_Signature_Expiry_Days__c: this.editTemplateDefaultSignatureExpiryDays
         };
         this.editTemplateQuery = fields['Query_Config__c'];
 
@@ -5695,6 +7232,11 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             // CxSAST: CSRF protection handled by Salesforce Aura/LWC framework
             await saveTemplate({ fields: fields, createVersion: false, contentVersionId: null });
             this.showToast('Success', 'Template Details saved.', 'success');
+            this.editTemplatePageSetupTouched = false;
+            // The modal stays open after a details save; re-baseline the
+            // unsaved-changes snapshot so a following Close doesn't warn about
+            // edits that are now persisted on the record (#370).
+            this._editSnapshot = this._editFieldSignature();
             return refreshApex(this.wiredTemplatesResult);
         } catch (error) {
             this.showToast('Error saving template', error.body ? error.body.message : error.message, 'error');
@@ -5706,22 +7248,38 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.showToast('Error', 'Name and Type are required.', 'error');
             return;
         }
+        // #322 — see the matching comment in handleSaveOnly: a header/footer band
+        // only reaches editTemplateHeaderHtml/FooterHtml through the band's native
+        // 'input' listener, and a chip/drag/pill-retype insert never fires it. Force
+        // a fresh read from the live bands before this handler goes anywhere near
+        // the fields below, or a tag visibly added to the header can be silently
+        // dropped by a save that looked completely successful.
+        try {
+            this._liveChrome();
+            await this._stageSignerTagRenames();
+            await this._materializeHeaderFooterImages();
+        } catch (err) {
+            const msg = err && err.message ? err.message : String(err);
+            this.showToast('Could not prepare template changes', msg, 'error');
+            return;
+        }
         // Designer: unapplied visual/source edits fold into the staged body
         // automatically — "Save as New Version" saves what you're looking at,
         // no separate Apply click required. The dirty FLAG is advisory only:
         // the decision is a CONTENT comparison against the last staged body,
         // so a missed input event can never silently drop edits (the
         // "saved successfully but changes gone on reload" class of report).
-        if (this.activeMainTab === 'design' && this.editTemplateType === 'HTML') {
+        if (!this.hasSignerKeyRenames && this.activeMainTab === 'design' && this.editTemplateType === 'HTML') {
             const draft = (this._currentDraftHtml() || '').trim();
             const lastStaged = (this._lastUploadedHtmlText || '').trim();
             // Whitespace-insensitive: serialize/pretty-print round-trips shift
             // formatting without changing the document.
             const norm = (x) => x.replace(/>\s+</g, '><').replace(/\s+/g, ' ').trim();
-            if (draft && (this.htmlEditorDirty || norm(draft) !== norm(lastStaged))) {
+            const needsNewBodyFile = !this.uploadedContentVersionId;
+            if (draft && (needsNewBodyFile || this.htmlEditorDirty || norm(draft) !== norm(lastStaged))) {
                 try {
-                    const base = (this.uploadedFileName || 'template.html').replace(/\.(html?|zip)$/i, '');
-                    await this._processAndSaveHtmlBody(this.editTemplateId, draft, base + '.html', null, 'editor');
+                    const fileName = this._legacyHtmlVersionFileName(this.uploadedFileName || 'template.html');
+                    await this._processAndSaveHtmlBody(this.editTemplateId, draft, fileName, null, 'editor');
                     this.htmlEditorDirty = false;
                 } catch (err) {
                     const msg =
@@ -5732,10 +7290,12 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             }
         }
 
+        const editTemplatePageSize = this.editTemplatePageSize || 'Letter';
         const fields = {
             Id: this.editTemplateId,
             Name: this.editTemplateName,
             Category__c: this.editTemplateCategory,
+            Brand__c: this.editTemplateBrand || null,
             Type__c: this.editTemplateType,
             Output_Format__c: this.editTemplateOutputFormat,
             Base_Object_API__c: this.editTemplateObject,
@@ -5755,13 +7315,21 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             Header_Html__c: this.editTemplateHeaderHtml,
             Footer_Html__c: this.editTemplateFooterHtml,
             Page_Orientation__c: this.editTemplatePageOrientation,
-            Page_Size__c: this.editTemplatePageSize,
+            Page_Size__c: editTemplatePageSize,
             Page_Margins__c: this.editTemplatePageMargins,
             Custom_Margins__c: this.editTemplateCustomMargins,
             Signer_Verification__c: this.editTemplateSignerVerification,
             Prefill_Signer_Email__c: this.editTemplatePrefillSignerEmail,
+            Hide_Signer_Decline__c: this.editTemplateHideDecline,
+            Signer_Consent_Text__c: this.editTemplateSignerConsentText,
+            Signature_Type_Only__c: this.editTemplateTypeOnly,
+            // #534 — only a PDF (fillable) template can be flattened
+            Flatten_PDF__c: this.editTemplateType === 'PDF' && this.editTemplateFlattenPdf === true,
             API_Name__c: this.editTemplateApiName,
-            Default_Email_Message__c: this.editTemplateDefaultEmailMessage
+            Default_Email_Message__c: this.editTemplateDefaultEmailMessage,
+            Default_Signing_Order__c: this.editTemplateDefaultSigningOrder,
+            Default_Signed_Title__c: this.editTemplateDefaultSignedTitle,
+            Default_Signature_Expiry_Days__c: this.editTemplateDefaultSignatureExpiryDays
         };
         this.editTemplateQuery = fields['Query_Config__c'];
 
@@ -5776,6 +7344,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 contentVersionId: templateBodyContentVersionId
             });
             const versionId = saveResult && saveResult.createdVersionId ? saveResult.createdVersionId : null;
+            this._signerKeyRenames = {};
             // #272 fidelity report for Word/PowerPoint uploads: the linter's
             // warnings ride the saveTemplate response (same contract as the HTML
             // path's saveHtmlTemplateBody). Advisory only — the version is already
@@ -5812,6 +7381,16 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                     'Version saved — the document body is unchanged from the previous version.',
                     'success'
                 );
+            } else if (this.isRecordVariant) {
+                // #596 — on the record page every settings change goes through this one
+                // Save, so a sticky "body file was reused" warning would greet admins on
+                // routine edits. Say the same thing calmly; uploads live on the
+                // Document & History tab right beside them.
+                this.showToast(
+                    'Saved as a new version',
+                    'The document file is unchanged. To change the document itself, upload a new file on Document & History.',
+                    'success'
+                );
             } else {
                 // Carry-forward warning (builds on #176's Version History diagnostics):
                 // a new version saved WITHOUT re-uploading a body file reuses the prior
@@ -5837,6 +7416,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             // save doesn't double-attach the same file, refresh the version list,
             // and keep PDF authors on the mapping tab so the saved fields remain in view.
             this.uploadedContentVersionId = null;
+            this.stagedBodySource = null;
+            this.htmlEditorDirty = false;
             this._resetEditFileUploadWidget();
             if (this.editTemplateType === 'PDF' && versionId && savedPdfSnapshotJson) {
                 this.pdfAcroFormSnapshotVersionId = versionId;
@@ -5849,7 +7430,18 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             if (this.editTemplateId) {
                 this.loadVersions(this.editTemplateId);
             }
-            this.activeEditTab = this.editTemplateType === 'PDF' ? 'pdfFields' : 'document';
+            this.editTemplatePageSetupTouched = false;
+            // #596 — on a record page the user saves from wherever they are editing;
+            // jumping them to another tab after every save reads as lost work.
+            if (!this.isRecordVariant) {
+                this.activeEditTab = this.editTemplateType === 'PDF' ? 'pdfFields' : 'document';
+            }
+            // "Save as New Version" deliberately leaves the modal open (authors
+            // want to preview/test the new version straight away). Re-baseline the
+            // unsaved-changes snapshot against the just-saved values so clicking
+            // Close afterwards doesn't falsely prompt to discard changes (#370).
+            this._editSnapshot = this._editFieldSignature();
+            this._lastSaveOk = true;
             return refreshApex(this.wiredTemplatesResult);
         } catch (error) {
             this.showToast('Error saving template', error.body ? error.body.message : error.message, 'error');
@@ -5888,6 +7480,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             return;
         }
 
+        let stagedDraftForGeneration = false;
+
         // Auto-heal sample query config
         if (
             this.editTemplateName === 'Sample Quote Template' &&
@@ -5898,15 +7492,53 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 ', (SELECT Product2.Name, Description, Quantity, UnitPrice, TotalPrice FROM QuoteLineItems)';
         }
 
-        // Save first
-        await this.handleSaveOnly();
+        // Save the live Visual designer body before generation. handleSaveOnly()
+        // persists template fields only; without this step Generate used the last
+        // staged ContentVersion, so a newly selected custom font appeared in the
+        // editor/preview but disappeared from the generated PDF.
+        if (this.activeMainTab === 'design' && this.editTemplateType === 'HTML') {
+            const draft = (this._currentDraftHtml() || '').trim();
+            const lastStaged = (this._lastUploadedHtmlText || '').trim();
+            const norm = (value) => value.replace(/>\s+</g, '><').replace(/\s+/g, ' ').trim();
+            const needsNewBodyFile = !this.uploadedContentVersionId;
+            if (draft && (needsNewBodyFile || this.htmlEditorDirty || norm(draft) !== norm(lastStaged))) {
+                try {
+                    const fileName = this._legacyHtmlVersionFileName(this.uploadedFileName || 'template.html');
+                    await this._processAndSaveHtmlBody(this.editTemplateId, draft, fileName, null, 'editor');
+                    this.htmlEditorDirty = false;
+                    stagedDraftForGeneration = true;
+                } catch (err) {
+                    const msg =
+                        err && err.body && err.body.message ? err.body.message : (err && err.message) || String(err);
+                    this.showToast('Generation Failed', 'Could not stage your designer edits. ' + msg, 'error');
+                    return;
+                }
+            }
+        }
+
+        // A staged HTML body is a loose ContentVersion until Save as New Version
+        // links it to the template. Generation reads the active version, so use
+        // the full save path here whenever this run staged live designer edits;
+        // otherwise metadata-only generation keeps the existing lightweight save.
+        // #596 — a read-only user on a record page generates without saving: they
+        // cannot save, and the attempt would greet them with an error toast first.
+        if (this._skipSaveBeforeGenerate) {
+            // nothing to persist
+        } else if (stagedDraftForGeneration) {
+            await this.handleSaveAndClose();
+        } else {
+            await this.handleSaveOnly();
+        }
 
         this.isLoadingVersions = true;
 
         try {
             const isPPT = ['PowerPoint', 'PPT', 'PPTX'].includes(this.editTemplateType);
 
-            if (isPPT || this.editTemplateOutputFormat === 'Native') {
+            if (this._isHtmlFileOutput(this.editTemplateType)) {
+                await this._downloadHtmlSample('Sample_');
+                this.showToast('Success', 'Sample HTML File Downloaded', 'success');
+            } else if (isPPT || this.editTemplateOutputFormat === 'Native') {
                 // Native DOCX/PPTX download
                 let result;
                 const chartContext = await this._prepareChartsForAdmin(
@@ -5975,6 +7607,50 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.showToast('Generation Failed', 'Generation Failed. ' + msg, 'error');
         } finally {
             this.isLoadingVersions = false;
+        }
+    }
+
+    /** #718 — an HTML or Canvas template set to HTML output generates the merged .html, not a PDF. */
+    _isHtmlFileOutput(templateType) {
+        return (templateType === 'HTML' || templateType === 'Canvas') && this.editTemplateOutputFormat === 'HTML';
+    }
+
+    /** #718 — downloads the test record's merged .html for the template being edited. */
+    async _downloadHtmlSample(filePrefix) {
+        this.showToast('Info', 'Generating HTML sample...', 'info');
+        const chartContext = await this._prepareChartsForAdmin(this.editTemplateId, this.editTemplateTestRecordId);
+        let result;
+        let embedded;
+        try {
+            result = await generateHtmlDocument({
+                templateId: this.editTemplateId,
+                recordId: this.editTemplateTestRecordId,
+                chartCvMap: chartContext.map,
+                chartBucketMap: chartContext.bucketMap || null
+            });
+            if (!result || !result.base64) {
+                throw new Error('HTML generation returned an empty result.');
+            }
+            // Same as the runner: embed pictures, chart images, watermark and
+            // fonts so the sample shows them outside Salesforce too. Runs before
+            // the temporary chart images are deleted.
+            embedded = await embedSalesforceFiles(base64ToUtf8(result.base64), (contentVersionId) =>
+                getContentVersionBase64({ contentVersionId })
+            );
+        } finally {
+            await this._cleanupChartsForAdmin(chartContext.cvIds);
+        }
+        this.downloadBase64(
+            utf8ToBase64(embedded.html),
+            filePrefix + (result.title || 'Document') + '.html',
+            'text/html'
+        );
+        if (embedded.failed > 0) {
+            this.showToast(
+                'Some pictures are linked, not embedded',
+                `${embedded.failed} picture(s) could not be embedded. They still link to Salesforce.`,
+                'warning'
+            );
         }
     }
 
@@ -6334,6 +8010,36 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             console.warn('Portwood size guard failed (continuing):', err);
         }
 
+        // Scan PDFs for fillable fields BEFORE accepting the upload, so a flat PDF
+        // (typed text only, no form fields) is rejected here with a clear error
+        // instead of saving and then failing at preparation and generation.
+        const isPdfUpload = this.editTemplateType === 'PDF' || (file.name || '').toLowerCase().endsWith('.pdf');
+        let pdfSnapshot = null;
+        let pdfScanWarning = null;
+        if (isPdfUpload) {
+            try {
+                const base64 = await getContentVersionBase64({
+                    contentVersionId: uploadedVersionId
+                });
+                pdfSnapshot = await decomposePdfAcroFormBase64(base64);
+            } catch (err) {
+                if (err && err.code === PDF_NO_FILLABLE_FIELDS) {
+                    try {
+                        await deleteContentVersionDocument({
+                            contentVersionId: uploadedVersionId
+                        });
+                    } catch (cleanupErr) {
+                        // eslint-disable-next-line no-console
+                        console.warn('Portwood flat PDF cleanup failed (continuing):', cleanupErr);
+                    }
+                    this.showToast('PDF has no fillable fields', err.message, 'error');
+                    this._resetEditFileUploadWidget();
+                    return;
+                }
+                pdfScanWarning = err && err.message ? err.message : 'Unable to decompose fillable fields.';
+            }
+        }
+
         this.showToast('Success', 'File Uploaded: ' + file.name, 'success');
         this.currentFileId = file.documentId;
         this.uploadedContentVersionId = uploadedVersionId;
@@ -6342,29 +8048,22 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.uploadedPdfAcroFormSnapshotJson = null;
         this.uploadedPdfAcroFormNormalizedBase64 = null;
 
-        if (this.editTemplateType === 'PDF' || (file.name || '').toLowerCase().endsWith('.pdf')) {
-            try {
-                const base64 = await getContentVersionBase64({
-                    contentVersionId: uploadedVersionId
-                });
-                const snapshot = await decomposePdfAcroFormBase64(base64);
-                this.uploadedPdfAcroFormNormalizedBase64 = snapshot.normalizedPdfBase64 || null;
-                delete snapshot.normalizedPdfBase64;
-                this.uploadedPdfAcroFormSnapshot = snapshot;
-                this.pdfAcroFormSnapshotVersionId = null;
-                this.isPdfAcroFormSnapshotLoaded = false;
-                this._syncPdfAcroFormSnapshotJson();
-                const fieldCount = snapshot.fields ? snapshot.fields.length : 0;
-                this.showToast(
-                    'Fillable fields found',
-                    fieldCount + ' fillable field' + (fieldCount === 1 ? '' : 's') + ' decomposed.',
-                    'success'
-                );
-                this.activeEditTab = 'pdfFields';
-            } catch (err) {
-                const msg = err && err.message ? err.message : 'Unable to decompose fillable fields.';
-                this.showToast('Fillable field scan skipped', msg, 'warning');
-            }
+        if (pdfSnapshot) {
+            this.uploadedPdfAcroFormNormalizedBase64 = pdfSnapshot.normalizedPdfBase64 || null;
+            delete pdfSnapshot.normalizedPdfBase64;
+            this.uploadedPdfAcroFormSnapshot = pdfSnapshot;
+            this.pdfAcroFormSnapshotVersionId = null;
+            this.isPdfAcroFormSnapshotLoaded = false;
+            this._syncPdfAcroFormSnapshotJson();
+            const fieldCount = pdfSnapshot.fields ? pdfSnapshot.fields.length : 0;
+            this.showToast(
+                'Fillable fields found',
+                fieldCount + ' fillable field' + (fieldCount === 1 ? '' : 's') + ' decomposed.',
+                'success'
+            );
+            this.activeEditTab = 'pdfFields';
+        } else if (pdfScanWarning) {
+            this.showToast('Fillable field scan skipped', pdfScanWarning, 'warning');
         }
         this._resetEditFileUploadWidget();
     }
@@ -6549,6 +8248,24 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         return this.lintFindings && this.lintFindings.length > 0;
     }
 
+    get blockingLintCount() {
+        return (this.lintFindings || []).filter((finding) => finding.isBlocking).length;
+    }
+
+    get hasBlockingLintFindings() {
+        return this.blockingLintCount > 0;
+    }
+
+    get lintReportHeading() {
+        return this.hasBlockingLintFindings ? 'Fix before generating' : 'Notes on how this renders';
+    }
+
+    get lintReportIntro() {
+        return this.hasBlockingLintFindings
+            ? 'Your template saved, but the red findings can prevent generation. Fix those before generating; the remaining notes describe PDF-engine differences.'
+            : 'Your template saved. These notes identify PDF-engine differences that may change what a reader sees.';
+    }
+
     /**
      * Filename for the "Ready to Save" panel — empty unless a body file is genuinely
      * staged (#309).
@@ -6565,8 +8282,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     }
 
     /**
-     * Fidelity report (#272): server Finding DTOs → badge rows, the same shape
-     * the Agentforce report renders. Lint actions are always 'warning'.
+     * Fidelity report (#272/#318): server Finding DTOs → badge rows. The linter
+     * uses 'error' only for syntax findings known to prevent generation.
      */
     _mapLintFindings(warnings) {
         return (warnings || []).map((f, i) => ({
@@ -6574,9 +8291,24 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             rule: f.rule,
             detail: f.detail,
             occurrences: f.occurrences,
-            badge: f.action === 'repaired' ? 'Repaired' : f.action === 'removed' ? 'Removed' : 'Check this',
+            occurrenceLabel: f.occurrences === 1 ? '1 match in source' : `${f.occurrences || 0} matches in source`,
+            isBlocking: f.action === 'error',
+            badge:
+                f.action === 'error'
+                    ? 'Fix before generating'
+                    : f.action === 'repaired'
+                      ? 'Repaired'
+                      : f.action === 'removed'
+                        ? 'Removed'
+                        : 'Review',
             badgeClass:
-                f.action === 'warning' ? 'slds-theme_warning' : f.action === 'repaired' ? 'slds-theme_success' : ''
+                f.action === 'error'
+                    ? 'slds-theme_error'
+                    : f.action === 'warning'
+                      ? 'slds-theme_warning'
+                      : f.action === 'repaired'
+                        ? 'slds-theme_success'
+                        : ''
         }));
     }
 
@@ -6584,9 +8316,21 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     // itself already got its own success toast.
     _toastLintFindings() {
         const n = this.lintFindings.length;
+        const blockers = this.blockingLintCount;
+        if (blockers > 0) {
+            this.showToast(
+                'Saved — ' + blockers + ' issue' + (blockers === 1 ? '' : 's') + ' can stop generation',
+                'The template was saved. Fix the red finding' +
+                    (blockers === 1 ? '' : 's') +
+                    ' before generating; the fidelity report has the details.',
+                'warning',
+                'sticky'
+            );
+            return;
+        }
         this.showToast(
-            'Saved — ' + n + ' template warning' + (n === 1 ? '' : 's'),
-            'This will still render. The fidelity report in the edit view lists what the PDF engine handles differently — nothing was blocked.',
+            'Saved — ' + n + ' rendering note' + (n === 1 ? '' : 's'),
+            'The template saved. Review the fidelity report for PDF-engine differences that may change the output.',
             'warning',
             'sticky'
         );
@@ -6600,6 +8344,11 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.lintFindings = this._mapLintFindings(warnings);
         if (this.lintFindings.length > 0) {
             this._toastLintFindings();
+        }
+        // #596 — the canvas saves on its own; tell the record page it changed.
+        if (this.isRecordVariant) {
+            this._refreshCanvasDirty();
+            this._notifyRecordChanged();
         }
     }
 
@@ -6668,6 +8417,28 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         }
     }
 
+    _legacyHtmlVersionFileName(fileName) {
+        if (this.uploadedContentVersionId && fileName === this.uploadedFileName) {
+            return fileName;
+        }
+        const raw = (fileName || 'template.html').replace(/\.(html?|zip)$/i, '');
+        if (!this._legacyHtmlVersionStem) {
+            const generatedSuffix = raw.match(/(\d+)$/);
+            this._legacyHtmlVersionStem =
+                generatedSuffix && (this.versions || []).length > 0
+                    ? raw.substring(0, raw.length - generatedSuffix[1].length)
+                    : raw;
+        }
+        const existing = (this.versions || []).map((version) => {
+            const match = String(version.Name || '').match(/(\d+)$/);
+            return match ? Number(match[1]) : 0;
+        });
+        const knownMax = Math.max(0, ...existing);
+        const next = Math.max(knownMax + 1, this._lastLegacyHtmlVersionNumber + 1);
+        this._lastLegacyHtmlVersionNumber = next;
+        return this._legacyHtmlVersionStem + next + '.html';
+    }
+
     /**
      * Shared HTML-body pipeline (file upload, paste-back editor, starter):
      * extract inline data: URI images, upload every image part, rewrite
@@ -6675,6 +8446,12 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
      * state. Throws on failure — callers own the error toast.
      */
     async _processAndSaveHtmlBody(templateId, htmlText, fileName, zipImages, source) {
+        // File uploads arrive before a version exists. Give their staged body the
+        // same per-version filename as editor saves; otherwise every legacy save
+        // appears as the same template.html in Files.
+        if (source !== 'editor' && this.editTemplateType === 'HTML') {
+            fileName = this._legacyHtmlVersionFileName(fileName);
+        }
         // A new save invalidates whatever the last fidelity report said — never
         // leave stale findings showing for a body they were not run against.
         this.lintFindings = [];
@@ -6699,18 +8476,51 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         // data URIs, so each inline image becomes its own ContentVersion
         // with the src rewritten to /sfc/... just like zipped images.
         const dataUriMatches = [];
-        const dataUriRe = /src\s*=\s*(["'])(data:image\/([a-zA-Z0-9+.-]+);base64,([A-Za-z0-9+/=\s]+?))\1/g;
-        let m;
-        while ((m = dataUriRe.exec(htmlText)) !== null) {
-            const dataUri = m[2];
-            let ext = m[3].toLowerCase();
+        const lowerHtmlText = htmlText.toLowerCase();
+        let scan = 0;
+        while (scan < htmlText.length) {
+            const srcStart = lowerHtmlText.indexOf('src=', scan);
+            if (srcStart === -1) {
+                break;
+            }
+            const quoteStart = srcStart + 4;
+            const quote = htmlText[quoteStart];
+            if (quote !== '"' && quote !== "'") {
+                scan = quoteStart + 1;
+                continue;
+            }
+            const valueStart = quoteStart + 1;
+            const valueEnd = htmlText.indexOf(quote, valueStart);
+            if (valueEnd === -1) {
+                break;
+            }
+            scan = valueEnd + 1;
+            const dataUri = htmlText.slice(valueStart, valueEnd);
+            const dataUriLower = dataUri.toLowerCase();
+            if (!dataUriLower.startsWith('data:image/')) {
+                continue;
+            }
+            const separator = dataUriLower.indexOf(';base64,');
+            if (separator === -1) {
+                continue;
+            }
+            let ext = dataUri.slice(11, separator).toLowerCase();
             if (ext === 'jpeg') {
                 ext = 'jpg';
             }
             if (ext === 'svg+xml') {
                 ext = 'svg';
             }
-            const base64 = m[4].replace(/\s+/g, '');
+            // Strip whitespace without a regex; the payload itself may be several
+            // megabytes and Salesforce/LWS can reject a regex pass over it.
+            const rawBase64 = dataUri.slice(separator + 8);
+            let base64 = '';
+            for (let i = 0; i < rawBase64.length; i++) {
+                const ch = rawBase64[i];
+                if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
+                    base64 += ch;
+                }
+            }
             dataUriMatches.push({ dataUri, ext, base64 });
         }
 
@@ -6782,10 +8592,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         // re-introduce conflicting values.
         this.editHtmlBodyOwnsPageRule = this.htmlContainsPageRule(rewritten);
         if (this.editHtmlBodyOwnsPageRule) {
-            this.editTemplatePageOrientation = null;
-            this.editTemplatePageSize = null;
-            this.editTemplatePageMargins = null;
-            this.editTemplateCustomMargins = '';
+            this._clearPageSetupIfNoExplicitSize();
         }
         const pageMsg = this.editHtmlBodyOwnsPageRule
             ? ' Your HTML defines its own @page CSS — template page-layout fields cleared.'
@@ -6820,44 +8627,75 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             return html;
         }
         try {
+            // Clean ONLY the body when the document has one (#319). Parsing the
+            // whole document and splicing the result back into <body> copies the
+            // head's <meta>/<title>/<style> into the body while leaving the head
+            // in place — duplicating them, and growing the file on every save.
+            const bodyRe = /(<body\b[^>]*>)([\s\S]*?)(<\/body\s*>)/i;
+            const bodyMatch = html.match(bodyRe);
+            const target = bodyMatch ? bodyMatch[2] : html;
+
             const tpl = document.createElement('template');
             // eslint-disable-next-line @lwc/lwc/no-inner-html -- deliberate manual-DOM canvas write; content passes _sanitizeStagedHtml / scopeHtmlForInlinePreview
-            tpl.innerHTML = html;
+            tpl.innerHTML = protectTableMergeTags(target);
             const root = tpl.content;
-            for (const marker of root.querySelectorAll('.dg-drop-marker')) {
-                marker.remove();
-            }
+            this._stripEditorLayer(root);
             this._unpillifyTags(root);
             const pv = root.querySelector('div.dg-pv');
             if (pv) {
-                // Preview-wrapped payload: keep only the page content, minus
-                // the injected scoped stylesheet.
-                for (const styleEl of pv.querySelectorAll(':scope > style')) {
-                    styleEl.remove();
+                // Preview-wrapped payload: drop the injected scoped stylesheet,
+                // then UNWRAP the preview div in place rather than reading only
+                // pv.innerHTML. Reading the inner HTML discards every sibling of
+                // the preview — which on a flattened document is where the
+                // author's <style>, <title> and <meta> are sitting (#319).
+                // insertBefore/remove, not replaceWith — LWS proxied nodes are
+                // missing ChildNode.replaceWith (the v3.39 lesson).
+                while (pv.firstChild) {
+                    pv.parentNode.insertBefore(pv.firstChild, pv);
                 }
-                // eslint-disable-next-line @lwc/lwc/no-inner-html -- deliberate manual-DOM canvas write; content passes _sanitizeStagedHtml / scopeHtmlForInlinePreview
-                const inner = pv.innerHTML.trim();
-                // Preserve an original shell if one wrapped the preview; else
-                // the content becomes the document body in a minimal shell.
-                const bodyRe = /(<body\b[^>]*>)[\s\S]*?(<\/body\s*>)/i;
-                const outer = html.replace(/[\s\S]*/, ''); // placeholder, replaced below
-                void outer;
-                if (bodyRe.test(html) && !/class="dg-pv"/.test(html.split(/<body\b[^>]*>/i)[0] || '')) {
-                    return html.replace(bodyRe, (m, open, close) => open + '\n' + inner + '\n' + close);
-                }
-                return (
-                    '<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8" />\n<style>\n@page { size: Letter portrait; margin: 0.75in; }\nbody { font-family: Helvetica, Arial, sans-serif; font-size: 10.5pt; color: #1a1a1a; }\n</style>\n</head>\n<body>\n' +
-                    inner +
-                    '\n</body>\n</html>\n'
-                );
+                pv.remove();
             }
-            // No pv wrapper — serialize the cleaned fragment back out.
             const container = document.createElement('div');
-            container.appendChild(root.cloneNode(true));
+            container.appendChild(root);
             // eslint-disable-next-line @lwc/lwc/no-inner-html -- deliberate manual-DOM canvas write; content passes _sanitizeStagedHtml / scopeHtmlForInlinePreview
-            return container.innerHTML;
+            const cleaned = container.innerHTML.trim();
+
+            // Put the cleaned content back inside the AUTHOR'S OWN shell, and
+            // never fabricate one (#319).
+            //
+            // Two bugs used to live in these few lines, and they chained:
+            //
+            //  1. Parsing a full document into a <template> fragment discards
+            //     <!DOCTYPE>, <html>, <head> and <body> — they are ignored tokens
+            //     in that insertion mode. Serializing the fragment back therefore
+            //     returned a body with no shell. The author's <style> survived, so
+            //     nothing looked wrong yet.
+            //  2. On the NEXT save that shell-less body arrives wrapped in the
+            //     canvas's .dg-pv div, so `bodyRe.test(html)` is false, and the
+            //     old code fell through to a hardcoded
+            //     `<style>@page { size: Letter portrait }...</style>` shell —
+            //     silently replacing the author's entire stylesheet, and resetting
+            //     a Landscape template to Portrait.
+            //
+            // Splicing the cleaned BODY back into the original string, and
+            // otherwise returning the cleaned content untouched, fixes both: the
+            // shell is preserved when there is one, and no shell is invented when
+            // there is not.
+            if (bodyMatch) {
+                return html.replace(bodyRe, (m, open, inner, close) => open + '\n' + cleaned + '\n' + close);
+            }
+            return cleaned;
         } catch (e) {
-            return html;
+            // #322 — this function is the last line of defense against editor
+            // chrome (pills, drop markers, the preview wrapper) reaching a saved
+            // template body. The guard above already established `html` still
+            // carries at least one of those markers, so silently handing it back
+            // unchanged here means a failed sanitize looks IDENTICAL to a
+            // successful one to every caller — "Editor HTML staged" fires and the
+            // dirty markup goes on to save. Fail loud instead: _processAndSaveHtmlBody
+            // already documents itself as "Throws on failure — callers own the
+            // error toast," so this matches its existing contract.
+            throw new Error('Could not clean staged HTML: ' + (e && e.message ? e.message : String(e)));
         }
     }
 
@@ -7150,9 +8988,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         ];
     }
 
-    /** The PDF engine ships exactly four fonts — the picker offers exactly those. */
+    /** The PDF engine ships exactly four fonts plus approved Asset font faces. */
     get fontChoices() {
-        return [
+        const builtins = [
             {
                 key: 'f_helv',
                 label: 'Helvetica',
@@ -7182,6 +9020,183 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 title: 'Arial Unicode MS — widest character coverage (international text)'
             }
         ];
+        // #747 — custom fonts are retired: list a face only while it is the current
+        // selection, so existing text still shows its font name.
+        const current = this.fmtState.fontValue || 'Helvetica, Arial, sans-serif';
+        const custom = (this.designerFontFaces || [])
+            .filter((face) => face.selectable)
+            .filter((face) => CUSTOM_FONTS_ENABLED || current === 'face:' + face.key)
+            .map((face) => ({
+                key: 'f_' + face.key,
+                label: face.label,
+                value: 'face:' + face.key,
+                style:
+                    "font-family:'" + face.family + "';font-weight:" + face.weight + ';font-style:' + face.style + ';',
+                title: face.label + ' — approved Asset font'
+            }));
+        return [...builtins, ...custom].map((font) => ({
+            ...font,
+            selected: font.value === (this.fmtState.fontValue || 'Helvetica, Arial, sans-serif'),
+            itemClass:
+                font.value === (this.fmtState.fontValue || 'Helvetica, Arial, sans-serif')
+                    ? 'dg-fmt-menu-item dg-fmt-menu-item_selected'
+                    : 'dg-fmt-menu-item',
+            check: font.value === (this.fmtState.fontValue || 'Helvetica, Arial, sans-serif') ? '✓' : ''
+        }));
+    }
+
+    get selectedFontLabel() {
+        const value = this.fmtState?.fontValue || 'Helvetica, Arial, sans-serif';
+        const choice = this.fontChoices.find((font) => font.value === value);
+        return choice ? choice.label : 'Helvetica';
+    }
+
+    @track designerFontFaces = [];
+    designerFontError;
+    _designerFontPromise;
+    _pendingDesignerFont;
+
+    async _loadDesignerFonts() {
+        if (this._designerFontPromise) return this._designerFontPromise;
+        this._designerFontPromise = getFontFaces()
+            .then((faces) => {
+                this.designerFontFaces = faces || [];
+                this.designerFontError = undefined;
+                return Promise.allSettled(
+                    this.designerFontFaces
+                        .filter((face) => face.selectable)
+                        .map((face) => loadFontFace({ ...face, key: 'admin-' + face.key, previewFamily: face.family }))
+                );
+            })
+            .catch((error) => {
+                this.designerFontFaces = [];
+                this.designerFontError = error?.body?.message || error.message;
+                return [];
+            });
+        return this._designerFontPromise;
+    }
+
+    _applyCustomDesignerFont(value) {
+        const face = this.designerFontFaces.find((item) => 'face:' + item.key === value);
+        if (!face) return false;
+        this._restoreCaret();
+        const selection = window.getSelection();
+        if (!selection || !selection.rangeCount) {
+            this.showToast('Select some text first', 'Highlight text in the page, then choose a custom font.', 'info');
+            return true;
+        }
+        const range = selection.getRangeAt(0);
+        const collapsed = selection.isCollapsed;
+        const surface = this._surfaceContaining(range.startContainer) || this._canvas();
+        if (!surface) {
+            this.showToast('Select some text first', 'Highlight text in the page, then choose a custom font.', 'info');
+            return true;
+        }
+        try {
+            if (collapsed) {
+                const span = document.createElement('span');
+                span.setAttribute('data-pw-font-caret', 'true');
+                // Keep the revision binding in a data attribute while the
+                // author is editing. `-pw-font-face` is an intentional
+                // renderer marker, not a valid browser CSS property, and
+                // CSSStyleDeclaration may silently discard it when assigned
+                // through style.setProperty(). _unpillifyTags materialises it
+                // into the staged HTML before preview/save.
+                span.setAttribute('data-pw-font-face', face.key);
+                span.style.fontFamily = '"' + face.family + '"';
+                span.style.fontWeight = String(face.weight);
+                span.style.fontStyle = face.style;
+                span.textContent = '\u200b';
+                range.insertNode(span);
+                const caret = document.createRange();
+                caret.selectNodeContents(span);
+                caret.collapse(false);
+                selection.removeAllRanges();
+                selection.addRange(caret);
+                this._pendingDesignerFont = {
+                    key: face.key,
+                    family: face.family,
+                    weight: face.weight,
+                    style: face.style,
+                    surface
+                };
+                this._recordCaret(span, surface);
+                this.htmlEditorDirty = true;
+                this._refreshFmtState();
+                return true;
+            }
+            this._pendingDesignerFont = null;
+            document.execCommand('styleWithCSS', false, 'true');
+            document.execCommand('fontName', false, face.family);
+            const elements = [surface, ...surface.querySelectorAll('*')];
+            for (const element of elements) {
+                if (element === surface || !element.isConnected) continue;
+                let intersects = false;
+                try {
+                    intersects = range.intersectsNode(element);
+                } catch (_e) {
+                    continue;
+                }
+                if (!intersects) continue;
+                const family = (element.style.fontFamily || '').replace(/[\"']/g, '').toLowerCase();
+                const faceAttr = (element.getAttribute('face') || '').toLowerCase();
+                if (
+                    family.includes(String(face.family).toLowerCase()) ||
+                    faceAttr === String(face.family).toLowerCase()
+                ) {
+                    element.removeAttribute('face');
+                    element.setAttribute('data-pw-font-face', face.key);
+                    element.style.fontFamily = '\"' + face.family + '\"';
+                    element.style.fontWeight = String(face.weight);
+                    element.style.fontStyle = face.style;
+                }
+            }
+            this.htmlEditorDirty = true;
+            this._refreshFmtState();
+        } catch (error) {
+            this.showToast('Font could not be applied', error?.message || 'Select text and try again.', 'error');
+        }
+        return true;
+    }
+
+    /**
+     * Insert ordinary typed characters directly into the active custom-font span.
+     * Some browsers split an inline span when it contains only a zero-width seed;
+     * handling beforeinput avoids that browser-dependent behavior entirely.
+     */
+    _handlePendingDesignerFontInput(event, surface) {
+        const pending = this._pendingDesignerFont;
+        if (!pending || pending.surface !== surface || !event) {
+            return false;
+        }
+        if (!['insertText', 'insertCompositionText'].includes(event.inputType) || !event.data) {
+            return false;
+        }
+        const selection = window.getSelection();
+        if (!selection || !selection.rangeCount || !selection.isCollapsed) {
+            this._pendingDesignerFont = null;
+            return false;
+        }
+        const range = selection.getRangeAt(0);
+        const start = range.startContainer;
+        const owner = start && start.nodeType === 3 ? start.parentElement : start;
+        const bound = owner && owner.closest ? owner.closest('[data-pw-font-face]') : null;
+        if (!bound || bound.getAttribute('data-pw-font-face') !== pending.key) {
+            this._pendingDesignerFont = null;
+            return false;
+        }
+        event.preventDefault();
+        const text = document.createTextNode(event.data);
+        range.insertNode(text);
+        const caret = document.createRange();
+        caret.setStartAfter(text);
+        caret.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(caret);
+        this._lastCanvasRange = caret.cloneRange();
+        this.htmlEditorDirty = true;
+        this._refreshFmtState();
+        return true;
     }
 
     /** Keep the page's text selection alive while clicking toolbar controls. */
@@ -7744,6 +9759,10 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     }
     get isAlignMenuOpen() {
         return this.openFmtMenu === 'align';
+    }
+
+    get formatBarClass() {
+        return this.openFmtMenu ? 'dg-format-bar dg-format-bar_menu-open' : 'dg-format-bar';
     }
 
     /** Current text colour, painted as the underbar on the trigger. */
@@ -8704,6 +10723,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         // mutates the DOM, the only moment the pre-edit state still exists.
         surface.addEventListener('beforeinput', (e) => {
             this._pushUndo('type:' + ((e && e.inputType) || 'text'));
+            this._handlePendingDesignerFontInput(e, surface);
         });
     }
 
@@ -10625,7 +12645,13 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
      * flat, Flying Saucer-safe styling the PDF engine renders.
      */
     // --- Active-format indication: B/I/U/S read as pressed at the caret ---
-    @track fmtState = { bold: false, italic: false, underline: false, strike: false };
+    @track fmtState = {
+        bold: false,
+        italic: false,
+        underline: false,
+        strike: false,
+        fontValue: 'Helvetica, Arial, sans-serif'
+    };
     // Google-Docs-style size box: shows the size at the caret, sets any pt.
     @track fmtSizePt = 11;
 
@@ -10737,11 +12763,66 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         return this.fmtState.strike ? 'dg-fmt-btn dg-fmt-on' : 'dg-fmt-btn';
     }
 
+    /** Resolve the font represented by the caret/selection to a picker value. */
+    _fontValueAtNode(node) {
+        const fallback = 'Helvetica, Arial, sans-serif';
+        if (!node) {
+            return fallback;
+        }
+        const element = node.nodeType === 3 ? node.parentElement : node;
+        if (!element) {
+            return fallback;
+        }
+        const marked = element.closest && element.closest('[data-pw-font-face]');
+        const markedKey = marked && marked.getAttribute('data-pw-font-face');
+        if (markedKey) {
+            const markedFace = (this.designerFontFaces || []).find((face) => face.selectable && face.key === markedKey);
+            if (markedFace) {
+                return 'face:' + markedFace.key;
+            }
+        }
+        let family = '';
+        try {
+            family = window.getComputedStyle(element).fontFamily || '';
+        } catch (e) {
+            family = element.style?.fontFamily || element.getAttribute('face') || '';
+        }
+        const normalized = family.replace(/["']/g, '').toLowerCase();
+        const custom = (this.designerFontFaces || []).find(
+            (face) =>
+                face.selectable &&
+                normalized.indexOf(
+                    String(face.family || '')
+                        .replace(/["']/g, '')
+                        .toLowerCase()
+                ) !== -1
+        );
+        if (custom) {
+            return 'face:' + custom.key;
+        }
+        if (normalized.indexOf('arial unicode') !== -1) {
+            return "'Arial Unicode MS', Arial, sans-serif";
+        }
+        if (normalized.indexOf('courier') !== -1 || normalized.indexOf('monospace') !== -1) {
+            return "'Courier New', Courier, monospace";
+        }
+        if (normalized.indexOf('times') !== -1 || normalized.indexOf('serif') !== -1) {
+            return "'Times New Roman', Times, serif";
+        }
+        return fallback;
+    }
+
     _refreshFmtState() {
         if (!this.showHtmlBodyVisual) {
             return;
         }
-        const next = { bold: false, italic: false, underline: false, strike: false };
+        const next = {
+            bold: false,
+            italic: false,
+            underline: false,
+            strike: false,
+            fontValue: this.fmtState.fontValue || 'Helvetica, Arial, sans-serif'
+        };
         try {
             const sel = window.getSelection();
             let node = sel && sel.anchorNode;
@@ -10757,6 +12838,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             }
             if (node && pv && pv.contains(node)) {
                 const cs = window.getComputedStyle(node);
+                next.fontValue = this._fontValueAtNode(node);
                 next.bold = cs.fontWeight === 'bold' || parseInt(cs.fontWeight, 10) >= 600;
                 next.italic = cs.fontStyle === 'italic';
                 const px = parseFloat(cs.fontSize);
@@ -10793,7 +12875,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             cur.bold !== next.bold ||
             cur.italic !== next.italic ||
             cur.underline !== next.underline ||
-            cur.strike !== next.strike
+            cur.strike !== next.strike ||
+            cur.fontValue !== next.fontValue
         ) {
             this.fmtState = next;
         }
@@ -10806,6 +12889,12 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         const cmd = event.currentTarget.dataset.cmd;
         const value = event.currentTarget.dataset.value || null;
         if (!cmd) {
+            return;
+        }
+        if (cmd === 'fontName' && value && value.indexOf('face:') === 0) {
+            this._pushUndo('fmt:fontName');
+            this._applyCustomDesignerFont(value);
+            this.closeFmtMenu();
             return;
         }
         // Undo/redo are the designer's own stack, not execCommand's. execCommand
@@ -11028,6 +13117,15 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     }
 
     _enterVisualMode(html) {
+        this._loadDesignerFonts();
+        // #747 — custom fonts are retired. Remember the faces this document was
+        // opened with, so their bindings survive edits and re-saves while no new
+        // face can be bound (see _normalizeCustomDesignerBindings).
+        this._designerFontKeysInUse = new Set(
+            [...String(html || '').matchAll(/pw-font-face\s*[:=]\s*["']?([a-f0-9]{64})/gi)].map((m) =>
+                m[1].toLowerCase()
+            )
+        );
         // Regions: the source the author edits is ONE document, header and footer
         // included. The canvas only ever renders the body, and the bands render the
         // chrome, so peel them apart on the way in. A legacy template carries no
@@ -11062,6 +13160,42 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
      * "t.replaceWith is not a function" for subscribers, hanging the
      * designer). replaceChild via the parent works everywhere.
      */
+    /**
+     * Remove only editor-owned preview elements from a serialized canvas copy.
+     * Author styles are parked inert while Visual mode is open, then restored
+     * before the clean document is returned to Source/save/PDF preview (#464).
+     */
+    _stripEditorLayer(root) {
+        const doc = root.ownerDocument || document;
+        for (const el of root.querySelectorAll('style[data-dg-editor]')) {
+            el.remove();
+        }
+        // Compatibility for a canvas produced by a pre-#464 cached bundle.
+        // Its injected sheet was unmarked, but it was always the first child of
+        // .dg-pv and targeted that reserved editor class. Do not remove any
+        // other unmarked style element.
+        for (const pv of root.querySelectorAll('div.dg-pv')) {
+            const first = pv.firstElementChild;
+            if (
+                first &&
+                first.tagName === 'STYLE' &&
+                !first.hasAttribute('data-dg-authored') &&
+                /(^|})\s*\.dg-pv\b/.test(first.textContent || '')
+            ) {
+                first.remove();
+            }
+        }
+        for (const marker of root.querySelectorAll('.dg-drop-marker')) {
+            marker.remove();
+        }
+        for (const parked of root.querySelectorAll('style[data-dg-authored]')) {
+            const restored = doc.createElement('style');
+            restored.textContent = parked.textContent;
+            this._safeReplace(parked, restored);
+        }
+    }
+
+    /** Replace a node through the LWS-safe parent API fallback. */
     _safeReplace(node, replacement) {
         try {
             if (typeof node.replaceWith === 'function') {
@@ -11446,6 +13580,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             });
             const cur = (code, sample) => opt('cur_' + code, code + '  ' + sample, '{' + f + ':currency:' + code + '}');
             const dt = (pat, sample) => opt('dt_' + pat, sample, '{' + f + ':' + pat + '}');
+            // #530 — a Date/Time shown in a fixed zone, whoever generates the document.
+            const tz = (zone, sample) => opt('tz_' + zone, sample, '{' + f + ':MMM d, yyyy h:mm a z:tz=' + zone + '}');
             sections = [
                 {
                     key: 'text',
@@ -11500,6 +13636,32 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                         dt('EEEE, MMMM d, yyyy', 'Friday, April 17, 2026'),
                         dt('MMMM yyyy', 'April 2026 — month only'),
                         dt('MMMM d, yyyy h:mm a', 'April 17, 2026 3:45 PM')
+                    ]
+                },
+                {
+                    key: 'times',
+                    label: 'Times',
+                    options: [
+                        dt('h:mm a', '3:45 PM — 12-hour'),
+                        dt('HH:mm', '15:45 — 24-hour'),
+                        dt('hh:mm:ss a', '03:45:00 PM — with seconds')
+                    ]
+                },
+                {
+                    // Date/Time fields only. A plain Time or Date field has nothing to
+                    // convert, and the merge reports that rather than guessing.
+                    key: 'timezones',
+                    label: 'Date & time in a time zone',
+                    options: [
+                        tz('America/New_York', 'Apr 17, 2026 3:45 PM EDT — New York'),
+                        tz('America/Chicago', 'Apr 17, 2026 2:45 PM CDT — Chicago'),
+                        tz('America/Los_Angeles', 'Apr 17, 2026 12:45 PM PDT — Los Angeles'),
+                        tz('Europe/London', 'Apr 17, 2026 8:45 PM BST — London'),
+                        tz('Europe/Berlin', 'Apr 17, 2026 9:45 PM CEST — Berlin · Paris'),
+                        tz('Asia/Kolkata', 'Apr 18, 2026 1:15 AM IST — India'),
+                        tz('Asia/Tokyo', 'Apr 18, 2026 4:45 AM JST — Tokyo'),
+                        tz('Australia/Sydney', 'Apr 18, 2026 5:45 AM AEST — Sydney'),
+                        tz('UTC', 'Apr 17, 2026 7:45 PM UTC — UTC')
                     ]
                 },
                 {
@@ -12006,7 +14168,128 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         }
     }
 
+    /**
+     * Turn browser/editor font markup back into the exact revision binding the
+     * PDF renderer needs.  execCommand('fontName') is not consistent across
+     * browsers: one version emits an inline style, another emits <font
+     * face="...">, and pasted HTML can put the family on the paragraph itself.
+     * The browser can display all of those, but the native PDF path cannot
+     * identify a custom revision from family alone.  Resolve every inline
+     * custom-family occurrence before the editor tree is serialized.
+     */
+    _normalizeCustomDesignerBindings(root) {
+        // #747 — custom fonts are retired: only re-bind faces the document already
+        // used when it was opened, so pasted text in a registered family no
+        // longer binds a new custom font.
+        const inUse = this._designerFontKeysInUse || new Set();
+        const faces = (this.designerFontFaces || []).filter(
+            (face) =>
+                face &&
+                /^[a-f0-9]{64}$/i.test(face.key || '') &&
+                face.family &&
+                (CUSTOM_FONTS_ENABLED || inUse.has(face.key.toLowerCase()))
+        );
+        if (!faces.length) {
+            return;
+        }
+        const familyKey = (value) =>
+            String(value || '')
+                .split(',')[0]
+                .replace(/["']/g, '')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .toLowerCase();
+        const weightKey = (value) => {
+            const text = String(value || '')
+                .trim()
+                .toLowerCase();
+            if (text === 'normal') return 400;
+            if (text === 'bold') return 700;
+            const parsed = parseInt(text, 10);
+            return Number.isFinite(parsed) ? parsed : null;
+        };
+        const styleKey = (value) =>
+            String(value || '')
+                .trim()
+                .toLowerCase() === 'italic'
+                ? 'italic'
+                : 'normal';
+        const candidatesFor = (family) => {
+            const wanted = familyKey(family);
+            if (!wanted) return [];
+            return faces.filter(
+                (face) =>
+                    familyKey(face.family) === wanted ||
+                    familyKey(face.preferredFamily) === wanted ||
+                    familyKey(face.label) === wanted
+            );
+        };
+        const chooseFace = (family, weight, style) => {
+            const candidates = candidatesFor(family);
+            if (!candidates.length) return null;
+            const wantedWeight = weightKey(weight);
+            const wantedStyle = styleKey(style);
+            return (
+                candidates.find(
+                    (face) =>
+                        (wantedWeight == null || weightKey(face.weight) === wantedWeight) &&
+                        styleKey(face.style) === wantedStyle
+                ) ||
+                candidates.find((face) => wantedWeight == null || weightKey(face.weight) === wantedWeight) ||
+                candidates.find((face) => styleKey(face.style) === wantedStyle) ||
+                candidates[0]
+            );
+        };
+        const applyFace = (element, face) => {
+            element.removeAttribute('face');
+            element.setAttribute('data-pw-font-face', face.key);
+            element.style.fontFamily = '"' + face.family + '"';
+            element.style.fontWeight = String(face.weight);
+            element.style.fontStyle = face.style || 'normal';
+        };
+
+        // Existing editor markers are authoritative.  Re-apply the exact
+        // metadata as well, so a marker that came from older editor markup is
+        // still renderable even when its inline style was incomplete.
+        for (const element of root.querySelectorAll('[data-pw-font-face]')) {
+            const face = faces.find((item) => item.key === element.getAttribute('data-pw-font-face'));
+            if (face) applyFace(element, face);
+        }
+
+        // Recover bindings from ordinary browser markup and pasted HTML.
+        for (const element of root.querySelectorAll('*')) {
+            if (element.hasAttribute('data-pw-font-face')) continue;
+            const family = element.style?.fontFamily || element.getAttribute('face') || '';
+            if (!family) continue;
+            const face = chooseFace(family, element.style?.fontWeight, element.style?.fontStyle);
+            if (face) applyFace(element, face);
+        }
+    }
+
     _unpillifyTags(root) {
+        // A custom font chosen at an empty caret uses a zero-width seed so the
+        // browser keeps future typing inside the font-bound span. Remove only the
+        // editor seed before staging; keep the font marker and any text typed into it.
+        for (const el of root.querySelectorAll('[data-pw-font-caret]')) {
+            el.removeAttribute('data-pw-font-caret');
+            el.textContent = (el.textContent || '').replace(/\u200b/g, '');
+            if (!el.textContent && !el.children.length) el.remove();
+        }
+        this._normalizeCustomDesignerBindings(root);
+        // Convert the editor-safe binding into the pinned marker consumed by
+        // DocGenFontService.prepare(). Do this on the serialized staging tree
+        // so the browser never needs to retain the nonstandard CSS property.
+        for (const el of root.querySelectorAll('[data-pw-font-face]')) {
+            const key = el.getAttribute('data-pw-font-face');
+            if (!/^[a-f0-9]{64}$/i.test(key || '')) {
+                continue;
+            }
+            el.removeAttribute('data-pw-font-face');
+            const style = el.getAttribute('style') || '';
+            if (!/(?:^|;)\s*-pw-font-face\s*:/i.test(style)) {
+                el.setAttribute('style', style.replace(/\s*$/, '') + ';-pw-font-face:' + key + ';');
+            }
+        }
         // Editor-only selection chrome must never reach saved HTML.
         for (const el of root.querySelectorAll('[data-dg-selcell]')) {
             el.removeAttribute('data-dg-selcell');
@@ -12215,12 +14498,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         // eslint-disable-next-line @lwc/lwc/no-inner-html -- string round-trip of the live canvas; re-cleaned below, never cloneNode (LWS drops browser-inserted nodes)
         tpl.innerHTML = pv.innerHTML;
         const root = tpl.content;
-        for (const styleEl of root.querySelectorAll('style')) {
-            styleEl.remove();
-        }
-        for (const markerEl of root.querySelectorAll('.dg-drop-marker')) {
-            markerEl.remove();
-        }
+        this._stripEditorLayer(root);
         this._unpillifyTags(root);
         const container = document.createElement('div');
         container.appendChild(root);
@@ -12228,7 +14506,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         return container.innerHTML.trim();
     }
 
-    // --- Live PDF preview (real Blob.toPdf output in a blob: iframe) ---
+    // --- Live PDF preview in Salesforce's native file viewer ---
     async handlePdfPreview() {
         if (!this.editTemplateTestRecordId) {
             this.showToast(
@@ -12238,59 +14516,15 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             );
             return;
         }
-        // ONE read of the model, not three reads of three surfaces — see
-        // _draftSurfaces. Taken before the popup-blocked early return so both
-        // request shapes below send the same document.
+        // Render the current unsaved draft rather than the last saved version.
         const draft = this._draftSurfaces();
         const draftHtml = (draft.body || '').trim();
         if (!draftHtml) {
             this.showToast('Nothing to preview', 'The editor is empty.', 'warning');
             return;
         }
-        // A ready-but-unopened preview from the last render: open it in THIS
-        // click (synchronous = never popup-blocked), then reset.
-        if (this._pendingPreviewUrl) {
-            const readyWin = window.open(this._pendingPreviewUrl, '_blank');
-            if (readyWin) {
-                this._pendingPreviewUrl = null;
-                this.pdfPreviewReady = false;
-            }
-            return;
-        }
         this.isPdfPreviewLoading = true;
         try {
-            const res = await previewDraftPdfData({
-                templateId: this.editTemplateId,
-                recordId: this.editTemplateTestRecordId,
-                draftHtml,
-                draftHeaderHtml: draft.header,
-                draftFooterHtml: draft.footer
-            });
-            if (res && res.base64) {
-                const raw = atob(res.base64);
-                const bytes = new Uint8Array(raw.length);
-                for (let i = 0; i < raw.length; i++) {
-                    bytes[i] = raw.charCodeAt(i);
-                }
-                const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-                // Usually still inside the click's activation window, so this
-                // opens directly. (LWS neuters a pre-opened window's proxy —
-                // document.write/location are silent no-ops — so the tab must
-                // be opened WITH its URL.)
-                const win = window.open(url, '_blank');
-                if (!win) {
-                    // Popup blocked: arm the button for a synchronous open.
-                    this._pendingPreviewUrl = url;
-                    this.pdfPreviewReady = true;
-                    this.showToast(
-                        'Preview ready',
-                        'Your PDF is rendered — click "Open preview" to view it.',
-                        'success'
-                    );
-                }
-                return;
-            }
-            // Too large for the Aura payload — ContentVersion + native viewer.
             const res2 = await previewDraftPdf({
                 templateId: this.editTemplateId,
                 recordId: this.editTemplateTestRecordId,
@@ -12318,12 +14552,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.pdfPreviewUrl = null;
     }
 
-    @track pdfPreviewReady = false;
-
     get pdfPreviewBtnLabel() {
-        if (this.pdfPreviewReady) {
-            return 'Open preview \u2197';
-        }
         return this.isPdfPreviewLoading ? 'Rendering…' : 'PDF Preview';
     }
 
@@ -12474,7 +14703,14 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         // No body touched this session — pull the latest stored body.
         this.isLoadingHtmlBody = true;
         try {
-            const body = await getHtmlTemplateBody({ templateId: this.editTemplateId });
+            const activeVersion = (this.versions || []).find((version) => version.isActive);
+            // Version bodies are immutable and are what generation reads. Keep the
+            // legacy editor on that same pointer; only fall back to the old loose
+            // template body for pre-version records.
+            let body = activeVersion ? await getVersionBody({ versionId: activeVersion.Id }) : null;
+            if (body == null) {
+                body = await getHtmlTemplateBody({ templateId: this.editTemplateId });
+            }
             this._lastUploadedHtmlText = body || '';
             this._syncHtmlBodyEditorDom(this._lastUploadedHtmlText);
             this.htmlEditorDirty = false;
@@ -12594,9 +14830,10 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.showDocxHtmlViewer = false;
             // Stage the tuned HTML as the body through the standard pipeline.
             // Keep the Word file's identity: Sales_Quote.docx → Sales_Quote.html.
-            const htmlName =
+            const htmlName = this._legacyHtmlVersionFileName(
                 ((this.uploadedFileName || this.editTemplateName || 'template').replace(/\.(docx?|html?|zip)$/i, '') ||
-                    'template') + '.html';
+                    'template') + '.html'
+            );
             await this._processAndSaveHtmlBody(this.editTemplateId, text, htmlName, null, 'editor');
             this.showHtmlBodyEditor = true;
             this._syncHtmlBodyEditorDom(text);
@@ -12770,18 +15007,25 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
      *  when the author saves — loading changes nothing by itself). */
     async handleLoadVersionIntoDesigner(event) {
         const cvId = event.currentTarget.dataset.cvid;
+        const versionId = event.currentTarget.dataset.versionId;
         const verName = event.currentTarget.dataset.ver;
-        if (!cvId) {
+        if (!cvId && !versionId) {
             return;
         }
         try {
-            const b64 = await getContentVersionBase64({ contentVersionId: cvId });
-            const bin = atob(b64);
-            const bytes = new Uint8Array(bin.length);
-            for (let i = 0; i < bin.length; i++) {
-                bytes[i] = bin.charCodeAt(i);
+            // Read through the version pointer first so the designer and renderer
+            // use the same immutable body. The CV fallback keeps older rows without
+            // a usable version pointer loadable.
+            let text = versionId ? await getVersionBody({ versionId }) : null;
+            if (text == null && cvId) {
+                const b64 = await getContentVersionBase64({ contentVersionId: cvId });
+                const bin = atob(b64);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) {
+                    bytes[i] = bin.charCodeAt(i);
+                }
+                text = new TextDecoder('utf-8').decode(bytes);
             }
-            const text = new TextDecoder('utf-8').decode(bytes);
             if (!/</.test(text.slice(0, 500))) {
                 this.showToast(
                     'Not an HTML body',
@@ -13180,7 +15424,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         const TOKS = {
             pagexy: 'Page {PageNumber} of {TotalPages}',
             pagenum: '{PageNumber}',
-            pagetotal: '{TotalPages}',
+            // Keyed by the tag's real name — the old `pagetotal` key suggested a
+            // {pagetotal} tag that does not exist (#683).
+            totalpages: '{TotalPages}',
             today: '{Today:MMMM d, yyyy}',
             name: '{Name}'
         };
@@ -13400,6 +15646,14 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     async handleOpenDesignerFromModal() {
         this.isEditModalOpen = false;
         await this._openDesignerSurface();
+        // The Canvas can remain mounted behind the configuration modal. Force it
+        // to reread the active version after the modal's Activate action changed
+        // Salesforce state; otherwise its one-shot load keeps the previous body.
+        await Promise.resolve();
+        const canvas = this.template.querySelector('c-doc-gen-canvas');
+        if (canvas) {
+            await canvas.reloadActiveVersion();
+        }
     }
 
     async _openDesignerSurface() {
@@ -13451,6 +15705,10 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.handleClosePdfPreview();
         this.activePanel = null;
         this._closeSlashMenu();
+        if (this.isRecordVariant) {
+            this._returnFromRecordDesigner(true);
+            return;
+        }
         this.activeMainTab = 'list';
         this.activeEditTab = 'document';
         this.isEditModalOpen = true;
@@ -13477,27 +15735,48 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         }
         this.handleClosePdfPreview();
         this.activePanel = null;
+        // #596 — on a record page "back" means back to this template's settings;
+        // there is no library of other templates to return to.
+        if (this.isRecordVariant) {
+            this._returnFromRecordDesigner();
+            return;
+        }
         this.editTemplateId = null;
         this.editTemplateType = null;
         this.activeMainTab = 'design';
     }
 
-    handleCloseDesigner() {
+    async handleCloseDesigner(event) {
+        // Prevent the click from being interpreted as another designer-tab activation.
+        if (event) {
+            event.preventDefault();
+            event.stopPropagation();
+        }
+        if (this.htmlEditorDirty || this.stagedBodySource) {
+            const discard = await LightningConfirm.open({
+                message: this.isRecordVariant
+                    ? 'You have unsaved designer changes. Click OK to discard them and return to the template settings, or Close to keep editing.'
+                    : 'You have unsaved changes. Click OK to discard them and return to the Designer Beta library, or Close to keep editing.',
+                label: 'Unsaved changes',
+                theme: 'warning'
+            });
+            if (!discard) {
+                return;
+            }
+        }
         if (this.showHtmlBodyVisual) {
             this._exitVisualMode();
         }
         this.handleClosePdfPreview();
         this.activePanel = null;
-        if (this.htmlEditorDirty || this.stagedBodySource) {
-            this.showToast(
-                'Heads up',
-                this.stagedBodySource
-                    ? 'Your staged body is kept — reopen the designer or the template editor to Save as New Version.'
-                    : 'Unapplied editor changes were left un-staged.',
-                'info'
-            );
+        if (this.isRecordVariant) {
+            this._returnFromRecordDesigner();
+            return;
         }
-        this.activeMainTab = 'list';
+        // Return to the Designer (Beta) picker, not the main template table.
+        this.editTemplateId = null;
+        this.editTemplateType = null;
+        this.activeMainTab = 'design';
     }
 
     // --- Blocks palette (drag-in layout pieces) ---
@@ -14270,7 +16549,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         const doc = pv.ownerDocument || document;
         const tpl = doc.createElement('template');
         // eslint-disable-next-line @lwc/lwc/no-inner-html -- deliberate manual-DOM canvas write; content passes _sanitizeStagedHtml / scopeHtmlForInlinePreview
-        tpl.innerHTML = markup;
+        tpl.innerHTML = protectTableMergeTags(markup);
         this._pillifyTags(tpl.content);
         // Capture BEFORE insertion — insertNode empties the fragment.
         const firstEl = tpl.content.firstElementChild;
@@ -15152,8 +17431,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         }
         this.isApplyingHtmlBody = true;
         try {
-            const base = (this.uploadedFileName || 'template.html').replace(/\.(html?|zip)$/i, '');
-            await this._processAndSaveHtmlBody(this.editTemplateId, text, base + '.html', null, 'editor');
+            const fileName = this._legacyHtmlVersionFileName(this.uploadedFileName || 'template.html');
+            await this._processAndSaveHtmlBody(this.editTemplateId, text, fileName, null, 'editor');
             this.htmlEditorDirty = false;
             if (this.showHtmlBodyVisual) {
                 // Staged text is the new baseline: Source view and the
@@ -15189,6 +17468,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     resetForm() {
         this.uploadedFileName = '';
         this.uploadedContentVersionId = null;
+        this._lastLegacyHtmlVersionNumber = 0;
+        this._legacyHtmlVersionStem = null;
         this.uploadedPdfAcroFormSnapshot = null;
         this.uploadedPdfAcroFormSnapshotJson = null;
         this._resetEditFileUploadWidget();
@@ -15208,14 +17489,15 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.isAutoCreating = false;
         this.showAdvancedOptions = false;
         this.newTemplateLogoChoice = 'none';
-        this.newTemplateType = 'Word';
+        this.newTemplateType = 'HTML';
         this.newTemplateDesc = '';
         this.newTemplateQuery = '';
         this.newTemplateOutputFormat = 'PDF';
         this.newTemplatePageOrientation = 'Portrait';
-        this.newTemplatePageSize = 'Letter';
+        this.newTemplatePageSize = null;
         this.newTemplatePageMargins = 'Default';
         this.newTemplateCustomMargins = '';
+        this.newTemplateFlattenPdf = false;
         this.newTemplateObject = 'Account';
         this.createdTemplateId = null;
         this.isCreating = true;
@@ -15273,8 +17555,98 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         ].map((o) => ({ ...o, selected: o.value === this.watermarkOpacityPct }));
     }
 
-    handleWatermarkOpacityChange(event) {
+    /**
+     * The file the author picked, kept UNBAKED for the session (#313).
+     *
+     * Opacity is baked into the PNG's pixels at upload time, so once an image is
+     * stored the control had nothing left to act on — changing it did nothing,
+     * silently:
+     *
+     *   "When I try to update the Watermark percentage after I uploaded the
+     *    image it doesn't update this value. It works when I change it before I
+     *    upload the file."
+     *
+     * Keeping the original means a later change can re-bake from it. Re-baking
+     * the STORED image would compound the wash — 30% of an already-30% image is
+     * 9% — so the original is the only correct source.
+     */
+    _watermarkSourceFile = null;
+
+    async handleWatermarkOpacityChange(event) {
         this.watermarkOpacityPct = event.currentTarget.value;
+        // Nothing uploaded yet: the value is picked up when they do upload.
+        if (!this.editTemplateWatermarkCvId) {
+            return;
+        }
+        // Already re-baking a previous change — let it finish; the select is
+        // disabled in the template while isUploadingWatermark is true.
+        if (this.isUploadingWatermark) {
+            return;
+        }
+        await this._reuploadWatermarkAtCurrentOpacity();
+    }
+
+    /** The saved file name encodes the wash so the control can seed from it on
+     *  reload — "watermark-p50.png" (#313). */
+    _watermarkFileName(pct) {
+        return 'watermark-p' + (parseInt(pct, 10) || 100) + '.png';
+    }
+
+    /** base64 PNG -> Blob, without fetch() on a data: URI (awkward under the
+     *  managed-package security sandbox). _bakeWatermarkOpacity tolerates a
+     *  nameless Blob; the upload name is passed explicitly. Mirrors
+     *  docGenButton.base64ToBlob. */
+    _base64ToBlob(base64) {
+        const binary = atob(base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+            bytes[i] = binary.charCodeAt(i);
+        }
+        return new Blob([bytes], { type: 'image/png' });
+    }
+
+    /** Re-bakes the retained original at the current setting and replaces the stored image. */
+    async _reuploadWatermarkAtCurrentOpacity() {
+        const active = (this.versions || []).find((v) => v[F.VerIsActive]);
+        if (!active) {
+            return;
+        }
+        this.isUploadingWatermark = true;
+        try {
+            const pct = parseInt(this.watermarkOpacityPct, 10) || 100;
+            // In-session file first; otherwise the original persisted at upload
+            // time, which is what makes this work after a reload (#313).
+            let source = this._watermarkSourceFile;
+            if (!source) {
+                const stored = await getWatermarkSource({ versionId: active.Id });
+                if (!stored) {
+                    this.showToast(
+                        'Re-upload to change the wash',
+                        'This watermark was uploaded before Portwood started keeping the original, so the opacity is baked in. Upload the image again to apply ' +
+                            pct +
+                            '%.',
+                        'warning'
+                    );
+                    return;
+                }
+                source = this._base64ToBlob(stored);
+            }
+            const baked = await this._bakeWatermarkOpacity(source, pct);
+            const original = await this._bakeWatermarkOpacity(source, 100);
+            this.editTemplateWatermarkCvId = await saveWatermarkImage({
+                versionId: active.Id,
+                fileName: this._watermarkFileName(pct),
+                base64Data: baked.base64,
+                sourceBase64: original.base64
+            });
+            this.showToast('Watermark updated', 'Re-applied at ' + pct + '%.', 'success');
+        } catch (err) {
+            const msg =
+                err && err.body && err.body.message ? err.body.message : (err && err.message) || 'Update failed';
+            this.showToast('Could not update the watermark', msg, 'error');
+        } finally {
+            this.isUploadingWatermark = false;
+        }
     }
 
     /** Redraws the image at the chosen opacity on a canvas → PNG base64.
@@ -15291,8 +17663,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 reader.onerror = () => reject(new Error('FileReader failed'));
                 reader.readAsDataURL(blobOrFile);
             });
+        const baseName = (file.name || 'watermark').replace(/\.[^.]+$/, '');
         if (pct >= 100) {
-            return { base64: await readAsBase64(file), fileName: file.name };
+            return { base64: await readAsBase64(file), fileName: baseName + '.png' };
         }
         const url = URL.createObjectURL(file);
         try {
@@ -15312,7 +17685,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             const commaIdx = dataUrl.indexOf(',');
             return {
                 base64: dataUrl.substring(commaIdx + 1),
-                fileName: file.name.replace(/\.[^.]+$/, '') + '.png'
+                fileName: baseName + '.png'
             };
         } finally {
             URL.revokeObjectURL(url);
@@ -15331,6 +17704,17 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this._clearFileInput(input);
             return;
         }
+        // The save carries the baked image AND the unbaked source; both are
+        // base64 in the synchronous Apex heap. Keep watermarks small (#313).
+        if (file.size > 3 * 1024 * 1024) {
+            this.showToast(
+                'Image too large',
+                'Use a watermark image under 3 MB — a logo or stamp at screen resolution is plenty.',
+                'error'
+            );
+            event.target.value = '';
+            return;
+        }
         const active = (this.versions || []).find((v) => v[F.VerIsActive]);
         if (!active) {
             this.showToast(
@@ -15345,12 +17729,21 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         try {
             const pct = parseInt(this.watermarkOpacityPct, 10) || 100;
             const baked = await this._bakeWatermarkOpacity(file, pct);
+            // Persist the UNBAKED original too, so the opacity stays adjustable in
+            // any later session — not just this one (#313).
+            const source = await this._bakeWatermarkOpacity(file, 100);
             const newCvId = await saveWatermarkImage({
                 versionId: active.Id,
-                fileName: baked.fileName,
-                base64Data: baked.base64
+                // Encode the wash into the name so the control seeds from it on
+                // reload rather than snapping to the default (#313).
+                fileName: this._watermarkFileName(pct),
+                base64Data: baked.base64,
+                sourceBase64: source.base64
             });
             this.editTemplateWatermarkCvId = newCvId;
+            // Retain the UNBAKED original so a later opacity change can re-bake
+            // from it rather than washing an already-washed image (#313).
+            this._watermarkSourceFile = file;
             this.showToast('Success', 'Watermark uploaded.', 'success');
         } catch (err) {
             const msg =
@@ -15392,6 +17785,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         try {
             await clearWatermarkImage({ versionId: active.Id });
             this.editTemplateWatermarkCvId = null;
+            this._watermarkSourceFile = null;
             this.showToast('Removed', 'Watermark cleared.', 'success');
         } catch (err) {
             const msg = err && err.body && err.body.message ? err.body.message : (err && err.message) || 'Clear failed';

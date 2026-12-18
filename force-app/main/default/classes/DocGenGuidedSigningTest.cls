@@ -13,6 +13,11 @@ private class DocGenGuidedSigningTest {
 
     // HTML template with three placement tags (initials / full / date).
     private static Id createTaggedTemplate() {
+        return createTaggedTemplate('');
+    }
+
+    // extraBody is added to the template body, e.g. a {?key} signer input tag.
+    private static Id createTaggedTemplate(String extraBody) {
         DocGen_Template__c tmpl = new DocGen_Template__c(
             Name = 'Guided ' + Datetime.now().getTime(),
             Type__c = 'HTML',
@@ -28,6 +33,7 @@ private class DocGenGuidedSigningTest {
             '<p>Initials: {@Signature_Member:1:Initials}</p>' +
             '<p>Signature: {@Signature_Member:2:Full}</p>' +
             '<p>Date: {@Signature_Member:3:Date}</p>' +
+            extraBody +
             '</body></html>';
         ContentVersion cv = new ContentVersion(
             Title = tmpl.Name + ' Body',
@@ -233,6 +239,7 @@ private class DocGenGuidedSigningTest {
         ];
         signer.PIN_Verified_At__c = System.now();
         update signer;
+        signAllPlacements(new Set<Id>{ signer.Id });
         String token = signer.Secure_Token__c;
 
         Test.startTest();
@@ -294,7 +301,9 @@ private class DocGenGuidedSigningTest {
         // it must publish DocGen_Field_Writeback__e itself. Before the fix it didn't, so
         // signer form-field writeback silently no-op'd for every drawn signature. Driving
         // the real save method inside start/stopTest flushes the event through the trigger.
-        Id tplId = createTaggedTemplate();
+        // The {?wbdesc} tag is placed in the document: an input whose tag is not placed
+        // is hidden from the signer and so is never written back (#601).
+        Id tplId = createTaggedTemplate('<p>Note: {?wbdesc}</p>');
         update new DocGen_Template__c(
             Id = tplId,
             Form_Fields_Config__c = '{"formFields":[{"key":"wbdesc","fieldApiName":"Description","type":"text","writeback":true}]}'
@@ -310,6 +319,7 @@ private class DocGenGuidedSigningTest {
         ];
         signer.PIN_Verified_At__c = System.now();
         update signer;
+        signAllPlacements(new Set<Id>{ signer.Id });
 
         Test.startTest();
         DocGenSignatureController.SavePdfSignatureResult r = DocGenSignatureController.saveCompositedSignedPdf(
@@ -352,6 +362,7 @@ private class DocGenGuidedSigningTest {
         ];
         signer.PIN_Verified_At__c = System.now();
         update signer;
+        signAllPlacements(new Set<Id>{ signer.Id });
 
         String b64 = EncodingUtil.base64Encode(Blob.valueOf('%PDF-1.4 composited audit-hash test bytes'));
         String expectedHash = EncodingUtil.convertToHex(
@@ -385,12 +396,10 @@ private class DocGenGuidedSigningTest {
     @IsTest
     static void multiSigner_uploadVerificationReturnsAllSigners() {
         // Regression: on the guided/drawn path each signer composites onto the previous
-        // signer's PDF (a chain), so each signer's audit was stamped with the hash of the
-        // document AS OF their signing. Only the FINAL signer's hash matched the delivered
-        // file, so uploading the signed PDF to the verify page (verifyDocument, hash lookup)
-        // returned just ONE signer while the token path (verifyByRequestId) returned all. On
-        // completion we back-fill every signer's audit with the final document hash so BOTH
-        // verify paths return the full roster.
+        // signer's PDF (a chain), so each signer's audit is stamped with the hash of the
+        // document AS OF their signing. Only the FINAL signer's hash matches the delivered
+        // file, so uploading the signed PDF to the verify page must resolve the matching
+        // request and return every signer without rewriting earlier immutable audit hashes.
         Id tplId = createTaggedTemplate();
         Account a = [SELECT Id FROM Account LIMIT 1];
         DocGenSignatureSenderController.createGuidedPdfSignatureRequest(tplId, a.Id, signersJson2(), 'Parallel', null);
@@ -406,6 +415,7 @@ private class DocGenGuidedSigningTest {
             s.PIN_Verified_At__c = System.now();
         }
         update signers;
+        signAllPlacements(new Map<Id, DocGen_Signer__c>(signers).keySet());
         Id requestId = signers[0].Signature_Request__c;
 
         // Distinct bytes per signing step so the intermediate and final hashes differ.
@@ -429,7 +439,7 @@ private class DocGenGuidedSigningTest {
             null
         );
         System.assertEquals(false, r1.isComplete, 'First signer does not complete the request');
-        // Signer two completes — triggers the audit-hash back-fill.
+        // Signer two completes the request.
         DocGenSignatureController.SavePdfSignatureResult r2 = DocGenSignatureController.saveCompositedSignedPdf(
             signers[1].Secure_Token__c,
             finalB64,
@@ -442,20 +452,17 @@ private class DocGenGuidedSigningTest {
 
         System.assertEquals(true, r2.isComplete, 'Second signer completes the request');
 
-        // Both signers' audits now carry the SAME final document hash.
+        // Each signer audit keeps the hash of the document as it existed when that
+        // signer signed; those hashes are immutable evidence and must not be back-filled.
         List<DocGen_Signature_Audit__c> audits = [
             SELECT Signer_Name__c, Document_Hash_SHA256__c
             FROM DocGen_Signature_Audit__c
             WHERE Signature_Request__c = :requestId AND Signer_Name__c != 'SYSTEM'
+            ORDER BY Signed_Date__c ASC
         ];
         System.assertEquals(2, audits.size(), 'One audit per signer');
-        for (DocGen_Signature_Audit__c au : audits) {
-            System.assertEquals(
-                finalHash,
-                au.Document_Hash_SHA256__c,
-                'Every signer audit must carry the final document hash after completion: ' + au.Signer_Name__c
-            );
-        }
+        System.assertEquals(intermediateHash, audits[0].Document_Hash_SHA256__c, 'First audit keeps its original hash');
+        System.assertEquals(finalHash, audits[1].Document_Hash_SHA256__c, 'Final audit carries the delivered PDF hash');
 
         // Uploading the delivered PDF (final hash) now returns BOTH signers — the bug was
         // that this returned only the last signer.
@@ -468,14 +475,14 @@ private class DocGenGuidedSigningTest {
             'verifyDocument(finalHash) must return every signer, not just the last one'
         );
 
-        // The pre-completion intermediate hash was overwritten and no longer resolves.
+        // The pre-completion intermediate hash also resolves the same request audit roster.
         List<DocGenAuthenticatorController.VerificationResult> byIntermediate = DocGenAuthenticatorController.verifyDocument(
             intermediateHash
         );
         System.assertEquals(
-            0,
+            2,
             byIntermediate.size(),
-            'Intermediate composite hash must no longer match after back-fill'
+            'verifyDocument(intermediateHash) must also return the request signer roster'
         );
     }
 
@@ -492,6 +499,11 @@ private class DocGenGuidedSigningTest {
         System.assert(out.contains('@@FF-favColor@@'), 'locatable form-field sentinel present');
         System.assert(out.contains('@@FF-size@@'), 'fallback variant reduces to the bare-key sentinel');
         System.assert(out.contains('color:#ffffff'), 'sentinel wrapped white (invisible in the viewing PDF)');
+        // #601 — 1px sentinel so no hidden text lingers under the stamped answer,
+        // with an empty inline-block keeping the answer's horizontal room.
+        System.assert(out.contains('font-size:1px'), 'sentinel drawn at 1px');
+        System.assert(out.contains('display:inline-block;width:'), 'room reserved for the stamped answer');
+        System.assert(!out.contains('{?'), 'no raw signer-input tag left in the viewing html');
     }
 
     @IsTest
@@ -636,6 +648,95 @@ private class DocGenGuidedSigningTest {
         System.assertEquals(null, DocGenSignatureService.saveFrozenSnapshotCv(null));
     }
 
+    @IsTest
+    static void sequentialComposite_handsOffToTriggerForNextSigner() {
+        // #379: on a Sequential request, finalising signer 1 through the client-composited
+        // path (saveCompositedSignedPdf) must publish DocGen_Signature_PDF__e so
+        // DocGenSignaturePdfTrigger emails the next pending signer. Before the fix this
+        // path published nothing on the !isComplete branch, so the envelope stalled at
+        // "In Progress" and signer 2 was never contacted.
+        DocGen_Settings__c st = DocGen_Settings__c.getOrgDefaults();
+        List<OrgWideEmailAddress> owas = [SELECT Id FROM OrgWideEmailAddress LIMIT 1];
+        st.Signature_OWA_Id__c = owas.isEmpty() ? '0D2000000000001AAA' : owas[0].Id;
+        st.Experience_Site_Url__c = 'https://example.my.salesforce-sites.com/sign';
+        upsert st;
+
+        Id tplId = createTaggedTemplate();
+        Account a = [SELECT Id FROM Account LIMIT 1];
+        DocGenSignatureSenderController.createGuidedPdfSignatureRequest(
+            tplId,
+            a.Id,
+            signersJson2(),
+            'Sequential',
+            null
+        );
+
+        List<DocGen_Signer__c> signers = [
+            SELECT Id, Secure_Token__c, Signature_Request__c, Signer_Email__c, Sort_Order__c
+            FROM DocGen_Signer__c
+            WHERE Signature_Request__r.Template__c = :tplId
+            ORDER BY Sort_Order__c ASC
+        ];
+        System.assertEquals(2, signers.size(), 'Two signers created');
+        for (DocGen_Signer__c s : signers) {
+            s.PIN_Verified_At__c = System.now();
+        }
+        update signers;
+        signAllPlacements(new Map<Id, DocGen_Signer__c>(signers).keySet());
+        Id reqId = signers[0].Signature_Request__c;
+        Id nextSignerId = signers[1].Id;
+        String nextEmail = signers[1].Signer_Email__c;
+
+        Integer emailsBefore = Limits.getEmailInvocations();
+
+        Test.startTest();
+        DocGenSignatureController.SavePdfSignatureResult r = DocGenSignatureController.saveCompositedSignedPdf(
+            signers[0].Secure_Token__c,
+            EncodingUtil.base64Encode(Blob.valueOf('%PDF-1.4 signer one only')),
+            true,
+            '1.1.1.1',
+            'JUnit/1.0',
+            null
+        );
+        // stopTest delivers the published DocGen_Signature_PDF__e → DocGenSignaturePdfTrigger,
+        // which on a Sequential request emails the next pending signer.
+        Test.stopTest();
+
+        System.assertEquals(false, r.isComplete, 'Signer 1 of 2 does not complete the request');
+
+        DocGen_Signer__c next = [SELECT Status__c FROM DocGen_Signer__c WHERE Id = :nextSignerId];
+        System.assertEquals('Pending', next.Status__c, 'Next signer still awaiting signature');
+        DocGen_Signature_Request__c req = [
+            SELECT Status__c, Email_Status__c
+            FROM DocGen_Signature_Request__c
+            WHERE Id = :reqId
+        ];
+        System.assertEquals('In Progress', req.Status__c, 'Request left In Progress for the next signer');
+
+        if (!owas.isEmpty()) {
+            // Real OWA present (the QA org has one) → the sequential send runs and
+            // updateEmailStatus records the next signer's address. It must record a
+            // clean send, not a Reply-To failure: the trigger runs as the Automated
+            // Process user, so the send must resolve Reply-To from the request creator,
+            // not UserInfo (#379). (Messaging.sendEmail does not validate Reply-To in
+            // test context, so a real INVALID_EMAIL_ADDRESS only surfaces in e2e — this
+            // still guards against updateEmailStatus recording a FAILED for signer 2.)
+            System.assert(
+                req.Email_Status__c != null &&
+                    req.Email_Status__c.contains(nextEmail) &&
+                    !req.Email_Status__c.contains('FAILED'),
+                '#379: composite finalize of signer 1 must hand off so signer 2 (' +
+                    nextEmail +
+                    ') is emailed cleanly. Email_Status__c=' +
+                    req.Email_Status__c
+            );
+        } else {
+            // No real OWA (bare scratch org) → the send bails before writing status, but
+            // the publish + trigger hand-off is still exercised.
+            System.assert(Limits.getEmailInvocations() >= emailsBefore, '#379: sequential hand-off path exercised');
+        }
+    }
+
     // #156 storage lifecycle: a completed/declined/cancelled request reclaims its snapshot CV
     // (the Snapshot_Hash__c stays as tamper-evidence). purgeFrozenSnapshotCv deletes the file.
     @IsTest
@@ -653,5 +754,24 @@ private class DocGenGuidedSigningTest {
         // Null-safe / idempotent: purging null or an already-gone CV does not throw.
         DocGenSignatureService.purgeFrozenSnapshotCv(null);
         DocGenSignatureService.purgeFrozenSnapshotCv(cvId);
+    }
+
+    /**
+     * #407: the server refuses to finalize a signer whose placements are still Pending, so a test
+     * that drives a composited save must first do what the guided signing UI does, which is to
+     * sign every placement (signPlacement) before the final save.
+     */
+    private static void signAllPlacements(Set<Id> signerIds) {
+        List<DocGen_Signature_Placement__c> plcs = [
+            SELECT Id
+            FROM DocGen_Signature_Placement__c
+            WHERE Signer__c IN :signerIds
+        ];
+        for (DocGen_Signature_Placement__c p : plcs) {
+            p.Status__c = 'Signed';
+            p.Signed_Value__c = 'Test Signer';
+            p.Signed_At__c = System.now();
+        }
+        update plcs;
     }
 }

@@ -114,11 +114,83 @@ public with sharing class DocGenBulkControllerTest {
     }
 
     @IsTest
+    static void validateRecordTypeNameDeveloperNameAndId() {
+        Schema.RecordTypeInfo accountType;
+        for (Schema.RecordTypeInfo typeInfo : Account.SObjectType.getDescribe().getRecordTypeInfos()) {
+            if (typeInfo.isAvailable() && !typeInfo.isMaster()) {
+                accountType = typeInfo;
+                break;
+            }
+        }
+        // Salesforce omits the Account.RecordType relationship when no Account types are configured.
+        // The standard relationship test below covers traversal in those orgs.
+        if (accountType == null)
+            return;
+
+        Account account = new Account(Name = 'Typed Account for Bulk Filter');
+        account.put('RecordTypeId', accountType.getRecordTypeId());
+        insert account;
+        String accountPredicate = 'Id = \'' + account.Id + '\' AND ';
+        String developerNameLiteral = '\'' + String.escapeSingleQuotes(accountType.getDeveloperName()) + '\'';
+        String recordTypeIdLiteral = '\'' + accountType.getRecordTypeId() + '\'';
+
+        Test.startTest();
+        Integer byName = DocGenBulkController.validateFilter(
+            'Account',
+            accountPredicate + 'RecordType.Name = \'' + String.escapeSingleQuotes(accountType.getName()) + '\''
+        );
+        Integer byDeveloperName = DocGenBulkController.validateFilter(
+            'Account',
+            accountPredicate + 'RecordType.DeveloperName = ' + developerNameLiteral
+        );
+        Integer byRecordTypeId = DocGenBulkController.validateFilter(
+            'Account',
+            accountPredicate + 'RecordTypeId = ' + recordTypeIdLiteral
+        );
+        Integer otherType = DocGenBulkController.validateFilter(
+            'Account',
+            accountPredicate + 'RecordType.DeveloperName = \'Unconfigured_Bulk_Test_Record_Type\''
+        );
+        Test.stopTest();
+
+        System.assertEquals(1, byName, 'The filter can use the record type label.');
+        System.assertEquals(1, byDeveloperName, 'The filter can use the record type developer name.');
+        System.assertEquals(1, byRecordTypeId, 'The equivalent direct field filter must still select the account.');
+        System.assertEquals(0, otherType, 'A developer name for a different type must exclude the account.');
+    }
+
+    @IsTest
+    static void validateStandardParentRelationshipWithUserMode() {
+        Account account = [SELECT Id FROM Account WHERE Name = 'Heap Test Account' LIMIT 1];
+        Account other = new Account(Name = 'Other Bulk Filter Account');
+        insert other;
+        insert new List<Contact>{
+            new Contact(LastName = 'Selected by Parent Filter', AccountId = account.Id),
+            new Contact(LastName = 'Excluded by Parent Filter', AccountId = other.Id)
+        };
+
+        Integer matches = DocGenBulkController.validateFilter('Contact', 'Account.Name = \'Heap Test Account\'');
+
+        System.assertEquals(1, matches, 'A standard lookup relationship must pass validation and filter in USER_MODE.');
+    }
+
+    @IsTest
+    static void validateFilterRejectsUnknownField() {
+        Boolean rejected = false;
+        try {
+            DocGenBulkController.validateFilter('Account', 'Unconfigured_Bulk_Test_Field__c = null');
+        } catch (AuraHandledException e) {
+            rejected = true;
+        }
+        System.assert(rejected, 'The filter must reject a field that does not exist on Account.');
+    }
+
+    @IsTest
     static void testAnalyzeJobSafe() {
         DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
 
         Test.startTest();
-        DocGenBulkController.JobAnalysis analysis = DocGenBulkController.analyzeJob(temp.Id, 10, 1, false);
+        DocGenBulkController.JobAnalysis analysis = DocGenBulkController.analyzeJob(temp.Id, 10, 1, false, false);
         Test.stopTest();
 
         System.assertNotEquals(null, analysis, 'Analysis should not be null');
@@ -140,7 +212,7 @@ public with sharing class DocGenBulkControllerTest {
         DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
 
         Test.startTest();
-        DocGenBulkController.JobAnalysis analysis = DocGenBulkController.analyzeJob(temp.Id, 10, 1, true);
+        DocGenBulkController.JobAnalysis analysis = DocGenBulkController.analyzeJob(temp.Id, 10, 1, true, false);
         Test.stopTest();
 
         System.assertNotEquals(null, analysis, 'Analysis should not be null');
@@ -159,7 +231,7 @@ public with sharing class DocGenBulkControllerTest {
         DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
 
         Test.startTest();
-        DocGenBulkController.JobAnalysis analysis = DocGenBulkController.analyzeJob(temp.Id, 100, 200, false);
+        DocGenBulkController.JobAnalysis analysis = DocGenBulkController.analyzeJob(temp.Id, 100, 200, false, false);
         Test.stopTest();
 
         System.assertNotEquals(null, analysis, 'Analysis should not be null');
@@ -189,10 +261,111 @@ public with sharing class DocGenBulkControllerTest {
         DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
 
         Test.startTest();
-        DocGenBulkController.JobAnalysis analysis = DocGenBulkController.analyzeJob(temp.Id, 60000, 1, false);
+        DocGenBulkController.JobAnalysis analysis = DocGenBulkController.analyzeJob(temp.Id, 60000, 1, false, false);
         Test.stopTest();
 
         System.assertEquals(false, analysis.canProceed, 'Should not proceed with >50k records');
+    }
+
+    // ── Duplex packet ceiling (#382) ──────────────────────────────────────
+    // A duplex Combined PDF assembles every record's PDF in one Queueable, so
+    // it has a hard record ceiling. analyzeJob must warn above ~250 and block
+    // above ~400 — and, unlike the heap estimate, this check depends only on
+    // record count, so it must fire even for a template with no Test Record.
+
+    @IsTest
+    static void analyzeJobDuplexSmallPacketIsOk() {
+        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        Test.startTest();
+        DocGenBulkController.JobAnalysis a = DocGenBulkController.analyzeJob(temp.Id, 50, 1, true, true);
+        Test.stopTest();
+        System.assertEquals(true, a.canProceed, '50 documents is well within the duplex ceiling');
+        System.assertEquals('ok', duplexItemStatus(a), 'Duplex Packet item should be ok');
+    }
+
+    @IsTest
+    static void analyzeJobDuplexLargePacketWarns() {
+        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        Test.startTest();
+        DocGenBulkController.JobAnalysis a = DocGenBulkController.analyzeJob(temp.Id, 300, 1, true, true);
+        Test.stopTest();
+        System.assertEquals(true, a.canProceed, '300 documents warns but does not block');
+        System.assertEquals('warning', duplexItemStatus(a), 'Duplex Packet item should warn at 300');
+    }
+
+    @IsTest
+    static void analyzeJobDuplexOversizePacketBlocks() {
+        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        Test.startTest();
+        DocGenBulkController.JobAnalysis a = DocGenBulkController.analyzeJob(temp.Id, 5000, 1, true, true);
+        Test.stopTest();
+        System.assertEquals(false, a.canProceed, '5000 documents exceeds the one-job duplex ceiling');
+        System.assertEquals('error', duplexItemStatus(a), 'Duplex Packet item should be an error at 5000');
+    }
+
+    @IsTest
+    static void analyzeJobDuplexCeilingFiresWithoutTestRecord() {
+        // The heap estimate is skipped when a template has no Test Record; the
+        // duplex ceiling must NOT be — a missing hard block is a trap.
+        DocGen_Template__c noTr = new DocGen_Template__c(
+            Name = 'DocGen Test Template No TR',
+            Base_Object_API__c = 'Account',
+            Type__c = 'HTML',
+            Output_Format__c = 'PDF',
+            Query_Config__c = 'Name'
+        );
+        Database.insert(noTr, AccessLevel.SYSTEM_MODE);
+
+        Test.startTest();
+        DocGenBulkController.JobAnalysis a = DocGenBulkController.analyzeJob(noTr.Id, 5000, 1, true, true);
+        Test.stopTest();
+
+        System.assertEquals(false, a.canProceed, 'The duplex ceiling must block even without a Test Record');
+        System.assertEquals('error', duplexItemStatus(a), 'Duplex Packet error item must be present');
+    }
+
+    @IsTest
+    static void analyzeJobNonDuplexMergeHasNoDuplexItem() {
+        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        Test.startTest();
+        DocGenBulkController.JobAnalysis a = DocGenBulkController.analyzeJob(temp.Id, 300, 1, true, false);
+        Test.stopTest();
+        System.assertEquals(null, duplexItemStatus(a), 'A non-duplex merge job carries no Duplex Packet item');
+    }
+
+    @IsTest
+    static void duplexPacketMaxDocsScalesInverselyWithDocumentSize() {
+        // #382 — the ceiling is driven by output size, not record count. A
+        // lightweight text document packs the full 400; a branded template with
+        // a logo + embedded font (~180 KB/doc) tops out near 60.
+        System.assertEquals(400, DocGenBulkController.duplexPacketMaxDocs(null), 'no measurement → count-based cap');
+        System.assertEquals(400, DocGenBulkController.duplexPacketMaxDocs(0L), 'zero bytes → count-based cap');
+        System.assertEquals(
+            400,
+            DocGenBulkController.duplexPacketMaxDocs(8000L),
+            'a light 8 KB document → the full cap'
+        );
+
+        Integer heavy = DocGenBulkController.duplexPacketMaxDocs(180000L);
+        System.assert(heavy > 20 && heavy < 90, 'a 180 KB branded document should cap near 60, got ' + heavy);
+
+        Integer huge = DocGenBulkController.duplexPacketMaxDocs(1500000L);
+        System.assert(huge < 10, 'a 1.5 MB document should cap in single digits, got ' + huge);
+
+        // Monotonic: bigger documents never allow more of them.
+        System.assert(
+            DocGenBulkController.duplexPacketMaxDocs(50000L) >= DocGenBulkController.duplexPacketMaxDocs(120000L),
+            'the cap must not increase as per-document size grows'
+        );
+    }
+
+    private static String duplexItemStatus(DocGenBulkController.JobAnalysis a) {
+        for (DocGenBulkController.AnalysisItem it : a.items) {
+            if (it.label == 'Duplex Packet') {
+                return it.status;
+            }
+        }
+        return null;
     }
 
     @IsTest
@@ -200,7 +373,7 @@ public with sharing class DocGenBulkControllerTest {
         DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
 
         Test.startTest();
-        Id jobId = DocGenBulkController.submitJob(temp.Id, 'Name != null', 'Test Job', true, 10, false, null);
+        Id jobId = DocGenBulkController.submitJob(temp.Id, 'Name != null', 'Test Job', true, 10, false, null, null);
         Test.stopTest();
 
         System.assertNotEquals(null, jobId, 'Job ID should be returned');
@@ -208,5 +381,116 @@ public with sharing class DocGenBulkControllerTest {
         // In tests, the job might transition to Processing/Failed immediately
         System.assertNotEquals(null, job.Status__c, 'Job status should be populated');
         System.assertEquals('Test Job', job.Label__c, 'Job label should match');
+    }
+
+    // ── #535: standard relationship paths in the Step 2 record filter ──
+
+    @IsTest
+    static void testValidateFilterAcceptsStandardRelationshipPath() {
+        Test.startTest();
+        // Owner → OwnerId: a standard lookup on every Account, so this needs no org setup
+        Integer count = DocGenBulkController.validateFilter('Account', 'Owner.Name != null AND Name LIKE \'Heap%\'');
+        Test.stopTest();
+
+        System.assertEquals(1, count, 'Owner.Name must be accepted as a standard relationship path');
+    }
+
+    @IsTest
+    static void testValidateFilterRecordTypePath() {
+        Boolean hasRecordTypes = Schema.SObjectType.Account.fields.getMap().containsKey('recordtypeid');
+        String message;
+        Integer count;
+        Test.startTest();
+        try {
+            count = DocGenBulkController.validateFilter(
+                'Account',
+                'RecordType.DeveloperName != null OR RecordType.Name = null'
+            );
+        } catch (AuraHandledException e) {
+            message = e.getMessage();
+        }
+        Test.stopTest();
+
+        if (hasRecordTypes) {
+            System.assertEquals(null, message, 'RecordType.* must validate when Account has Record Types: ' + message);
+            System.assert(count >= 1, 'Every Account matches the either/or condition');
+        } else {
+            System.assertNotEquals(null, message, 'No RecordTypeId field — the filter cannot run');
+            System.assert(message.contains('no Record Types'), 'Error should explain why: ' + message);
+        }
+    }
+
+    @IsTest
+    static void testValidateFilterWithoutSpacesAroundOperator() {
+        Test.startTest();
+        Integer count = DocGenBulkController.validateFilter('Account', 'Name=\'Heap Test Account\'');
+        Test.stopTest();
+
+        System.assertEquals(1, count, 'A condition with no spaces round = must validate');
+    }
+
+    @IsTest
+    static void testValidateFilterStillRejectsUnknownField() {
+        String message;
+        Test.startTest();
+        try {
+            DocGenBulkController.validateFilter('Account', 'NotARealRel.Name = \'x\'');
+        } catch (AuraHandledException e) {
+            message = e.getMessage();
+        }
+        Test.stopTest();
+
+        System.assertNotEquals(null, message, 'An unknown relationship must still be rejected');
+        System.assert(message.contains('Invalid field in filter condition'), 'Unexpected message: ' + message);
+    }
+
+    @IsTest
+    static void testValidateFilterReportsMalformedValue() {
+        String message;
+        Test.startTest();
+        try {
+            // A wrong-length Id is a SOQL error. (A 15/18-char placeholder such as
+            // '012XXXXXXXXXXXX' is syntactically valid and simply matches 0 rows.)
+            DocGenBulkController.validateFilter('Account', 'OwnerId = \'abc\'');
+        } catch (AuraHandledException e) {
+            message = e.getMessage();
+        }
+        Test.stopTest();
+
+        System.assertNotEquals(null, message, 'An invalid Id literal must fail validation');
+        System.assert(message.contains('could not be run'), 'SOQL errors should be explained: ' + message);
+    }
+
+    @IsTest
+    static void testIsAllowedFieldPath() {
+        Map<String, Schema.SObjectField> fm = Schema.SObjectType.Contact.fields.getMap();
+        System.assert(DocGenBulkController.isAllowedFieldPath('LastName', fm), 'Direct field');
+        System.assert(DocGenBulkController.isAllowedFieldPath('Account.Name', fm), 'Account → AccountId');
+        System.assert(
+            DocGenBulkController.isAllowedFieldPath('Owner.Profile.Name', fm),
+            'Multi-hop, first hop OwnerId'
+        );
+        System.assert(!DocGenBulkController.isAllowedFieldPath('Account', fm), 'Bare relationship name is not a field');
+        System.assert(!DocGenBulkController.isAllowedFieldPath('Bogus.Name', fm), 'Unknown relationship');
+        System.assert(!DocGenBulkController.isAllowedFieldPath('Bogus__r.Name', fm), 'Unknown custom relationship');
+        System.assert(!DocGenBulkController.isAllowedFieldPath(null, fm), 'Null token');
+    }
+
+    @IsTest
+    static void testSortedChildIdsWhereAcceptsStandardRelationship() {
+        Account acc = [SELECT Id FROM Account WHERE Name = 'Heap Test Account' LIMIT 1];
+        insert new Contact(LastName = 'Rel535', AccountId = acc.Id);
+
+        Test.startTest();
+        List<Id> ids = DocGenController.getSortedChildIds(
+            'Contact',
+            'AccountId',
+            acc.Id,
+            'LastName ASC',
+            'Account.Name = \'Heap Test Account\''
+        );
+        Test.stopTest();
+
+        System.assertEquals(1, ids.size(), 'DocGenController WHERE validator shares the #535 allowlist');
     }
 }

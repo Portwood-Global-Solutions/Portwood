@@ -19,6 +19,7 @@ public with sharing class DocGenBulkController {
                 'Base_Object_API__c',
                 'Description__c',
                 'Output_Format__c',
+                'Type__c',
                 'Query_Config__c',
                 'Test_Record_Id__c',
                 'Category__c',
@@ -47,6 +48,7 @@ public with sharing class DocGenBulkController {
                 Base_Object_API__c,
                 Description__c,
                 Output_Format__c,
+                Type__c,
                 Query_Config__c,
                 Test_Record_Id__c,
                 Category__c,
@@ -76,23 +78,54 @@ public with sharing class DocGenBulkController {
         if (String.isBlank(objectName)) {
             return 0;
         }
-        // Allowlist validation: object verified against Schema.getGlobalDescribe()
-        SObjectType objType = Schema.getGlobalDescribe().get(objectName);
-        if (objType == null) {
-            throw DocGenService.ahe('Invalid or inaccessible object.');
+        return countMatchingRecords(objectName, condition, null);
+    }
+
+    /**
+     * Returns true when a WHERE-clause token names a field on the object described by
+     * fieldMap, either directly (Name, RecordTypeId) or as a relationship path whose first
+     * hop is a lookup on that object:
+     *   - custom relationships:   My_Lookup__r.Name  → My_Lookup__c
+     *   - standard relationships: RecordType.DeveloperName → RecordTypeId,
+     *                             Owner.Name → OwnerId, Account.Name → AccountId (#535)
+     * Shared by the bulk filter validator and DocGenController's WHERE validator so the
+     * two allowlists stay identical. Mirrors the standard-relationship rule the ORDER BY
+     * validators already apply.
+     */
+    public static Boolean isAllowedFieldPath(String token, Map<String, Schema.SObjectField> fieldMap) {
+        if (String.isBlank(token) || fieldMap == null) {
+            return false;
         }
-        String sanitizedCondition = sanitizeCondition(condition);
-        // Allowlist validation: WHERE clause field names verified against Schema.describeSObjects() field map
-        if (String.isNotBlank(sanitizedCondition)) {
-            Map<String, Schema.SObjectField> fieldMap = objType.getDescribe().fields.getMap();
-            validateWhereClauseFields(sanitizedCondition, fieldMap);
+        Boolean isPath = token.contains('.');
+        String baseField = (isPath ? token.substringBefore('.') : token).toLowerCase();
+        if (fieldMap.containsKey(baseField)) {
+            return true;
         }
-        String query = 'SELECT Count() FROM ' + String.escapeSingleQuotes(objectName);
-        if (String.isNotBlank(sanitizedCondition)) {
-            query += ' WHERE ' + sanitizedCondition;
+        // Custom relationship traversal: My_Lookup__r → My_Lookup__c
+        if (baseField.endsWith('__r') && fieldMap.containsKey(baseField.removeEnd('__r') + '__c')) {
+            return true;
         }
-        // CxSAST: SOQL injection mitigated by Schema allowlist validation on object + WHERE field names verified against Schema.describeSObjects() field map + keyword blocklist + USER_MODE
-        return Database.countQuery(query, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection — object allowlist-validated against Schema.getGlobalDescribe(); condition fields allowlist-validated against Schema field map; USER_MODE enforced
+        // Standard relationship traversal: RecordType → RecordTypeId. Only for dotted paths,
+        // and only when the matching ...Id field really is a lookup.
+        if (isPath) {
+            Schema.SObjectField idField = fieldMap.get(baseField + 'id');
+            if (idField != null && idField.getDescribe().getType() == Schema.DisplayType.REFERENCE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Error text for a filter token that failed isAllowedFieldPath. Adds a hint when the
+     * token targets Record Types on an object that has none (no RecordTypeId field).
+     */
+    public static String invalidFieldMessage(String prefix, String token, Map<String, Schema.SObjectField> fieldMap) {
+        String msg = prefix + token;
+        if (token != null && token.toLowerCase().startsWith('recordtype') && !fieldMap.containsKey('recordtypeid')) {
+            msg += '. This object has no Record Types, so it cannot be filtered by Record Type.';
+        }
+        return msg;
     }
 
     /**
@@ -104,8 +137,9 @@ public with sharing class DocGenBulkController {
     private static void validateWhereClauseFields(String whereClause, Map<String, Schema.SObjectField> fieldMap) {
         // Strip quoted string literals so they don't confuse the tokenizer
         String stripped = whereClause.replaceAll('\'[^\']*\'', '\'\'');
-        // Tokenize on whitespace and parentheses
-        List<String> tokens = stripped.split('[\\s(),]+');
+        // Tokenize on whitespace, parentheses, commas and comparison operators — so
+        // RecordTypeId='012…' (no spaces round the operator) yields the field token on its own
+        List<String> tokens = stripped.split('[\\s(),=<>!]+');
         // SOQL operators and keywords to skip
         Set<String> skipTokens = new Set<String>{
             '=',
@@ -171,31 +205,86 @@ public with sharing class DocGenBulkController {
                 continue;
             }
             // This looks like a field name — allowlist validate against Schema
-            String baseField = t.contains('.') ? t.split('\\.')[0].toLowerCase() : t.toLowerCase();
-            if (!fieldMap.containsKey(baseField)) {
-                // Try __r -> __c for custom relationship traversals
-                String asLookup = baseField.endsWith('__r')
-                    ? baseField.substring(0, baseField.length() - 3) + '__c'
-                    : baseField;
-                if (!fieldMap.containsKey(asLookup)) {
-                    throw DocGenService.ahe('Invalid field in filter condition: ' + t);
-                }
+            if (!isAllowedFieldPath(t, fieldMap)) {
+                throw DocGenService.ahe(invalidFieldMessage('Invalid field in filter condition: ', t, fieldMap));
             }
+        }
+    }
+
+    /** Validates the selection the Bulk Generation screen will submit. */
+    @AuraEnabled
+    public static Integer validateTemplateFilter(Id templateId, String condition) {
+        try {
+            DocGenFlsGuard.assertAccessible(
+                DocGen_Template__c.sObjectType,
+                new Set<String>{ 'Base_Object_API__c', 'Record_Filter__c' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation */
+            List<DocGen_Template__c> templates = [
+                SELECT Base_Object_API__c, Record_Filter__c
+                FROM DocGen_Template__c
+                WHERE Id = :templateId
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ];
+            if (templates.isEmpty()) {
+                throw new DocGenException('Template not found.');
+            }
+            DocGen_Template__c template = templates[0];
+            return countMatchingRecords(template.Base_Object_API__c, condition, template.Record_Filter__c);
+        } catch (DocGenException e) {
+            throw DocGenService.ahe(e);
+        }
+    }
+
+    private static Integer countMatchingRecords(String objectName, String condition, String templateFilter) {
+        SObjectType objectType = String.isBlank(objectName) ? null : Schema.getGlobalDescribe().get(objectName);
+        if (objectType == null) {
+            throw DocGenService.ahe('Invalid or inaccessible object.');
+        }
+        try {
+            String whereClause = DocGenBulkCondition.combineRouted(objectName, condition, templateFilter);
+            // Filters without a sub-select keep the field allowlist they have always had;
+            // sub-select filters were validated field by field by the parser (#600).
+            if (
+                String.isNotBlank(condition) &&
+                !DocGenBulkCondition.hasSubquery(condition) &&
+                !DocGenBulkCondition.hasSubquery(templateFilter)
+            ) {
+                validateWhereClauseFields(condition, objectType.getDescribe().fields.getMap());
+            }
+            String query = 'SELECT Count() FROM ' + objectType.getDescribe().getName();
+            if (String.isNotBlank(whereClause)) {
+                query += ' WHERE ' + whereClause;
+            }
+            return Database.countQuery(query, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection - Schema object name, parsed filter, user-mode query
+        } catch (QueryException e) {
+            throw DocGenService.ahe(e, 'The filter condition could not be run');
+        } catch (DocGenException e) {
+            throw DocGenService.ahe(e);
         }
     }
 
     /**
      * Sanitization of dynamic WHERE conditions to prevent SOQL injection.
      * Two layers: (1) keyword blocklist rejects structural SOQL/DML keywords,
-     * (2) caller performs allowlist validation of field names against Schema describe.
+     * (2) the related-record picker validates field names against Schema describe.
      */
     public static String sanitizeCondition(String condition) {
+        try {
+            return sanitizeConditionInternal(condition);
+        } catch (DocGenException e) {
+            throw DocGenService.ahe(e);
+        }
+    }
+
+    public static String sanitizeConditionInternal(String condition) {
         if (String.isBlank(condition)) {
             return condition;
         }
         // Reject dangerous characters (statement termination, comments)
         if (condition.contains(';') || condition.contains('--') || condition.contains('/*')) {
-            throw DocGenService.ahe('Invalid filter condition.');
+            throw new DocGenException('Invalid filter condition.');
         }
         // Normalize whitespace for keyword matching (tabs, newlines, multiple spaces -> single space)
         String normalized = condition.replaceAll('\\s+', ' ').toUpperCase().trim();
@@ -218,7 +307,7 @@ public with sharing class DocGenBulkController {
         };
         for (String keyword : disallowed) {
             if (normalized.contains(keyword)) {
-                throw DocGenService.ahe('Invalid filter condition.');
+                throw new DocGenException('Invalid filter condition.');
             }
         }
         return condition;
@@ -254,13 +343,9 @@ public with sharing class DocGenBulkController {
      * sortable, and check what follows a relationship hop rather than only the
      * token before the dot.
      *
-     * Injection defense is an ALLOWLIST OF CHARACTERS, not a keyword blocklist like
-     * sanitizeCondition(). An ORDER BY clause needs only field paths, commas,
-     * spaces and the ASC/DESC/NULLS/FIRST/LAST keywords — quotes, parentheses,
-     * semicolons and comment markers have no legitimate use here, so rejecting
-     * every character outside that alphabet leaves nothing to keep ahead of. Every
-     * field path is then resolved through Schema describe, so an unknown field is
-     * an error at submit time rather than a batch that dies in start().
+     * Accepts only characters used by field paths, commas, spaces, and sort
+     * keywords. Each path is resolved against Schema describe so an unknown
+     * field fails at submit time.
      *
      * @param objectName The base SObject the bulk query runs against
      * @param sortOrder Author-supplied clause, with or without a leading "ORDER BY"
@@ -529,10 +614,19 @@ public with sharing class DocGenBulkController {
      * @param recordCount Total number of records to be processed
      * @param batchSize Records per batch execution
      * @param mergePdf Whether merge mode is enabled
+     * @param duplexPadding Whether Combined-PDF duplex padding is on (#382) — its
+     *        merge renders a PDF per record and stitches them, which has a much
+     *        lower record ceiling than the HTML-concatenation merge.
      * @return JobAnalysis with per-check results and overall verdict
      */
     @AuraEnabled
-    public static JobAnalysis analyzeJob(Id templateId, Integer recordCount, Integer batchSize, Boolean mergePdf) {
+    public static JobAnalysis analyzeJob(
+        Id templateId,
+        Integer recordCount,
+        Integer batchSize,
+        Boolean mergePdf,
+        Boolean duplexPadding
+    ) {
         // canProceed gates the Run button and is reserved for HARD blockers only —
         // conditions no batch size or record set can work around (unsupported
         // template/mode combination, or the platform's own QueryLocator ceiling).
@@ -676,6 +770,86 @@ public with sharing class DocGenBulkController {
             }
             analysis.items.add(countItem);
 
+            // --- 3b. Duplex packet ceiling (#382) ---
+            // A duplex packet renders a PDF per record and assembles them ALL in
+            // one Queueable (12 MB async heap). The real ceiling is driven by
+            // output SIZE, not record count — a lightweight text document packs
+            // ~400, a branded template with a logo and an embedded font
+            // (~180 KB/doc) fails near 60. When the template has a Test Record we
+            // render one and size the ceiling to it; otherwise we fall back to a
+            // conservative record-count cap. This runs unconditionally — it must
+            // NOT sit behind the Test_Record_Id__c gate below, or a template with
+            // no test record gets no block at all.
+            if (isMerge && duplexPadding == true) {
+                AnalysisItem dItem = new AnalysisItem();
+                dItem.label = 'Duplex Packet';
+                dItem.estimated = recordCount;
+
+                Integer maxDocs = 400; // count-based fallback / absolute cap
+                Long perDocBytes = null;
+                if (String.isNotBlank(temp.Test_Record_Id__c)) {
+                    try {
+                        // Estimate the per-document size from ONE HTML render — never a
+                        // real Blob.toPdf here. analyzeJob is @AuraEnabled and runs
+                        // synchronously in the panel request; Blob.toPdf is the heaviest,
+                        // most OOM-prone step and its LimitException can be uncatchable,
+                        // which would take the whole pre-flight panel down. The HTML
+                        // output length is a safe over-estimate of the PDF byte size
+                        // (base64 fonts/images inflate the HTML more than the PDF), and
+                        // over-estimating only tightens the ceiling (#382).
+                        String oneDocHtml = DocGenService.generateHtmlForRecord(
+                            templateId,
+                            temp.Test_Record_Id__c,
+                            null
+                        );
+                        perDocBytes = (oneDocHtml == null) ? null : (Long) oneDocHtml.length();
+                        oneDocHtml = null;
+                        maxDocs = duplexPacketMaxDocs(perDocBytes);
+                    } catch (Exception e) {
+                        // A heap failure rendering ONE record is itself a signal the
+                        // template is heavy — cap hard rather than fall back to 400.
+                        String m = (e.getMessage() == null) ? '' : e.getMessage().toLowerCase();
+                        maxDocs = m.contains('heap') ? 50 : 400;
+                    }
+                }
+                Integer warnDocs = Math.max(1, (Integer) (maxDocs * 0.65));
+                dItem.limitVal = maxDocs;
+                String sizeNote = (perDocBytes != null)
+                    ? ' (~' + ((Integer) (perDocBytes / 1024)) + ' KB per document)'
+                    : '';
+
+                if (recordCount > maxDocs) {
+                    dItem.status = 'error';
+                    dItem.message =
+                        recordCount +
+                        ' documents' +
+                        sizeNote +
+                        ' — a duplex packet is assembled in one job, and this template tops out near ' +
+                        maxDocs +
+                        '. Turn off Duplex Padding, switch to Individual Files, or narrow the filter.';
+                    analysis.canProceed = false;
+                } else if (recordCount > warnDocs) {
+                    dItem.status = 'warning';
+                    dItem.message =
+                        recordCount +
+                        ' documents' +
+                        sizeNote +
+                        ' — large duplex packet, near this template\'s ~' +
+                        maxDocs +
+                        ' ceiling. If assembly fails, run Individual Files or split the filter.';
+                } else {
+                    dItem.status = 'ok';
+                    dItem.message =
+                        recordCount +
+                        ' documents' +
+                        sizeNote +
+                        ' — within the duplex packet limit (~' +
+                        maxDocs +
+                        ').';
+                }
+                analysis.items.add(dItem);
+            }
+
             // --- 4. Heap estimation ---
             if (isMerge && isFillablePdfTemplate) {
                 AnalysisItem heapItem = new AnalysisItem();
@@ -695,8 +869,9 @@ public with sharing class DocGenBulkController {
                     // Merge Queueable only reads back saved HTML snippets, not full generation heap
                     Long snippetBytes = html.length() * 2; // UTF-16
 
-                    if (isMerge) {
+                    if (isMerge && duplexPadding != true) {
                         // Merge heap: Queueable reads all HTML snippets + concatenates + Blob.toPdf()
+                        // (Duplex packets are sized by the unconditional 3b check above.)
                         AnalysisItem heapItem = new AnalysisItem();
                         heapItem.label = 'Merge Heap';
                         heapItem.limitVal = 12;
@@ -800,6 +975,32 @@ public with sharing class DocGenBulkController {
     }
 
     /**
+     * The largest duplex packet this template can assemble in one Queueable,
+     * from the size of one document (#382). The merge job holds the whole packet
+     * as a hex string inside the 12 MB async heap; ~11 MB is the safe budget
+     * after GC variance. The merged output is smaller than the sum of the parts
+     * (font deduplication, structural overlap), so the peak works out near ~1.2x
+     * a part per document.
+     *
+     * `perDocBytes` is the HTML-render length, not a real PDF size — analyzeJob
+     * must not run Blob.toPdf synchronously (see caller). The HTML length is a
+     * conservative over-estimate of the PDF (base64 fonts/images weigh more in
+     * the HTML), so the ceiling errs toward blocking a borderline packet rather
+     * than letting the batch OOM. Never returns above 400 (the count-based cap
+     * that's been load-tested) or below 1.
+     */
+    @TestVisible
+    private static Integer duplexPacketMaxDocs(Long perDocBytes) {
+        if (perDocBytes == null || perDocBytes <= 0) {
+            return 400;
+        }
+        Long budgetBytes = 11L * 1024 * 1024;
+        Long peakPerDoc = (perDocBytes * 12) / 10;
+        Integer bySize = (Integer) (budgetBytes / peakPerDoc);
+        return Math.max(1, Math.min(400, bySize));
+    }
+
+    /**
      * Counts the number of SOQL queries needed per record based on the query config format.
      */
     private static Integer countQueriesPerRecord(String queryConfig) {
@@ -867,7 +1068,7 @@ public with sharing class DocGenBulkController {
     // Keep for backward compatibility — delegates to analyzeJob
     @AuraEnabled
     public static HeapEstimate estimateHeapUsage(Id templateId, Integer recordCount) {
-        JobAnalysis analysis = analyzeJob(templateId, recordCount, 1, true);
+        JobAnalysis analysis = analyzeJob(templateId, recordCount, 1, true, false);
         HeapEstimate estimate = new HeapEstimate();
         for (AnalysisItem item : analysis.items) {
             if (item.label == 'Merge Heap') {
@@ -890,6 +1091,284 @@ public with sharing class DocGenBulkController {
         public String message;
     }
 
+    @AuraEnabled
+    public static ReportSelection previewReport(Id templateId, Id reportId) {
+        try {
+            return resolveReportSelection(templateId, reportId);
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Could not preview report records.');
+        }
+    }
+
+    @AuraEnabled
+    public static Id submitReportJob(
+        Id templateId,
+        Id reportId,
+        Integer expectedCount,
+        Boolean allowTruncatedReport,
+        String jobLabel,
+        Boolean mergePdf,
+        Integer batchSize,
+        Boolean mergeOnly,
+        String sortOrder,
+        Boolean duplexPadding
+    ) {
+        try {
+            String reportCondition = confirmedReportCondition(
+                templateId,
+                reportId,
+                expectedCount,
+                allowTruncatedReport
+            );
+            return submitJobInternal(
+                templateId,
+                reportCondition,
+                jobLabel,
+                mergePdf,
+                batchSize,
+                mergeOnly,
+                sortOrder,
+                duplexPadding,
+                true
+            );
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error starting bulk generation from the report.');
+        }
+    }
+
+    private static String confirmedReportCondition(
+        Id templateId,
+        Id reportId,
+        Integer expectedCount,
+        Boolean allowTruncatedReport
+    ) {
+        ReportSelection selection = resolveReportSelection(templateId, reportId);
+        if (selection.truncated && allowTruncatedReport != true) {
+            throw new DocGenException('Preview the report and confirm that you want to use its first 2,000 rows.');
+        }
+        if (selection.eligibleCount == 0 || selection.eligibleCount != expectedCount) {
+            throw new DocGenException('The eligible record count changed. Preview the report again before running.');
+        }
+        return selection.condition;
+    }
+
+    @AuraEnabled
+    public static Id submitBrowserReportJob(
+        Id templateId,
+        Id reportId,
+        Integer expectedCount,
+        Boolean allowTruncatedReport,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder,
+        Boolean duplexPadding
+    ) {
+        return submitBrowserReportJobWithIndividualFiles(
+            templateId,
+            reportId,
+            expectedCount,
+            allowTruncatedReport,
+            jobLabel,
+            batchSize,
+            sortOrder,
+            duplexPadding,
+            false
+        );
+    }
+
+    /** #740 — report-sourced browser merge that can also keep each record's PDF. */
+    @AuraEnabled
+    public static Id submitBrowserReportJobWithIndividualFiles(
+        Id templateId,
+        Id reportId,
+        Integer expectedCount,
+        Boolean allowTruncatedReport,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean keepIndividualFiles
+    ) {
+        try {
+            String condition = confirmedReportCondition(templateId, reportId, expectedCount, allowTruncatedReport);
+            return DocGenBrowserPdf.submit(
+                templateId,
+                condition,
+                jobLabel,
+                batchSize,
+                sortOrder,
+                duplexPadding,
+                keepIndividualFiles
+            );
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error starting browser PDF generation from the report.');
+        }
+    }
+
+    /**
+     * Catchable report entry point for Flow. Resolves a saved report into the same
+     * `Id IN (...)` condition the Bulk Generation screen uses. A Flow has no preview
+     * step, so it runs against the report's current results instead of a confirmed
+     * count, and a report over 2,000 rows needs an explicit opt-in. Throws
+     * DocGenException, never AuraHandledException, so the Flow action can report it.
+     */
+    public static String reportConditionInternal(Id templateId, Id reportId, Boolean allowTruncatedReport) {
+        // Running a report after uncommitted DML makes Flow fault the whole interview
+        // ("Invocable action released connection with pendingDML"), which bypasses the
+        // action's Error Message output. Refuse first, while the error is still catchable.
+        if (Limits.getDmlStatements() > 0) {
+            throw new DocGenException(
+                'A report cannot run after this Flow transaction has created, updated or deleted records. ' +
+                    'Run Generate Bulk Documents before those elements, or in a separate transaction such ' +
+                    'as a scheduled path.'
+            );
+        }
+        ReportSelection selection = resolveReportSelection(templateId, reportId);
+        if (selection.truncated && allowTruncatedReport != true) {
+            throw new DocGenException(
+                'The report returned more than 2,000 rows. Narrow its filters, or set Allow Truncated Report ' +
+                'to True to generate from the first 2,000 rows.'
+            );
+        }
+        if (String.isBlank(selection.condition) || selection.eligibleCount == 0) {
+            throw new DocGenException('The report has no records this template can generate.');
+        }
+        return selection.condition;
+    }
+
+    /**
+     * Catchable server-side submit for a report-sourced Flow job. Marks the job as
+     * report-based so a Print-Ready Packet retries with a smaller batch when it hits
+     * the SOQL query limit, as it does from the Bulk Generation screen.
+     */
+    public static Id submitReportJobInternal(
+        Id templateId,
+        String reportCondition,
+        String jobLabel,
+        Boolean mergePdf,
+        Integer batchSize,
+        Boolean mergeOnly,
+        String sortOrder,
+        Boolean duplexPadding
+    ) {
+        return submitJobInternal(
+            templateId,
+            reportCondition,
+            jobLabel,
+            mergePdf,
+            batchSize,
+            mergeOnly,
+            sortOrder,
+            duplexPadding,
+            true
+        );
+    }
+
+    public class ReportSelection {
+        private String condition;
+        @AuraEnabled
+        public Integer eligibleCount = 0;
+        @AuraEnabled
+        public Boolean truncated = false;
+    }
+
+    private static final Integer MAX_REPORT_ROWS = 2000;
+
+    private static ReportSelection resolveReportSelection(Id templateId, Id reportId) {
+        if (templateId == null || reportId == null || reportId.getSObjectType() != Report.SObjectType) {
+            throw new DocGenException('Select a template and a saved Salesforce report.');
+        }
+        String baseObject = templateBaseObject(templateId);
+        Schema.SObjectType baseType = Schema.getGlobalDescribe().get(baseObject);
+        if (baseType == null) {
+            throw new DocGenException('The template base object is invalid.');
+        }
+
+        Reports.ReportDescribeResult description = Reports.ReportManager.describeReport(reportId);
+        if (description.getReportMetadata().getReportFormat() != Reports.ReportFormat.TABULAR) {
+            throw new DocGenException('Select a tabular report for bulk generation.');
+        }
+        Reports.ReportResults results = Reports.ReportManager.runReport(reportId, true);
+
+        List<String> columns = results.getReportMetadata().getDetailColumns();
+        Map<String, Reports.DetailColumn> columnInfo = results.getReportExtendedMetadata().getDetailColumnInfo();
+        List<Integer> idColumns = new List<Integer>();
+        for (Integer index = 0; index < columns.size(); index++) {
+            Reports.DetailColumn column = columnInfo.get(columns[index]);
+            if (column != null && column.getDataType() == Reports.ColumnDataType.ID_DATA) {
+                idColumns.add(index);
+            }
+        }
+        String idHelp = 'Add the ' + baseObject + ' record ID column to the report and save it.';
+        if (idColumns.isEmpty()) {
+            throw new DocGenException(idHelp);
+        }
+
+        ReportSelection selection = new ReportSelection();
+        selection.truncated = results.getAllData() != true;
+        Reports.ReportFact detail = results.getFactMap().get('T!T');
+        if (!(detail instanceof Reports.ReportFactWithDetails)) {
+            return selection;
+        }
+        List<Reports.ReportDetailRow> rows = ((Reports.ReportFactWithDetails) detail).getRows();
+        selection.truncated = selection.truncated || rows.size() > MAX_REPORT_ROWS;
+        if (rows.isEmpty()) {
+            return selection;
+        }
+        Set<Id> recordIds = matchingReportIds(rows, idColumns, baseType, idHelp);
+
+        // The batch already persists and combines a WHERE condition with the template
+        // audience filter. Only typed Salesforce IDs returned by the report enter it.
+        List<String> literals = new List<String>();
+        for (Id recordId : recordIds) {
+            literals.add('\'' + String.valueOf(recordId) + '\'');
+        }
+        selection.condition = 'Id IN (' + String.join(literals, ',') + ')';
+        String eligibleCondition = DocGenBatch.andTemplateFilter(templateId, baseObject, selection.condition);
+        selection.eligibleCount = Database.countQuery(
+            'SELECT COUNT() FROM ' + baseType.getDescribe().getName() + ' WHERE ' + eligibleCondition,
+            AccessLevel.USER_MODE
+        );
+        return selection;
+    }
+
+    private static Set<Id> matchingReportIds(
+        List<Reports.ReportDetailRow> rows,
+        List<Integer> idColumns,
+        Schema.SObjectType baseType,
+        String idHelp
+    ) {
+        Set<Id> matchedIds;
+        Integer rowLimit = Math.min(rows.size(), MAX_REPORT_ROWS);
+        for (Integer columnIndex : idColumns) {
+            Set<Id> candidateIds = new Set<Id>();
+            for (Integer rowIndex = 0; rowIndex < rowLimit; rowIndex++) {
+                Object value = rows[rowIndex].getDataCells()[columnIndex].getValue();
+                if (value == null || String.isBlank(String.valueOf(value))) {
+                    continue;
+                }
+                Id recordId = (Id) String.valueOf(value);
+                if (recordId.getSObjectType() != baseType) {
+                    candidateIds.clear();
+                    break;
+                }
+                candidateIds.add(recordId);
+            }
+            if (!candidateIds.isEmpty()) {
+                if (matchedIds != null && matchedIds != candidateIds) {
+                    throw new DocGenException(
+                        'The report has multiple matching record ID columns. Keep one and preview again.'
+                    );
+                }
+                matchedIds = candidateIds;
+            }
+        }
+        if (matchedIds == null) {
+            throw new DocGenException(idHelp);
+        }
+        return matchedIds;
+    }
+
     /**
      * Submits a bulk document generation job for async processing.
      * @param templateId The Portwood template record ID
@@ -899,6 +1378,8 @@ public with sharing class DocGenBulkController {
      * @param batchSize Number of records per batch execution (1-200)
      * @param mergeOnly Whether to only generate merged PDF without individual files
      * @param sortOrder Optional SOQL ORDER BY clause controlling processing (and merged page) order
+     * @param duplexPadding Combined-PDF only (#382): when true, each odd-length document gets a
+     *        blank page before the merge so it starts on the front of a sheet. Null = off.
      * @return The DocGen_Job__c record ID
      */
     @AuraEnabled
@@ -909,15 +1390,257 @@ public with sharing class DocGenBulkController {
         Boolean mergePdf,
         Integer batchSize,
         Boolean mergeOnly,
-        String sortOrder
+        String sortOrder,
+        Boolean duplexPadding
     ) {
         // The LWC boundary, and the ONLY place AuraHandledException may be raised.
         try {
-            return submitJobInternal(templateId, condition, jobLabel, mergePdf, batchSize, mergeOnly, sortOrder);
+            return submitJobInternal(
+                templateId,
+                condition,
+                jobLabel,
+                mergePdf,
+                batchSize,
+                mergeOnly,
+                sortOrder,
+                duplexPadding
+            );
         } catch (Exception e) {
             throw DocGenService.ahe(e, 'Error starting bulk generation job.');
         }
     }
+
+    /** Generates private PDF sources whose exact versions are combined in the browser. */
+    @AuraEnabled
+    public static Id submitBrowserMergeJob(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder
+    ) {
+        return submitBrowserMergeJobWithPadding(templateId, condition, jobLabel, batchSize, sortOrder, false);
+    }
+
+    @AuraEnabled
+    public static Id submitBrowserMergeJobWithPadding(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder,
+        Boolean duplexPadding
+    ) {
+        return submitBrowserMergeJobWithIndividualFiles(
+            templateId,
+            condition,
+            jobLabel,
+            batchSize,
+            sortOrder,
+            duplexPadding,
+            false
+        );
+    }
+
+    /**
+     * #740 — Browser merge, optionally also keeping each record's PDF on that record and
+     * in the job's Files. One job, one render per record.
+     */
+    @AuraEnabled
+    public static Id submitBrowserMergeJobWithIndividualFiles(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean keepIndividualFiles
+    ) {
+        try {
+            return submitBrowserMergeJobInternal(
+                templateId,
+                condition,
+                jobLabel,
+                batchSize,
+                sortOrder,
+                duplexPadding,
+                keepIndividualFiles
+            );
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error starting browser PDF generation.');
+        }
+    }
+
+    /** Catchable entry point for Flow and other package-internal callers. */
+    public static Id submitBrowserMergeJobInternal(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder
+    ) {
+        return submitBrowserMergeJobInternal(templateId, condition, jobLabel, batchSize, sortOrder, false);
+    }
+
+    public static Id submitBrowserMergeJobInternal(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder,
+        Boolean duplexPadding
+    ) {
+        return submitBrowserMergeJobInternal(
+            templateId,
+            condition,
+            jobLabel,
+            batchSize,
+            sortOrder,
+            duplexPadding,
+            false
+        );
+    }
+
+    public static Id submitBrowserMergeJobInternal(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean keepIndividualFiles
+    ) {
+        return DocGenBrowserPdf.submit(
+            templateId,
+            condition,
+            jobLabel,
+            batchSize,
+            sortOrder,
+            duplexPadding,
+            keepIndividualFiles
+        );
+    }
+
+    @AuraEnabled
+    public static Id retryBrowserMergeJob(Id jobId) {
+        try {
+            return DocGenBrowserPdf.retry(jobId);
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error retrying browser PDF generation.');
+        }
+    }
+
+    @AuraEnabled
+    public static String getBrowserMergeDownloadUrl(Id jobId) {
+        try {
+            return DocGenBrowserPdf.downloadUrl(jobId);
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error opening the bulk PDF download.');
+        }
+    }
+
+    /**
+     * Cancels a running bulk job. Allowed for the job's owner or creator and for
+     * Portwood administrators. See DocGenJobCancel for how each step stops.
+     * @param jobId The DocGen_Job__c to cancel
+     */
+    @AuraEnabled
+    public static void cancelJob(Id jobId) {
+        try {
+            DocGenJobCancel.cancel(jobId);
+        } catch (Exception e) {
+            throw DocGenService.ahe(e);
+        }
+    }
+
+    /**
+     * Whether the current user can cancel other people's jobs (a Portwood administrator).
+     * The UI uses it to show Cancel on jobs the user did not start; cancelJob re-checks.
+     */
+    @AuraEnabled(cacheable=true)
+    public static Boolean canCancelAnyJob() {
+        return DocGenBrowserPdf.isAdministrator();
+    }
+
+    /** What the current user can do with one job right now. */
+    public class JobActions {
+        @AuraEnabled
+        public String status;
+        @AuraEnabled
+        public Boolean isRunning = false;
+        @AuraEnabled
+        public Boolean isBrowserMerge = false;
+        @AuraEnabled
+        public Boolean canCancel = false;
+        @AuraEnabled
+        public Boolean downloadReady = false;
+        @AuraEnabled
+        public Boolean retryReady = false;
+    }
+
+    /**
+     * The actions for one job, for the job record page: download the merged PDF,
+     * retry missing PDFs, or cancel. Download and retry stay owner-only, as on
+     * the Bulk Generation screen.
+     * @param jobId The DocGen_Job__c record ID
+     */
+    @AuraEnabled
+    public static JobActions getJobActions(Id jobId) {
+        try {
+            /* code-analyzer-suppress ApexFlsViolation */
+            List<DocGen_Job__c> jobs = [
+                SELECT
+                    OwnerId,
+                    CreatedById,
+                    Status__c,
+                    Parent_Record_Id__c,
+                    Browser_Merge__c,
+                    Total_Records__c,
+                    Success_Count__c,
+                    Error_Count__c
+                FROM DocGen_Job__c
+                WHERE Id = :jobId
+                WITH USER_MODE
+                LIMIT 1
+            ];
+            JobActions actions = new JobActions();
+            if (jobs.isEmpty()) {
+                return actions;
+            }
+            DocGen_Job__c job = jobs[0];
+            Id userId = UserInfo.getUserId();
+            Integer total = job.Total_Records__c == null ? 0 : job.Total_Records__c.intValue();
+            Integer success = job.Success_Count__c == null ? 0 : job.Success_Count__c.intValue();
+            Integer errors = job.Error_Count__c == null ? 0 : job.Error_Count__c.intValue();
+            actions.status = job.Status__c;
+            actions.isRunning = !FINISHED_JOB_STATUSES.contains(job.Status__c);
+            actions.isBrowserMerge = job.Browser_Merge__c == true;
+            actions.canCancel = DocGenJobCancel.canCancel(job);
+            Boolean owner = actions.isBrowserMerge && job.OwnerId == userId;
+            actions.downloadReady =
+                owner &&
+                job.Status__c == 'Completed' &&
+                total > 0 &&
+                success == total &&
+                errors == 0;
+            actions.retryReady =
+                owner &&
+                job.CreatedById == userId &&
+                total > 0 &&
+                (job.Status__c == 'Failed' ||
+                job.Status__c == 'Completed with Errors');
+            return actions;
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error reading the job.');
+        }
+    }
+
+    private static final Set<String> FINISHED_JOB_STATUSES = new Set<String>{
+        'Completed',
+        'Completed with Errors',
+        'Failed',
+        DocGenJobCancel.CANCELLED
+    };
 
     /**
      * The same work, throwing a CATCHABLE exception.
@@ -946,7 +1669,7 @@ public with sharing class DocGenBulkController {
         Integer batchSize,
         Boolean mergeOnly
     ) {
-        return submitJobInternal(templateId, condition, jobLabel, mergePdf, batchSize, mergeOnly, null);
+        return submitJobInternal(templateId, condition, jobLabel, mergePdf, batchSize, mergeOnly, null, null);
     }
 
     /**
@@ -962,7 +1685,49 @@ public with sharing class DocGenBulkController {
         Boolean mergeOnly,
         String sortOrder
     ) {
+        return submitJobInternal(templateId, condition, jobLabel, mergePdf, batchSize, mergeOnly, sortOrder, null);
+    }
+
+    /**
+     * As above, with Combined-PDF duplex padding (#382).
+     */
+    public static Id submitJobInternal(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Boolean mergePdf,
+        Integer batchSize,
+        Boolean mergeOnly,
+        String sortOrder,
+        Boolean duplexPadding
+    ) {
+        return submitJobInternal(
+            templateId,
+            condition,
+            jobLabel,
+            mergePdf,
+            batchSize,
+            mergeOnly,
+            sortOrder,
+            duplexPadding,
+            false
+        );
+    }
+
+    private static Id submitJobInternal(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Boolean mergePdf,
+        Integer batchSize,
+        Boolean mergeOnly,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean fromReport
+    ) {
         try {
+            // #718 — an .html file can only be downloaded from the record page.
+            DocGenService.assertTemplateNotHtmlOutput(templateId);
             Boolean isMergeOnly = (mergeOnly == true);
             Boolean isMergeMode = (mergePdf == true) || isMergeOnly;
             if (isMergeMode && isFillablePdfTemplate(templateId)) {
@@ -991,13 +1756,24 @@ public with sharing class DocGenBulkController {
                 ? null
                 : normalizeSortOrder(templateBaseObject(templateId), sortOrder);
 
+            // Duplex padding (#382) only applies to a Combined PDF; it is
+            // meaningless on an Individual-Files job, so it's dropped there
+            // rather than errored.
+            Boolean safeDuplex = isMergeMode && duplexPadding == true;
+
+            // #542/#600 — check the selection DocGenBatch.start() will run (job condition and
+            // the template's Record Filter together) here, so a filter it would reject fails
+            // at submit instead of leaving a job that never leaves Processing.
+            assertBulkSelectionValid(templateId, condition);
+
             // 1. Create Job Record
             DocGen_Job__c job = new DocGen_Job__c(
                 Template__c = templateId,
                 Query_Condition__c = condition,
                 Status__c = 'Queued',
                 Merge_Only__c = isMergeOnly,
-                Sort_Order__c = safeSortOrder
+                Sort_Order__c = safeSortOrder,
+                Duplex_Padding__c = safeDuplex
             );
             if (String.isNotBlank(jobLabel)) {
                 job.Label__c = jobLabel;
@@ -1017,7 +1793,8 @@ public with sharing class DocGenBulkController {
                     'Status__c',
                     'Merge_Only__c',
                     'Label__c',
-                    'Sort_Order__c'
+                    'Sort_Order__c',
+                    'Duplex_Padding__c'
                 }
             );
             /* code-analyzer-suppress ApexFlsViolation */
@@ -1026,6 +1803,9 @@ public with sharing class DocGenBulkController {
             // 2. Run Batch — user-configurable batch size (default 1, max 200)
             Integer size = (batchSize != null && batchSize >= 1 && batchSize <= 200) ? batchSize : 1;
             DocGenBatch batch = new DocGenBatch(job.Id, isMergeMode, isMergeOnly);
+            if (fromReport && isMergeOnly) {
+                batch.setReportMergeBatchSize(size);
+            }
             Database.executeBatch(batch, size);
 
             return job.Id;
@@ -1037,10 +1817,34 @@ public with sharing class DocGenBulkController {
 
     /**
      * The SObject a template runs against — the schema a sort clause is validated
-     * against. Queried only when a sort order was actually supplied, so the common
-     * unsorted job pays nothing for it.
+     * against and Flow uses to combine a condition with explicit record IDs.
      */
-    private static String templateBaseObject(Id templateId) {
+    private static void assertBulkSelectionValid(Id templateId, String condition) {
+        if (templateId == null) {
+            return;
+        }
+        DocGenFlsGuard.assertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{ 'Base_Object_API__c', 'Record_Filter__c' }
+        );
+        /* code-analyzer-suppress ApexFlsViolation */
+        List<DocGen_Template__c> templates = [
+            SELECT Base_Object_API__c, Record_Filter__c
+            FROM DocGen_Template__c
+            WHERE Id = :templateId
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        if (!templates.isEmpty()) {
+            DocGenBulkCondition.combineRouted(
+                templates[0].Base_Object_API__c,
+                condition,
+                templates[0].Record_Filter__c
+            );
+        }
+    }
+
+    public static String templateBaseObject(Id templateId) {
         if (templateId == null) {
             return null;
         }
@@ -1114,11 +1918,35 @@ public with sharing class DocGenBulkController {
     public static DocGen_Job__c getJobStatus(Id jobId) {
         DocGenFlsGuard.assertAccessible(
             DocGen_Job__c.sObjectType,
-            new Set<String>{ 'Name', 'Status__c', 'Success_Count__c', 'Error_Count__c', 'Total_Records__c' }
+            new Set<String>{
+                'Name',
+                'OwnerId',
+                'CreatedById',
+                'Status__c',
+                'Success_Count__c',
+                'Error_Count__c',
+                'Total_Records__c',
+                'Error_Log__c',
+                'Browser_Merge__c',
+                'Parent_Record_Id__c'
+            }
         );
         /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Job__c> jsRecords = [
-            SELECT Id, Name, Status__c, Success_Count__c, Error_Count__c, Total_Records__c
+            SELECT
+                Id,
+                Name,
+                OwnerId,
+                CreatedById,
+                Status__c,
+                Success_Count__c,
+                Error_Count__c,
+                Total_Records__c,
+                Error_Log__c,
+                Browser_Merge__c,
+                Parent_Record_Id__c,
+                Template__r.Type__c,
+                Template__r.Output_Format__c
             FROM DocGen_Job__c
             WHERE Id = :jobId
             WITH SYSTEM_MODE
@@ -1136,13 +1964,17 @@ public with sharing class DocGenBulkController {
             DocGen_Job__c.sObjectType,
             new Set<String>{
                 'Name',
+                'OwnerId',
+                'CreatedById',
+                'Browser_Merge__c',
                 'Label__c',
                 'Status__c',
                 'Success_Count__c',
                 'Error_Count__c',
                 'Total_Records__c',
                 'CreatedDate',
-                'Template__c'
+                'Template__c',
+                'Parent_Record_Id__c'
             }
         );
         /* code-analyzer-suppress ApexFlsViolation */
@@ -1150,13 +1982,18 @@ public with sharing class DocGenBulkController {
             SELECT
                 Id,
                 Name,
+                OwnerId,
+                CreatedById,
+                Browser_Merge__c,
                 Label__c,
                 Status__c,
                 Success_Count__c,
                 Error_Count__c,
                 Total_Records__c,
                 CreatedDate,
+                Parent_Record_Id__c,
                 Template__r.Name,
+                Template__r.Type__c,
                 Template__r.Output_Format__c
             FROM DocGen_Job__c
             WITH SYSTEM_MODE
@@ -1193,7 +2030,12 @@ public with sharing class DocGenBulkController {
 
         // Query the same records the batch processed
         String recQuery = 'SELECT Id FROM ' + String.escapeSingleQuotes(baseObject);
-        String condition = sanitizeCondition(job.Query_Condition__c);
+        String condition;
+        try {
+            condition = DocGenBulkCondition.combineRouted(baseObject, job.Query_Condition__c, null);
+        } catch (DocGenException e) {
+            throw DocGenService.ahe(e);
+        }
         if (String.isNotBlank(condition)) {
             recQuery += ' WHERE ' + condition;
         }

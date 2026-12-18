@@ -51,8 +51,9 @@ import { check, skip, suiteResult, SEVERITY } from '../lib/report.mjs';
 import { visibilityWaiver, isForbidden } from '../lib/field-policy.mjs';
 import { launch, login, openRecord, inPage, HIT_TEST } from '../lib/browser.mjs';
 import { runAnonymous, debugMap } from '../lib/sf.mjs';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = new URL('../../../force-app/main/default/', import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL('../../../force-app/main/default/', import.meta.url));
 
 /** The prefix every seeded record carries. Cleanup keys off exactly this. */
 const PFX = 'ZZQA';

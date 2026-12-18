@@ -1,0 +1,9 @@
+<design:component label="Portwood Template Editor">
+    <sfdc:objects>
+        <sfdc:object>DocGen_Template__c</sfdc:object>
+    </sfdc:objects>
+    <design:supportedFormFactors>
+        <design:supportedFormFactor type="Large" />
+        <design:supportedFormFactor type="Small" />
+    </design:supportedFormFactors>
+</design:component>

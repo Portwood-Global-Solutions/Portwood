@@ -96,6 +96,7 @@ report says so out loud.
 | `merge-tags`     | yes          | Every merge-tag syntax and modifier, and the edge cases around them                                                                          |
 | `flow-actions`   | yes          | Every `@InvocableMethod` and the managed-package visibility rules Flow depends on                                                            |
 | `output-formats` | yes          | PDF/DOCX/PPTX/XLSX generation produces genuinely valid files, including the giant-query path                                                 |
+| `async-save`     | yes          | Two Save & Downloads on one record at once each get the PDF their own queued job saved (#664); polls for the queueables                      |
 | `ui-designer`    | yes          | The existing `ui-smoke.mjs` behavioural assertions, folded in                                                                                |
 | `ui-admin`       | yes          | Every button, tab and input in the admin UI outside the designer                                                                             |
 | `ui-runner`      | yes          | The end-user components: runner, bulk runner, signature sender                                                                               |
