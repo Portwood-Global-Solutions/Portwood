@@ -22,6 +22,8 @@ Edit labels or mappings under **Fillable Fields** and use **Save Mapping**. If y
 
 Portwood reads actual PDF form fields; it does not recognize a printed blank line as a field. Standard AcroForm PDFs are the intended format. XFA-only, encrypted, or unusual forms may need a different source file.
 
+A PDF with no form fields, such as one with only typed text or merge tags, is rejected at upload with **PDF has no fillable fields**, and the file is not saved. Add form fields in a PDF editor and upload it again, or use a Word or HTML template for a document with merge tags.
+
 Generated fields remain editable unless you turn on flattening.
 
 Bulk generation supports these templates as **Individual Files**. Combined-PDF modes are not supported for fillable PDF templates.
@@ -48,6 +50,6 @@ If you want only the values with no boxes, draw the boxes as part of each form f
 
 - **Generation stops with a message about compressed object streams.** The PDF stores its pages in a compressed form that Portwood cannot rewrite. Upload the same PDF again as a new version, then generate again. Or turn off **Flatten PDF on generation** for this template.
 - **The option is missing.** Check that **Type** is **PDF**. If it still does not appear, you lack edit access to the **Flatten PDF on Generation** field. The **DocGen_Admin** permission set includes it; an admin using a custom permission set must grant access to that field.
-- **A value is missing.** Check that the field is mapped under **Fillable Fields** and that the record has a value. Unmapped fields keep their original appearance.
+- **A value is missing.** Check that the field is mapped under **Fillable Fields** and that the record has a value. Explicitly mapped fields clear to blank (or unchecked) when the Salesforce value is null or empty so template sample text is never carried over, while unmapped fields keep their original text and appearance.
 
 Try the [unfilled service acceptance form](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/docs/knowledgebase/examples/acceptance/acceptance-form.pdf) with the Account **Name** field. Compare your result with the [flattened sample](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/docs/knowledgebase/examples/acceptance/flattened-acceptance.pdf). Both display in a PDF reader. Only the source contains an editable Name widget.

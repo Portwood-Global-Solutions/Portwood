@@ -26,6 +26,21 @@ Completed or cancelled requests do not offer the same resend/revoke actions. If 
 
 An administrator can turn on **Allow Typed Signatures Only** in **Portwood → Signatures** for the whole org, or on an individual template. When enabled, signers type signatures and initials; the draw pad and its Clear button are hidden. The org setting still applies when the template setting is off. Both settings are off by default.
 
+#### Set the consent text
+
+Before signing, every signer ticks a box next to a consent statement. By default it reads: "I agree to sign this document electronically. I understand that my typed name constitutes my legal electronic signature, and I consent to conducting this transaction electronically."
+
+You can replace that statement, for example with your legal team's wording:
+
+- **For the whole org:** an administrator enters it under **Signer Consent Text** in **Portwood → Signatures** and saves. Saving needs the **Customize Application** permission; the new text reaches signing pages within a minute. An administrator can also edit it in **Setup → Custom Metadata Types → Portwood Signature Consent → Org_Default**.
+- **For one template:** enter **Signer Consent Text** in the template's signature settings. It replaces the org statement for that template's requests.
+
+Portwood uses the template's statement if it has one, then the org statement, then the built-in one. A request covering several templates uses the statement of its main template. A PDF sent without a template uses the org statement.
+
+The statement is shown as plain text, so any HTML in it appears as typed. If the statement changes while someone is signing, they see the new statement and tick the box again before they can finish. The statement each signer agreed to is saved on their signature audit record, where it can't be changed, and printed on the certificate.
+
+The built-in statement says "typed name". If your signers draw their signatures, consider wording that also covers a drawn signature.
+
 #### Set expiration and reminders
 
 An administrator sets the default in **Portwood → Signatures**. A send can override expiration within the supported **1–365 day** range. A later change to the org default does not rewrite the signing window on a request already sent.
@@ -43,3 +58,9 @@ Open **Files** on the related record and inspect the signed PDF. Guided signing 
 An image merged into an ordinary document is not a completed Portwood signing request and does not create the same signing audit trail.
 
 On **Recent requests**, **Resend** and **Revoke** appear beside **View** for **Sent** and **In Progress**. Revocation still takes effect if no Org-Wide Email Address is configured. Check email status before assuming anyone received the notice. Declined recipients can also receive it if they have not signed.
+
+#### Manage requests on a record page
+
+In Lightning App Builder, add **Portwood Signature Requests** to a record page. A user with **Portwood Admin** can view the latest 100 requests for that record and resend or revoke active requests.
+
+Choose **Correct email** next to an unsigned signer to replace a mistyped address. Confirm the new address before saving. Portwood replaces the signing link, resets email verification, and records the previous address, new address, acting user, and timestamp in **Portwood Signer Email Changes**. An email already delivered cannot be recalled. A later signer on a sequential request gets their new link when their turn arrives. If the signer already completed a signature field, revoke and recreate the request to avoid carrying over that person's entry.

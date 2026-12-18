@@ -11,6 +11,11 @@ public without sharing class DocGenSignatureController {
     private static final Integer PIN_EXPIRATION_MINUTES = 10;
     private static final Integer MAX_PIN_ATTEMPTS = 3;
 
+    // #617 — what signPlacement stores for a drawn Full/Initials mark. The image itself
+    // lives only in the signer's browser until the composited PDF is saved, so this value
+    // is a marker, never text to print on the document.
+    public static final String DRAWN_MARKER = 'Signed (drawn)';
+
     // #576 — large documents. The signing page used to move the whole PDF through ONE
     // Visualforce remoting call in each direction, so a document failed against the
     // remoting limits (15 MB response, a few MB request) — and the signer only found out
@@ -154,30 +159,100 @@ public without sharing class DocGenSignatureController {
         return unsignedCount > 0 ? INCOMPLETE_SIGNATURE_FIELDS_MESSAGE : null;
     }
 
+    private class DmlFailure {
+        String detail;
+        String clientMessage;
+        String operation;
+        Id recordId;
+    }
+
+    private class DmlRollbackException extends Exception {
+        public DmlFailure failure;
+    }
+
+    @TestVisible
+    private static String formatSignerDmlMessage(List<String> adminMessages) {
+        return adminMessages == null || adminMessages.isEmpty()
+            ? 'Your signature could not be saved. Please try again or contact the sender.'
+            : 'Your signature could not be saved: ' + String.join(adminMessages, '; ');
+    }
+
+    private static DmlFailure inspectDmlFailure(Database.SaveResult saveResult, String operation, Id recordId) {
+        if (saveResult != null && saveResult.isSuccess()) {
+            return null;
+        }
+        List<String> details = new List<String>();
+        List<String> adminMessages = new List<String>();
+        if (saveResult != null) {
+            for (Database.Error err : saveResult.getErrors()) {
+                String errMsg = err.getMessage();
+                details.add(String.valueOf(err.getStatusCode()) + ': ' + errMsg);
+                // Only surface admin-authored custom validation / Flow Custom Error text to external signers;
+                // all technical DML errors stay masked behind the safe generic message while full detail is logged.
+                if (
+                    err.getStatusCode() == StatusCode.FIELD_CUSTOM_VALIDATION_EXCEPTION &&
+                    String.isNotBlank(errMsg) &&
+                    !adminMessages.contains(errMsg)
+                ) {
+                    adminMessages.add(errMsg);
+                }
+            }
+        }
+        DmlFailure failure = new DmlFailure();
+        failure.operation = operation;
+        failure.recordId = recordId;
+        failure.detail = details.isEmpty() ? 'No database error detail was returned.' : String.join(details, '; ');
+        failure.clientMessage = formatSignerDmlMessage(adminMessages);
+        return failure;
+    }
+
+    private static void logDmlFailure(DmlFailure failure) {
+        if (failure == null) {
+            return;
+        }
+        System.debug(
+            LoggingLevel.ERROR,
+            'Portwood: ' + failure.operation + ' failed for ' + failure.recordId + ': ' + failure.detail
+        );
+        DocGenErrorLogger.Entry entry = new DocGenErrorLogger.Entry();
+        entry.context = 'Signature Finalize';
+        entry.operation = failure.operation;
+        entry.recordId = failure.recordId == null ? null : String.valueOf(failure.recordId);
+        entry.message = failure.detail;
+        DocGenErrorLogger.log(entry);
+    }
+
+    private static void checkDml(Database.SaveResult saveResult, String operation, Id recordId) {
+        DmlFailure failure = inspectDmlFailure(saveResult, operation, recordId);
+        if (failure == null) {
+            return;
+        }
+        DmlRollbackException ex = new DmlRollbackException(failure.clientMessage);
+        ex.failure = failure;
+        throw ex;
+    }
+
+    private static String handleDmlRollback(Savepoint sp, DmlRollbackException dmlEx) {
+        Database.rollback(sp);
+        logDmlFailure(dmlEx.failure);
+        return dmlEx.failure.clientMessage;
+    }
+
     /**
      * Partial-success DML does not throw. Convert a failed SaveResult into a
      * visible signing error and record the diagnostic instead of continuing with
      * inconsistent signer/request/placement state.
      */
     private static void requireDmlSuccess(Database.SaveResult saveResult, String operation, Id recordId) {
-        if (saveResult != null && saveResult.isSuccess()) {
+        DmlFailure failure = inspectDmlFailure(saveResult, operation, recordId);
+        if (failure == null) {
             return;
         }
-        List<String> details = new List<String>();
-        if (saveResult != null) {
-            for (Database.Error err : saveResult.getErrors()) {
-                details.add(String.valueOf(err.getStatusCode()) + ': ' + err.getMessage());
-            }
-        }
-        String detail = details.isEmpty() ? 'No database error detail was returned.' : String.join(details, '; ');
-        System.debug(LoggingLevel.ERROR, 'Portwood: ' + operation + ' failed for ' + recordId + ': ' + detail);
-        DocGenErrorLogger.Entry entry = new DocGenErrorLogger.Entry();
-        entry.context = 'Signature Finalize';
-        entry.operation = operation;
-        entry.recordId = recordId == null ? null : String.valueOf(recordId);
-        entry.message = detail;
-        DocGenErrorLogger.log(entry);
-        throw new AuraHandledException('Your signature could not be saved. Please try again or contact the sender.');
+        logDmlFailure(failure);
+        AuraHandledException ex = new AuraHandledException(failure.clientMessage);
+        // Without setMessage, VF Remoting / Apex callers see "Script-thrown exception".
+        ex.setMessage(failure.clientMessage);
+        throw ex;
     }
 
     public class SignatureInitResponse {
@@ -218,6 +293,14 @@ public without sharing class DocGenSignatureController {
         public Boolean showDecline;
         @AuraEnabled
         public Boolean typeOnly;
+        // #719 — the consent sentence to show next to the checkbox (template, else
+        // org default, else the built-in label) and its SHA-256 fingerprint. The page
+        // sends the fingerprint to verifyConsentText before saving, so the audit
+        // records the text the signer actually saw. Render as plain text only.
+        @AuraEnabled
+        public String consentText;
+        @AuraEnabled
+        public String consentHash;
         // Signer form fields to render during e-signing. PUBLIC-SAFE projection
         // only — {key,label,type,required,choices}. The writeback flags and the
         // base-object field API names from the template config are deliberately
@@ -344,6 +427,28 @@ public without sharing class DocGenSignatureController {
         List<DocGenFieldWritebackService.FormFieldDef> defs = DocGenFieldWritebackService.parseConfig(
             DocGenFieldWritebackService.requestConfig(reqs[0])
         );
+        // #601 — a signer may only answer the inputs they own; any other signer's
+        // keys in the payload are dropped by validateAndClean, so answers can never
+        // overwrite each other. Required-ness is likewise enforced only on own inputs.
+        if (!defs.isEmpty()) {
+            Set<String> placed = DocGenFieldWritebackService.placedKeys(requestId, defs);
+            defs = DocGenFieldWritebackService.defsForSigner(
+                defs,
+                DocGenFieldWritebackService.loadSignersInOrder(requestId),
+                signerId
+            );
+            if (placed != null && placed.contains(DocGenFieldWritebackService.PLACEMENT_UNKNOWN)) {
+                // The frozen document exists but could not be read here (e.g. not enough
+                // heap alongside the signed PDF). Never block signing on an input the page
+                // may have hidden: skip required inputs absent from the payload.
+                defs = keepSubmittedOrOptional(defs, formFieldJson);
+            } else {
+                // Same rule the signing page was served by: unplaced inputs were hidden,
+                // so they are neither required nor saved. Null (no frozen document)
+                // keeps every input, exactly as the page showed them.
+                defs = DocGenFieldWritebackService.shownDefs(defs, placed);
+            }
+        }
         // validateAndClean enforces required + coerces + drops unknown keys, and
         // returns null when there are no configured form fields.
         Map<String, Object> clean = DocGenFieldWritebackService.validateAndClean(defs, formFieldJson);
@@ -356,11 +461,34 @@ public without sharing class DocGenSignatureController {
         // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Update").
         DocGenFlsGuard.guestAssertUpdateable(signerUpd, new Set<String>{ 'Field_Data_Json__c' });
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-        requireDmlSuccess(
-            Database.update(signerUpd, false, AccessLevel.SYSTEM_MODE),
-            'Save signer form fields',
-            signerId
-        );
+        checkDml(Database.update(signerUpd, false, AccessLevel.SYSTEM_MODE), 'Save signer form fields', signerId);
+    }
+
+    // Inputs that are optional, or whose key the signing page submitted. Used only when
+    // placement is unknown, so a required input the page hid can never block signing.
+    @TestVisible
+    private static List<DocGenFieldWritebackService.FormFieldDef> keepSubmittedOrOptional(
+        List<DocGenFieldWritebackService.FormFieldDef> defs,
+        String formFieldJson
+    ) {
+        Set<String> submitted = new Set<String>();
+        if (String.isNotBlank(formFieldJson)) {
+            try {
+                Object parsed = JSON.deserializeUntyped(formFieldJson);
+                if (parsed instanceof Map<String, Object>) {
+                    submitted = ((Map<String, Object>) parsed).keySet();
+                }
+            } catch (Exception e) {
+                return defs; // validateAndClean reports the malformed payload
+            }
+        }
+        List<DocGenFieldWritebackService.FormFieldDef> kept = new List<DocGenFieldWritebackService.FormFieldDef>();
+        for (DocGenFieldWritebackService.FormFieldDef def : defs) {
+            if (!def.required || submitted.contains(def.key)) {
+                kept.add(def);
+            }
+        }
+        return kept;
     }
 
     /**
@@ -463,6 +591,7 @@ public without sharing class DocGenSignatureController {
             DocGen_Signature_Request__c.sObjectType,
             new Set<String>{ 'Form_Fields_Snapshot__c' }
         );
+        assertConsentTextReadable();
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signer__c> signers = [
             SELECT
@@ -488,7 +617,8 @@ public without sharing class DocGenSignatureController {
                 Signature_Request__r.Template__r.Form_Fields_Config__c,
                 Signature_Request__r.Form_Fields_Snapshot__c,
                 Signature_Request__r.Template__r.Hide_Signer_Decline__c,
-                Signature_Request__r.Template__r.Signature_Type_Only__c
+                Signature_Request__r.Template__r.Signature_Type_Only__c,
+                Signature_Request__r.Template__r.Signer_Consent_Text__c
             FROM DocGen_Signer__c
             WHERE Secure_Token__c = :token
             WITH SYSTEM_MODE
@@ -538,6 +668,7 @@ public without sharing class DocGenSignatureController {
                 Related_Record_Id__c,
                 Template__c,
                 Template__r.Signature_Type_Only__c,
+                Template__r.Signer_Consent_Text__c,
                 CreatedDate,
                 Expires_At__c
             FROM DocGen_Signature_Request__c
@@ -904,6 +1035,7 @@ public without sharing class DocGenSignatureController {
             parentReq.Template__r.Hide_Signer_Decline__c == true;
         res.showDecline = !orgHidesDecline && !templateHidesDecline;
         res.typeOnly = requiresTypedSignature(parentReq);
+        applyConsentText(res, parentReq.Template__r?.Signer_Consent_Text__c);
 
         // Count total and signed signers
         // SYSTEM_MODE required: guest profile has no Portwood CRUD by design; access is gated by token-bound lookup. See DocGenSignatureGuestSecurity for the security model.
@@ -964,11 +1096,31 @@ public without sharing class DocGenSignatureController {
         // Signer form fields (public-safe projection — key/label/type/required/choices
         // only). The writeback flags + base-field API names from the config never
         // leave the server; the writeback allowlist is re-derived at completion.
+        // #601 — only the inputs THIS signer owns (assigned role / position, else the
+        // first signer), each pre-filled with the related record's current value of its
+        // Mapped Field so the signer can confirm or edit it.
         if (parentReq.Template__c != null && parentReq.Template__r != null) {
-            // #539 — serve the configuration captured at send time (falls back to the live
-            // template for requests sent before snapshots).
-            res.formFields = DocGenFieldWritebackService.publicFormFields(
+            // #539 — read the configuration captured at send time (falls back to the live
+            // template for requests sent before snapshots), so a key renamed or an input
+            // reassigned after sending cannot change what this signer is served.
+            List<DocGenFieldWritebackService.FormFieldDef> allDefs = DocGenFieldWritebackService.parseConfig(
                 DocGenFieldWritebackService.requestConfig(parentReq)
+            );
+            // Inputs whose {?key} tag is not placed in the document are hidden too,
+            // whatever their toggles (see shownDefs).
+            List<DocGenFieldWritebackService.FormFieldDef> myDefs = allDefs.isEmpty()
+                ? allDefs
+                : DocGenFieldWritebackService.shownDefs(
+                      DocGenFieldWritebackService.defsForSigner(
+                          allDefs,
+                          DocGenFieldWritebackService.loadSignersInOrder(parentReq.Id),
+                          signer.Id
+                      ),
+                      DocGenFieldWritebackService.placedKeys(parentReq.Id, allDefs)
+                  );
+            res.formFields = DocGenFieldWritebackService.publicFormFields(
+                myDefs,
+                DocGenFieldWritebackService.prefillValues(myDefs, parentReq.Related_Record_Id__c)
             );
         }
 
@@ -982,6 +1134,80 @@ public without sharing class DocGenSignatureController {
             (request.Template__c != null &&
             request.Template__r != null &&
             request.Template__r.Signature_Type_Only__c == true);
+    }
+
+    // #719 — Signer_Consent_Text__c arrived in an upgrade: an advisory read, so a
+    // signer whose access comes from the org's own permission sets is never blocked.
+    private static void assertConsentTextReadable() {
+        DocGenFlsGuard.advisoryAssertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{ 'Signer_Consent_Text__c' }
+        );
+    }
+
+    // #719 — resolved live (template → org default → built-in label), like Decline.
+    private static void applyConsentText(SignatureInitResponse res, String templateText) {
+        res.consentText = DocGenSignerConsent.resolveText(templateText);
+        res.consentHash = DocGenSignerConsent.hashOf(res.consentText);
+    }
+
+    /**
+     * #719 — called by every signing surface just before it saves a signature,
+     * with the fingerprint (consentHash) of the consent text it showed. Returns
+     * { current: true } when that is still the text the server resolves now. When
+     * an admin changed it after the page loaded, returns { current: false } with
+     * the new consentText and consentHash: the page shows the new text, clears the
+     * checkbox and asks the signer to agree again. The save itself then writes the
+     * server-resolved text to the audit, never text sent by the browser.
+     */
+    @AuraEnabled
+    @RemoteAction
+    public static Map<String, Object> verifyConsentText(String token, String consentHash) {
+        if (!DocGenSignatureGuestSecurity.isValidTokenShape(token)) {
+            throw new AuraHandledException('Invalid security token.');
+        }
+        DocGenSignatureGuestSecurity.assertSignerReadable(token);
+        assertConsentTextReadable();
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Signer__c.sObjectType,
+            new Set<String>{ 'Signature_Request__c', 'Secure_Token__c' }
+        );
+        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+        List<DocGen_Signer__c> signers = [
+            SELECT Id, Signature_Request__r.Template__r.Signer_Consent_Text__c
+            FROM DocGen_Signer__c
+            WHERE Secure_Token__c = :token
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        String templateText;
+        if (!signers.isEmpty()) {
+            templateText = signers[0].Signature_Request__r.Template__r?.Signer_Consent_Text__c;
+        } else {
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Signature_Request__c.sObjectType,
+                new Set<String>{ 'Template__c', 'Secure_Token__c' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            List<DocGen_Signature_Request__c> requests = [
+                SELECT Id, Template__r.Signer_Consent_Text__c
+                FROM DocGen_Signature_Request__c
+                WHERE Secure_Token__c = :token
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ];
+            if (requests.isEmpty()) {
+                throw new AuraHandledException('Signature request not found.');
+            }
+            templateText = requests[0].Template__r?.Signer_Consent_Text__c;
+        }
+        String text = DocGenSignerConsent.resolveText(templateText);
+        String hash = DocGenSignerConsent.hashOf(text);
+        return new Map<String, Object>{
+            'current' => String.isNotBlank(consentHash) && consentHash.equalsIgnoreCase(hash),
+            'consentText' => text,
+            'consentHash' => hash
+        };
     }
 
     private static SignatureInitResponse validateLegacyRequest(DocGen_Signature_Request__c req) {
@@ -1019,6 +1245,7 @@ public without sharing class DocGenSignatureController {
         DocGen_Settings__c legacyDeclineSettings = DocGen_Settings__c.getOrgDefaults();
         res.showDecline = !(legacyDeclineSettings != null && legacyDeclineSettings.Signature_Hide_Decline__c == true);
         res.typeOnly = requiresTypedSignature(req);
+        applyConsentText(res, req.Template__r?.Signer_Consent_Text__c);
 
         // SYSTEM_MODE required: guest profile has no Portwood CRUD by design; access is gated by token-bound lookup. See DocGenSignatureGuestSecurity for the security model.
         DocGenFlsGuard.guestAssertAccessible(ContentVersion.sObjectType, new Set<String>{ 'Title' });
@@ -1426,6 +1653,7 @@ public without sharing class DocGenSignatureController {
                 Signer_Email__c,
                 Signature_Request__c,
                 Signature_Request__r.Expires_At__c,
+                Signature_Request__r.Template__r.Signer_Consent_Text__c,
                 Role_Name__c,
                 Contact__c,
                 CreatedDate,
@@ -1460,97 +1688,113 @@ public without sharing class DocGenSignatureController {
             return result;
         }
 
-        // Signer form fields: validate + persist the collected values BEFORE the
-        // signer is finalized, so a required-field failure aborts the whole save
-        // (no status change, nothing persisted) and the guest sees a clean error.
-        captureFormFieldData(signer.Id, signer.Signature_Request__c, token, formFieldJson);
+        Savepoint sp = Database.setSavepoint();
+        try {
+            // Signer form fields: validate + persist the collected values BEFORE the
+            // signer is finalized, so a required-field failure aborts the whole save
+            // (no status change, nothing persisted) and the guest sees a clean error.
+            captureFormFieldData(signer.Id, signer.Signature_Request__c, token, formFieldJson);
 
-        // CxSAST: FLS enforced by Portwood permission sets; package-internal custom objects
-        // Store typed name and mark as signed
-        signer.Signature_Data__c = typedName;
-        signer.Status__c = 'Signed';
-        signer.Consent_Captured__c = true;
-        // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Update").
-        DocGenFlsGuard.guestAssertUpdateable(
-            signer,
-            new Set<String>{ 'Signature_Data__c', 'Status__c', 'Consent_Captured__c' }
-        );
-        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-        requireDmlSuccess(Database.update(signer, false, AccessLevel.SYSTEM_MODE), 'Finalize signer', signer.Id);
+            // CxSAST: FLS enforced by Portwood permission sets; package-internal custom objects
+            // Store typed name and mark as signed
+            signer.Signature_Data__c = typedName;
+            signer.Status__c = 'Signed';
+            signer.Consent_Captured__c = true;
+            // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Update").
+            DocGenFlsGuard.guestAssertUpdateable(
+                signer,
+                new Set<String>{ 'Signature_Data__c', 'Status__c', 'Consent_Captured__c' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            checkDml(Database.update(signer, false, AccessLevel.SYSTEM_MODE), 'Finalize signer', signer.Id);
 
-        // Create audit trail immediately with all available data
-        DocGen_Signature_Audit__c audit = new DocGen_Signature_Audit__c();
-        audit.Signature_Request__c = signer.Signature_Request__c;
-        audit.Signer__c = signer.Id;
-        audit.Signer_Name__c = signer.Signer_Name__c;
-        audit.Signer_Email__c = signer.Signer_Email__c;
-        audit.Contact__c = signer.Contact__c;
-        audit.Signed_Date__c = System.now();
-        audit.IP_Address__c = resolveClientIp(ipAddress);
-        audit.User_Agent__c = String.isNotBlank(userAgent) ? userAgent.left(255) : 'Unknown';
-        audit.Consent_Captured__c = true;
-        audit.PIN_Verified_At__c = signer.PIN_Verified_At__c;
-        // #verification — record how identity was checked, even when the PIN was skipped.
-        audit.Verification_Method__c = signer.PIN_Verified_At__c != null ? 'Email PIN' : 'None';
-        // Document hash is set later when PDF is generated
-        // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Create").
-        DocGenFlsGuard.guestAssertCreateable(
-            audit,
-            new Set<String>{
-                'Signature_Request__c',
-                'Signer__c',
-                'Verification_Method__c',
-                'Signer_Name__c',
-                'Signer_Email__c',
-                'Contact__c',
-                'Signed_Date__c',
-                'IP_Address__c',
-                'User_Agent__c',
-                'Consent_Captured__c',
-                'PIN_Verified_At__c'
+            // Create audit trail immediately with all available data
+            DocGen_Signature_Audit__c audit = new DocGen_Signature_Audit__c();
+            audit.Signature_Request__c = signer.Signature_Request__c;
+            audit.Signer__c = signer.Id;
+            audit.Signer_Name__c = signer.Signer_Name__c;
+            audit.Signer_Email__c = signer.Signer_Email__c;
+            audit.Contact__c = signer.Contact__c;
+            audit.Signed_Date__c = System.now();
+            audit.IP_Address__c = resolveClientIp(ipAddress);
+            audit.User_Agent__c = String.isNotBlank(userAgent) ? userAgent.left(255) : 'Unknown';
+            audit.Consent_Captured__c = true;
+            audit.PIN_Verified_At__c = signer.PIN_Verified_At__c;
+            // #verification — record how identity was checked, even when the PIN was skipped.
+            audit.Verification_Method__c = signer.PIN_Verified_At__c != null ? 'Email PIN' : 'None';
+            // #719 — the consent text the signer agreed to, resolved here on the server
+            // (verifyConsentText already confirmed the page showed this same text).
+            assertConsentTextReadable();
+            DocGenSignerConsent.stamp(
+                audit,
+                DocGenSignerConsent.resolveText(signer.Signature_Request__r.Template__r?.Signer_Consent_Text__c)
+            );
+            // Document hash is set later when PDF is generated
+            // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Create").
+            DocGenFlsGuard.guestAssertCreateable(
+                audit,
+                new Set<String>{
+                    'Signature_Request__c',
+                    'Signer__c',
+                    'Verification_Method__c',
+                    'Signer_Name__c',
+                    'Signer_Email__c',
+                    'Contact__c',
+                    'Signed_Date__c',
+                    'IP_Address__c',
+                    'User_Agent__c',
+                    'Consent_Captured__c',
+                    'PIN_Verified_At__c'
+                }
+            );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            checkDml(
+                Database.insert(new List<DocGen_Signature_Audit__c>{ audit }, false, AccessLevel.SYSTEM_MODE)[0],
+                'Create signature audit',
+                signer.Signature_Request__c
+            );
+
+            // Check if all signers are now complete
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Signer__c.sObjectType,
+                new Set<String>{ 'Status__c', 'Signature_Request__c' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            List<DocGen_Signer__c> allSigners = [
+                SELECT Status__c
+                FROM DocGen_Signer__c
+                WHERE Signature_Request__c = :signer.Signature_Request__c
+                WITH SYSTEM_MODE
+            ];
+
+            Integer remaining = 0;
+            for (DocGen_Signer__c s : allSigners) {
+                if (s.Status__c != 'Signed')
+                    remaining++;
             }
-        );
-        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-        requireDmlSuccess(
-            Database.insert(new List<DocGen_Signature_Audit__c>{ audit }, false, AccessLevel.SYSTEM_MODE)[0],
-            'Create signature audit',
-            signer.Signature_Request__c
-        );
 
-        // Check if all signers are now complete
-        DocGenFlsGuard.guestAssertAccessible(
-            DocGen_Signer__c.sObjectType,
-            new Set<String>{ 'Status__c', 'Signature_Request__c' }
-        );
-        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-        List<DocGen_Signer__c> allSigners = [
-            SELECT Status__c
-            FROM DocGen_Signer__c
-            WHERE Signature_Request__c = :signer.Signature_Request__c
-            WITH SYSTEM_MODE
-        ];
+            result.remaining = remaining;
+            result.isComplete = (remaining == 0);
 
-        Integer remaining = 0;
-        for (DocGen_Signer__c s : allSigners) {
-            if (s.Status__c != 'Signed')
-                remaining++;
+            // CxSAST: FLS enforced by Portwood permission sets; package-internal custom objects
+            // Update parent request status
+            DocGen_Signature_Request__c parentReq = new DocGen_Signature_Request__c(Id = signer.Signature_Request__c);
+            parentReq.Status__c = 'In Progress';
+            // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Update").
+            DocGenFlsGuard.guestAssertUpdateable(parentReq, new Set<String>{ 'Status__c' });
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            checkDml(
+                Database.update(parentReq, false, AccessLevel.SYSTEM_MODE),
+                'Update signature request status',
+                parentReq.Id
+            );
+        } catch (DmlRollbackException dmlEx) {
+            result.success = false;
+            result.message = handleDmlRollback(sp, dmlEx);
+            result.isComplete = false;
+            result.remaining = null;
+            return result;
         }
-
-        result.remaining = remaining;
-        result.isComplete = (remaining == 0);
-
-        // CxSAST: FLS enforced by Portwood permission sets; package-internal custom objects
-        // Update parent request status
-        DocGen_Signature_Request__c parentReq = new DocGen_Signature_Request__c(Id = signer.Signature_Request__c);
-        parentReq.Status__c = 'In Progress';
-        // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Update").
-        DocGenFlsGuard.guestAssertUpdateable(parentReq, new Set<String>{ 'Status__c' });
-        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-        requireDmlSuccess(
-            Database.update(parentReq, false, AccessLevel.SYSTEM_MODE),
-            'Update signature request status',
-            parentReq.Id
-        );
 
         // All post-signature actions (PDF generation, notifications, sequential signing)
         // are deferred to system context via platform event.
@@ -1707,9 +1951,17 @@ public without sharing class DocGenSignatureController {
                 'Secure_Token__c'
             }
         );
+        assertConsentTextReadable();
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signature_Request__c> requests = [
-            SELECT Id, Status__c, Signer_Name__c, Signer_Email__c, Source_Document_Id__c, Related_Record_Id__c
+            SELECT
+                Id,
+                Status__c,
+                Signer_Name__c,
+                Signer_Email__c,
+                Source_Document_Id__c,
+                Related_Record_Id__c,
+                Template__r.Signer_Consent_Text__c
             FROM DocGen_Signature_Request__c
             WHERE Secure_Token__c = :token
             WITH SYSTEM_MODE
@@ -1763,6 +2015,8 @@ public without sharing class DocGenSignatureController {
             audit.Document_Hash_SHA256__c = pdfHash;
             audit.IP_Address__c = 'Server-Side';
             audit.User_Agent__c = 'VF renderAs=pdf - Server-Side PDF Generation';
+            // #719 — the consent text the legacy signing page showed, resolved here.
+            DocGenSignerConsent.stamp(audit, DocGenSignerConsent.resolveText(req.Template__r?.Signer_Consent_Text__c));
             // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Create").
             DocGenFlsGuard.guestAssertCreateable(
                 audit,
@@ -2387,6 +2641,7 @@ public without sharing class DocGenSignatureController {
         // Guest CRUD/FLS gate — write allowlist on DocGen_Signature_Placement__c
         // (Status__c, Signed_At__c, Signed_Value__c).
         DocGenSignatureGuestSecurity.assertPlacementWritableFields(token);
+        DocGenSignatureGuestSecurity.lockSignerRequest(token);
 
         DocGenFlsGuard.guestAssertAccessible(
             DocGen_Signer__c.sObjectType,
@@ -2428,11 +2683,11 @@ public without sharing class DocGenSignatureController {
         // Verify the placement belongs to this signer
         DocGenFlsGuard.guestAssertAccessible(
             DocGen_Signature_Placement__c.sObjectType,
-            new Set<String>{ 'Signer__c', 'Status__c', 'Placement_Type__c', 'Date_Format__c' }
+            new Set<String>{ 'Signer__c', 'Status__c', 'Placement_Type__c', 'Date_Format__c', 'Signed_Value__c' }
         );
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signature_Placement__c> plcs = [
-            SELECT Id, Signer__c, Status__c, Placement_Type__c, Date_Format__c
+            SELECT Id, Signer__c, Status__c, Placement_Type__c, Date_Format__c, Signed_Value__c
             FROM DocGen_Signature_Placement__c
             WHERE Id = :placementId AND Signer__c = :signer.Id
             WITH SYSTEM_MODE
@@ -2444,7 +2699,7 @@ public without sharing class DocGenSignatureController {
         }
 
         DocGen_Signature_Placement__c plc = plcs[0];
-        if (plc.Status__c == 'Signed') {
+        if (plc.Status__c == 'Signed' && !isRedrawableDrawnPlacement(plc, signer)) {
             // Already signed — return current state (idempotent)
             return getSignerPlacements(token);
         }
@@ -2454,7 +2709,7 @@ public without sharing class DocGenSignatureController {
             plc.Placement_Type__c == 'Initials') &&
             requiresTypedSignature(signer.Signature_Request__r) &&
             (String.isBlank(value) ||
-            value == 'Signed (drawn)' ||
+            value == DRAWN_MARKER ||
             value.startsWith('data:image/'))
         ) {
             throw new AuraHandledException('Please type your signature or initials. Drawing is disabled.');
@@ -2483,6 +2738,22 @@ public without sharing class DocGenSignatureController {
         requireDmlSuccess(Database.update(plc, false, AccessLevel.SYSTEM_MODE), 'Save signature placement', plc.Id);
 
         return getSignerPlacements(token);
+    }
+
+    /**
+     * #617 — a drawn Full/Initials placement stores only DRAWN_MARKER; the image stays in the
+     * signer's browser until the composited PDF is saved. A signer who reloads before finishing
+     * has lost that image, so the signing page asks them to draw again and this placement must
+     * accept the new value. Only while the signer is still signing: once they have signed,
+     * declined or been cancelled, every placement stays as recorded.
+     */
+    @TestVisible
+    private static Boolean isRedrawableDrawnPlacement(DocGen_Signature_Placement__c plc, DocGen_Signer__c signer) {
+        return plc.Signed_Value__c == DRAWN_MARKER &&
+            (plc.Placement_Type__c == 'Full' ||
+            plc.Placement_Type__c == 'Initials') &&
+            (signer.Status__c == 'Pending' ||
+            signer.Status__c == 'Viewed');
     }
 
     /**
@@ -2926,6 +3197,7 @@ public without sharing class DocGenSignatureController {
                 Signer_Email__c,
                 Signature_Request__c,
                 Signature_Request__r.Expires_At__c,
+                Signature_Request__r.Template__r.Signer_Consent_Text__c,
                 Role_Name__c,
                 Contact__c,
                 CreatedDate,
@@ -2960,117 +3232,137 @@ public without sharing class DocGenSignatureController {
             return result;
         }
 
-        // Signer form fields: validate + persist the collected values BEFORE the
-        // signer is finalized, so a required-field failure aborts the whole save
-        // (no status change, nothing persisted) and the guest sees a clean error.
-        captureFormFieldData(signer.Id, signer.Signature_Request__c, token, formFieldJson);
+        Boolean snapshotBacked = false;
+        Savepoint sp = Database.setSavepoint();
+        try {
+            // Signer form fields: validate + persist the collected values BEFORE the
+            // signer is finalized, so a required-field failure aborts the whole save
+            // (no status change, nothing persisted) and the guest sees a clean error.
+            captureFormFieldData(signer.Id, signer.Signature_Request__c, token, formFieldJson);
 
-        // CxSAST: FLS enforced by Portwood permission sets; package-internal custom objects
-        // Store typed name and mark as signed
-        signer.Signature_Data__c = typedName;
-        signer.Status__c = 'Signed';
-        signer.Consent_Captured__c = true;
-        // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Update").
-        DocGenFlsGuard.guestAssertUpdateable(
-            signer,
-            new Set<String>{ 'Signature_Data__c', 'Status__c', 'Consent_Captured__c' }
-        );
-        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-        requireDmlSuccess(Database.update(signer, false, AccessLevel.SYSTEM_MODE), 'Finalize PDF signer', signer.Id);
+            // CxSAST: FLS enforced by Portwood permission sets; package-internal custom objects
+            // Store typed name and mark as signed
+            signer.Signature_Data__c = typedName;
+            signer.Status__c = 'Signed';
+            signer.Consent_Captured__c = true;
+            // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Update").
+            DocGenFlsGuard.guestAssertUpdateable(
+                signer,
+                new Set<String>{ 'Signature_Data__c', 'Status__c', 'Consent_Captured__c' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            checkDml(Database.update(signer, false, AccessLevel.SYSTEM_MODE), 'Finalize PDF signer', signer.Id);
 
-        // Create audit trail immediately with all available data (mirrors saveSignature)
-        DocGen_Signature_Audit__c audit = new DocGen_Signature_Audit__c();
-        audit.Signature_Request__c = signer.Signature_Request__c;
-        audit.Signer__c = signer.Id;
-        audit.Signer_Name__c = signer.Signer_Name__c;
-        audit.Signer_Email__c = signer.Signer_Email__c;
-        audit.Contact__c = signer.Contact__c;
-        audit.Signed_Date__c = System.now();
-        audit.IP_Address__c = resolveClientIp(ipAddress);
-        audit.User_Agent__c = String.isNotBlank(userAgent) ? userAgent.left(255) : 'Unknown';
-        audit.Consent_Captured__c = true;
-        audit.PIN_Verified_At__c = signer.PIN_Verified_At__c;
-        // #verification — record how identity was checked, even when the PIN was skipped.
-        audit.Verification_Method__c = signer.PIN_Verified_At__c != null ? 'Email PIN' : 'None';
-        // No Document_Hash_SHA256__c — there is no stamped output in Milestone 1.
-        // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Create").
-        DocGenFlsGuard.guestAssertCreateable(
-            audit,
-            new Set<String>{
-                'Signature_Request__c',
-                'Signer__c',
-                'Verification_Method__c',
-                'Signer_Name__c',
-                'Signer_Email__c',
-                'Contact__c',
-                'Signed_Date__c',
-                'IP_Address__c',
-                'User_Agent__c',
-                'Consent_Captured__c',
-                'PIN_Verified_At__c'
+            // Create audit trail immediately with all available data (mirrors saveSignature)
+            DocGen_Signature_Audit__c audit = new DocGen_Signature_Audit__c();
+            audit.Signature_Request__c = signer.Signature_Request__c;
+            audit.Signer__c = signer.Id;
+            audit.Signer_Name__c = signer.Signer_Name__c;
+            audit.Signer_Email__c = signer.Signer_Email__c;
+            audit.Contact__c = signer.Contact__c;
+            audit.Signed_Date__c = System.now();
+            audit.IP_Address__c = resolveClientIp(ipAddress);
+            audit.User_Agent__c = String.isNotBlank(userAgent) ? userAgent.left(255) : 'Unknown';
+            audit.Consent_Captured__c = true;
+            audit.PIN_Verified_At__c = signer.PIN_Verified_At__c;
+            // #verification — record how identity was checked, even when the PIN was skipped.
+            audit.Verification_Method__c = signer.PIN_Verified_At__c != null ? 'Email PIN' : 'None';
+            // #719 — the consent text the signer agreed to, resolved here on the server
+            // (verifyConsentText already confirmed the page showed this same text).
+            assertConsentTextReadable();
+            DocGenSignerConsent.stamp(
+                audit,
+                DocGenSignerConsent.resolveText(signer.Signature_Request__r.Template__r?.Signer_Consent_Text__c)
+            );
+            // No Document_Hash_SHA256__c — there is no stamped output in Milestone 1.
+            // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Create").
+            DocGenFlsGuard.guestAssertCreateable(
+                audit,
+                new Set<String>{
+                    'Signature_Request__c',
+                    'Signer__c',
+                    'Verification_Method__c',
+                    'Signer_Name__c',
+                    'Signer_Email__c',
+                    'Contact__c',
+                    'Signed_Date__c',
+                    'IP_Address__c',
+                    'User_Agent__c',
+                    'Consent_Captured__c',
+                    'PIN_Verified_At__c'
+                }
+            );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            checkDml(
+                Database.insert(new List<DocGen_Signature_Audit__c>{ audit }, false, AccessLevel.SYSTEM_MODE)[0],
+                'Create PDF signature audit',
+                signer.Signature_Request__c
+            );
+
+            // Check if all signers are now complete
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Signer__c.sObjectType,
+                new Set<String>{ 'Status__c', 'Signature_Request__c' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            List<DocGen_Signer__c> allSigners = [
+                SELECT Status__c
+                FROM DocGen_Signer__c
+                WHERE Signature_Request__c = :signer.Signature_Request__c
+                WITH SYSTEM_MODE
+            ];
+
+            Integer remaining = 0;
+            for (DocGen_Signer__c s : allSigners) {
+                if (s.Status__c != 'Signed')
+                    remaining++;
             }
-        );
-        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-        requireDmlSuccess(
-            Database.insert(new List<DocGen_Signature_Audit__c>{ audit }, false, AccessLevel.SYSTEM_MODE)[0],
-            'Create PDF signature audit',
-            signer.Signature_Request__c
-        );
 
-        // Check if all signers are now complete
-        DocGenFlsGuard.guestAssertAccessible(
-            DocGen_Signer__c.sObjectType,
-            new Set<String>{ 'Status__c', 'Signature_Request__c' }
-        );
-        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-        List<DocGen_Signer__c> allSigners = [
-            SELECT Status__c
-            FROM DocGen_Signer__c
-            WHERE Signature_Request__c = :signer.Signature_Request__c
-            WITH SYSTEM_MODE
-        ];
+            result.remaining = remaining;
+            result.isComplete = (remaining == 0);
 
-        Integer remaining = 0;
-        for (DocGen_Signer__c s : allSigners) {
-            if (s.Status__c != 'Signed')
-                remaining++;
+            // M2: snapshot-backed requests (Template__c set) finalize a signed document +
+            // certificate page server-side. Detect via the parent request's Template__c.
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Signature_Request__c.sObjectType,
+                new Set<String>{ 'Template__c' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            List<DocGen_Signature_Request__c> parentReqs = [
+                SELECT Template__c
+                FROM DocGen_Signature_Request__c
+                WHERE Id = :signer.Signature_Request__c
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ];
+            snapshotBacked = !parentReqs.isEmpty() && parentReqs[0].Template__c != null;
+
+            // CxSAST: FLS enforced by Portwood permission sets; package-internal custom objects
+            DocGen_Signature_Request__c parentReq = new DocGen_Signature_Request__c(Id = signer.Signature_Request__c);
+            if (snapshotBacked) {
+                // Leave 'In Progress' so the platform-event trigger enqueues the finalizer,
+                // which produces the document + certificate PDF and then sets 'Signed'.
+                // (Setting 'Signed' here would make the trigger skip the finalize step.)
+                parentReq.Status__c = 'In Progress';
+            } else {
+                // M1 flat-PDF path: no template to re-render — record status only.
+                parentReq.Status__c = result.isComplete ? 'Signed' : 'In Progress';
+            }
+            // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Update").
+            DocGenFlsGuard.guestAssertUpdateable(parentReq, new Set<String>{ 'Status__c' });
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            checkDml(
+                Database.update(parentReq, false, AccessLevel.SYSTEM_MODE),
+                'Update PDF signature request status',
+                parentReq.Id
+            );
+        } catch (DmlRollbackException dmlEx) {
+            result.success = false;
+            result.message = handleDmlRollback(sp, dmlEx);
+            result.isComplete = false;
+            result.remaining = null;
+            return result;
         }
-
-        result.remaining = remaining;
-        result.isComplete = (remaining == 0);
-
-        // M2: snapshot-backed requests (Template__c set) finalize a signed document +
-        // certificate page server-side. Detect via the parent request's Template__c.
-        DocGenFlsGuard.guestAssertAccessible(DocGen_Signature_Request__c.sObjectType, new Set<String>{ 'Template__c' });
-        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-        List<DocGen_Signature_Request__c> parentReqs = [
-            SELECT Template__c
-            FROM DocGen_Signature_Request__c
-            WHERE Id = :signer.Signature_Request__c
-            WITH SYSTEM_MODE
-            LIMIT 1
-        ];
-        Boolean snapshotBacked = !parentReqs.isEmpty() && parentReqs[0].Template__c != null;
-
-        // CxSAST: FLS enforced by Portwood permission sets; package-internal custom objects
-        DocGen_Signature_Request__c parentReq = new DocGen_Signature_Request__c(Id = signer.Signature_Request__c);
-        if (snapshotBacked) {
-            // Leave 'In Progress' so the platform-event trigger enqueues the finalizer,
-            // which produces the document + certificate PDF and then sets 'Signed'.
-            // (Setting 'Signed' here would make the trigger skip the finalize step.)
-            parentReq.Status__c = 'In Progress';
-        } else {
-            // M1 flat-PDF path: no template to re-render — record status only.
-            parentReq.Status__c = result.isComplete ? 'Signed' : 'In Progress';
-        }
-        // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Update").
-        DocGenFlsGuard.guestAssertUpdateable(parentReq, new Set<String>{ 'Status__c' });
-        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-        requireDmlSuccess(
-            Database.update(parentReq, false, AccessLevel.SYSTEM_MODE),
-            'Update PDF signature request status',
-            parentReq.Id
-        );
 
         // M2: publish the platform event so DocGenSignaturePdfTrigger enqueues the
         // finalizer (it gates on remaining==0 and Template__c) to produce the signed
@@ -3157,6 +3449,7 @@ public without sharing class DocGenSignatureController {
                 Signature_Request__r.Document_Title_Format__c,
                 Signature_Request__r.Original_Document_CV_Id__c,
                 Signature_Request__r.Expires_At__c,
+                Signature_Request__r.Template__r.Signer_Consent_Text__c,
                 Role_Name__c,
                 Contact__c,
                 CreatedDate,
@@ -3191,206 +3484,233 @@ public without sharing class DocGenSignatureController {
             return result;
         }
 
-        // Signer form fields: validate + persist before finalizing the signer (a
-        // required-field failure aborts the save before any status/CV write).
-        captureFormFieldData(signer.Id, signer.Signature_Request__c, token, formFieldJson);
-
-        signer.Signature_Data__c = 'Signed (composited)';
-        signer.Status__c = 'Signed';
-        signer.Consent_Captured__c = true;
-        DocGenFlsGuard.guestAssertUpdateable(
-            signer,
-            new Set<String>{ 'Signature_Data__c', 'Status__c', 'Consent_Captured__c' }
-        );
-        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-        requireDmlSuccess(
-            Database.update(signer, false, AccessLevel.SYSTEM_MODE),
-            'Finalize composited PDF signer',
-            signer.Id
-        );
-
-        DocGen_Signature_Audit__c audit = new DocGen_Signature_Audit__c();
-        audit.Signature_Request__c = signer.Signature_Request__c;
-        audit.Signer__c = signer.Id;
-        audit.Signer_Name__c = signer.Signer_Name__c;
-        audit.Signer_Email__c = signer.Signer_Email__c;
-        audit.Contact__c = signer.Contact__c;
-        audit.Signed_Date__c = System.now();
-        audit.IP_Address__c = resolveClientIp(ipAddress);
-        audit.User_Agent__c = String.isNotBlank(userAgent) ? userAgent.left(255) : 'Unknown';
-        audit.Consent_Captured__c = true;
-        audit.PIN_Verified_At__c = signer.PIN_Verified_At__c;
-        // #verification — record how identity was checked, even when the PIN was skipped.
-        audit.Verification_Method__c = signer.PIN_Verified_At__c != null ? 'Email PIN' : 'None';
-        // #187 — capture the tamper-evidence hash directly from the composited bytes.
-        // This guided drawn/typed path stores the PDF client-side and never publishes
-        // DocGen_Signature_PDF__e, so the async finalizer (which back-fills the hash on
-        // the typed/snapshot path) never runs here — leaving Document_Hash_SHA256__c
-        // null. We already hold the final bytes (base64Pdf), so hash them now.
-        // Decoded ONCE and reused for the ContentVersion and the completion emails
-        // below — a second decode would hold another full copy of a large PDF (#576).
-        Blob compositedPdf = EncodingUtil.base64Decode(base64Pdf);
-        audit.Document_Hash_SHA256__c = EncodingUtil.convertToHex(Crypto.generateDigest('SHA-256', compositedPdf));
-        DocGenFlsGuard.guestAssertCreateable(
-            audit,
-            new Set<String>{
-                'Signature_Request__c',
-                'Signer__c',
-                'Verification_Method__c',
-                'Signer_Name__c',
-                'Signer_Email__c',
-                'Contact__c',
-                'Signed_Date__c',
-                'IP_Address__c',
-                'User_Agent__c',
-                'Consent_Captured__c',
-                'PIN_Verified_At__c',
-                'Document_Hash_SHA256__c'
-            }
-        );
-        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-        requireDmlSuccess(
-            Database.insert(new List<DocGen_Signature_Audit__c>{ audit }, false, AccessLevel.SYSTEM_MODE)[0],
-            'Create composited signature audit',
-            signer.Signature_Request__c
-        );
-
-        // Remaining signers?
-        DocGenFlsGuard.guestAssertAccessible(
-            DocGen_Signer__c.sObjectType,
-            new Set<String>{ 'Status__c', 'Signature_Request__c' }
-        );
-        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-        List<DocGen_Signer__c> allSigners = [
-            SELECT Status__c
-            FROM DocGen_Signer__c
-            WHERE Signature_Request__c = :signer.Signature_Request__c
-            WITH SYSTEM_MODE
-        ];
-        Integer remaining = 0;
-        for (DocGen_Signer__c s : allSigners) {
-            if (s.Status__c != 'Signed')
-                remaining++;
-        }
-        result.remaining = remaining;
-        result.isComplete = (remaining == 0);
-
-        // Persist the composited PDF.
-        String baseName = (signer.Signature_Request__r != null &&
-            signer.Signature_Request__r.Template__r != null)
-            ? signer.Signature_Request__r.Template__r.Name
-            : 'Document';
-        Id relatedRecordId = signer.Signature_Request__r != null
-            ? (Id) signer.Signature_Request__r.Related_Record_Id__c
-            : null;
-
+        Blob compositedPdf;
         ContentVersion cv = new ContentVersion();
-        // compositedPdf (decoded above for the hash) is held in a local so the
-        // completion emails below can attach it too (Blob is by-reference — no heap copy).
-        cv.VersionData = compositedPdf;
-        if (result.isComplete) {
-            // Final signed document — attach to the related record. Honor the template's
-            // document-naming pattern (Document_Title_Format__c, e.g. "Waiver - {Name}
-            // {Today: MM/DD/YYYY}") so the SIGNED file matches normal generation; fall back
-            // to "<base> - Signed" when no pattern is set or resolution fails (Sarah's #2).
-            String signedTitle = baseName + ' - Signed';
-            String titleFormat = signer.Signature_Request__r != null
-                ? signer.Signature_Request__r.Document_Title_Format__c
+        Savepoint sp = Database.setSavepoint();
+        try {
+            // Signer form fields: validate + persist before finalizing the signer (a
+            // required-field failure aborts the save before any status/CV write).
+            captureFormFieldData(signer.Id, signer.Signature_Request__c, token, formFieldJson);
+
+            signer.Signature_Data__c = 'Signed (composited)';
+            signer.Status__c = 'Signed';
+            signer.Consent_Captured__c = true;
+            DocGenFlsGuard.guestAssertUpdateable(
+                signer,
+                new Set<String>{ 'Signature_Data__c', 'Status__c', 'Consent_Captured__c' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            checkDml(
+                Database.update(signer, false, AccessLevel.SYSTEM_MODE),
+                'Finalize composited PDF signer',
+                signer.Id
+            );
+
+            DocGen_Signature_Audit__c audit = new DocGen_Signature_Audit__c();
+            audit.Signature_Request__c = signer.Signature_Request__c;
+            audit.Signer__c = signer.Id;
+            audit.Signer_Name__c = signer.Signer_Name__c;
+            audit.Signer_Email__c = signer.Signer_Email__c;
+            audit.Contact__c = signer.Contact__c;
+            audit.Signed_Date__c = System.now();
+            audit.IP_Address__c = resolveClientIp(ipAddress);
+            audit.User_Agent__c = String.isNotBlank(userAgent) ? userAgent.left(255) : 'Unknown';
+            audit.Consent_Captured__c = true;
+            audit.PIN_Verified_At__c = signer.PIN_Verified_At__c;
+            // #verification — record how identity was checked, even when the PIN was skipped.
+            audit.Verification_Method__c = signer.PIN_Verified_At__c != null ? 'Email PIN' : 'None';
+            // #719 — the consent text the signer agreed to, resolved here on the server
+            // (verifyConsentText already confirmed the page showed this same text).
+            assertConsentTextReadable();
+            DocGenSignerConsent.stamp(
+                audit,
+                DocGenSignerConsent.resolveText(signer.Signature_Request__r.Template__r?.Signer_Consent_Text__c)
+            );
+            // #187 — capture the tamper-evidence hash directly from the composited bytes.
+            // This guided drawn/typed path stores the PDF client-side and never publishes
+            // DocGen_Signature_PDF__e, so the async finalizer (which back-fills the hash on
+            // the typed/snapshot path) never runs here — leaving Document_Hash_SHA256__c
+            // null. We already hold the final bytes (base64Pdf), so hash them now.
+            // Decoded ONCE and reused for the ContentVersion and the completion emails
+            // below — a second decode would hold another full copy of a large PDF (#576).
+            compositedPdf = EncodingUtil.base64Decode(base64Pdf);
+            audit.Document_Hash_SHA256__c = EncodingUtil.convertToHex(Crypto.generateDigest('SHA-256', compositedPdf));
+            DocGenFlsGuard.guestAssertCreateable(
+                audit,
+                new Set<String>{
+                    'Signature_Request__c',
+                    'Signer__c',
+                    'Verification_Method__c',
+                    'Signer_Name__c',
+                    'Signer_Email__c',
+                    'Contact__c',
+                    'Signed_Date__c',
+                    'IP_Address__c',
+                    'User_Agent__c',
+                    'Consent_Captured__c',
+                    'PIN_Verified_At__c',
+                    'Document_Hash_SHA256__c'
+                }
+            );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            checkDml(
+                Database.insert(new List<DocGen_Signature_Audit__c>{ audit }, false, AccessLevel.SYSTEM_MODE)[0],
+                'Create composited signature audit',
+                signer.Signature_Request__c
+            );
+
+            // Remaining signers?
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Signer__c.sObjectType,
+                new Set<String>{ 'Status__c', 'Signature_Request__c' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            List<DocGen_Signer__c> allSigners = [
+                SELECT Status__c
+                FROM DocGen_Signer__c
+                WHERE Signature_Request__c = :signer.Signature_Request__c
+                WITH SYSTEM_MODE
+            ];
+            Integer remaining = 0;
+            for (DocGen_Signer__c s : allSigners) {
+                if (s.Status__c != 'Signed')
+                    remaining++;
+            }
+            result.remaining = remaining;
+            result.isComplete = (remaining == 0);
+
+            // Persist the composited PDF.
+            String baseName = (signer.Signature_Request__r != null &&
+                signer.Signature_Request__r.Template__r != null)
+                ? signer.Signature_Request__r.Template__r.Name
+                : 'Document';
+            Id relatedRecordId = signer.Signature_Request__r != null
+                ? (Id) signer.Signature_Request__r.Related_Record_Id__c
                 : null;
-            if (String.isNotBlank(titleFormat) && relatedRecordId != null) {
-                try {
-                    Map<String, Object> recordData = DocGenService.loadRecordDataForTitle(relatedRecordId, titleFormat);
-                    String resolved = DocGenService.generateDocTitle(
-                        titleFormat,
-                        recordData != null ? recordData : new Map<String, Object>()
-                    );
-                    if (String.isNotBlank(resolved)) {
-                        signedTitle = resolved.trim();
+
+            // compositedPdf (decoded above for the hash) is held in a local so the
+            // completion emails below can attach it too (Blob is by-reference — no heap copy).
+            cv.VersionData = compositedPdf;
+            if (result.isComplete) {
+                // Final signed document — attach to the related record. Honor the template's
+                // document-naming pattern (Document_Title_Format__c, e.g. "Waiver - {Name}
+                // {Today: MM/DD/YYYY}") so the SIGNED file matches normal generation; fall back
+                // to "<base> - Signed" when no pattern is set or resolution fails (Sarah's #2).
+                String signedTitle = baseName + ' - Signed';
+                String titleFormat = signer.Signature_Request__r != null
+                    ? signer.Signature_Request__r.Document_Title_Format__c
+                    : null;
+                if (String.isNotBlank(titleFormat) && relatedRecordId != null) {
+                    try {
+                        Map<String, Object> recordData = DocGenService.loadRecordDataForTitle(
+                            relatedRecordId,
+                            titleFormat
+                        );
+                        String resolved = DocGenService.generateDocTitle(
+                            titleFormat,
+                            recordData != null ? recordData : new Map<String, Object>()
+                        );
+                        if (String.isNotBlank(resolved)) {
+                            signedTitle = resolved.trim();
+                        }
+                    } catch (Exception titleErr) {
+                        System.debug(
+                            LoggingLevel.WARN,
+                            'Portwood: signed title format failed: ' + titleErr.getMessage()
+                        );
+                        // Visible in DocGen_Error_Log__c: when this fails the signed file falls
+                        // back to "<base> - Signed" and the author's Document Title Format is
+                        // silently lost — admins should be able to see why.
+                        DocGenErrorLogger.Entry titleEntry = new DocGenErrorLogger.Entry();
+                        titleEntry.severity = 'Warning';
+                        titleEntry.context = 'Signature Finalize';
+                        titleEntry.operation = 'saveCompositedSignedPdf:titleFormat';
+                        titleEntry.recordId = relatedRecordId == null ? null : String.valueOf(relatedRecordId);
+                        titleEntry.additionalInfo = 'Document_Title_Format__c=' + titleFormat;
+                        titleEntry.cause = titleErr;
+                        DocGenErrorLogger.log(titleEntry);
                     }
-                } catch (Exception titleErr) {
-                    System.debug(LoggingLevel.WARN, 'Portwood: signed title format failed: ' + titleErr.getMessage());
-                    // Visible in DocGen_Error_Log__c: when this fails the signed file falls
-                    // back to "<base> - Signed" and the author's Document Title Format is
-                    // silently lost — admins should be able to see why.
-                    DocGenErrorLogger.Entry titleEntry = new DocGenErrorLogger.Entry();
-                    titleEntry.severity = 'Warning';
-                    titleEntry.context = 'Signature Finalize';
-                    titleEntry.operation = 'saveCompositedSignedPdf:titleFormat';
-                    titleEntry.recordId = relatedRecordId == null ? null : String.valueOf(relatedRecordId);
-                    titleEntry.additionalInfo = 'Document_Title_Format__c=' + titleFormat;
-                    titleEntry.cause = titleErr;
-                    DocGenErrorLogger.log(titleEntry);
+                }
+                cv.Title = signedTitle;
+                cv.PathOnClient = signedTitle + '.pdf';
+                if (relatedRecordId != null) {
+                    cv.FirstPublishLocationId = relatedRecordId;
+                }
+            } else {
+                // Intermediate — becomes the base the next signer composites onto.
+                cv.Title = baseName + ' - In Progress';
+                cv.PathOnClient = baseName + ' - In Progress.pdf';
+            }
+            DocGenFlsGuard.guestAssertCreateable(cv, new Set<String>{ 'Title', 'PathOnClient', 'VersionData' });
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            checkDml(
+                Database.insert(cv, false, AccessLevel.SYSTEM_MODE),
+                'Save composited signed PDF',
+                signer.Signature_Request__c
+            );
+            Id savedContentDocumentId = [
+                SELECT ContentDocumentId
+                FROM ContentVersion
+                WHERE Id = :cv.Id
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ]
+            .ContentDocumentId;
+
+            DocGen_Signature_Request__c parentReq = new DocGen_Signature_Request__c(Id = signer.Signature_Request__c);
+            parentReq.Status__c = result.isComplete ? 'Signed' : 'In Progress';
+            Set<String> reqUpd = new Set<String>{ 'Status__c' };
+            if (result.isComplete) {
+                parentReq.Protected_Signed_Content_Document_Id__c = String.valueOf(savedContentDocumentId);
+                reqUpd.add('Protected_Signed_Content_Document_Id__c');
+            }
+            if (!result.isComplete || String.isNotBlank(signer.Signature_Request__r.Original_Document_CV_Id__c)) {
+                // Prepared requests also point at the final PDF after completion.
+                parentReq.Source_Document_Id__c = cv.Id;
+                reqUpd.add('Source_Document_Id__c');
+            }
+            if (!result.isComplete) {
+                // Share this intermediate composited PDF with the next signer (often a
+                // guest) so their viewer's getSourcePdfBase64 can read it. Without the
+                // link the next signer sees a blank preview and the signing page falls
+                // back to the typed-name server path — their drawn signature is replaced
+                // by "Electronically signed by <name>" text, and the server re-render
+                // then flattens every signer to text. Mirrors saveSignedDocument's guest
+                // share (ShareType='V', Visibility='AllUsers' on the request record).
+                // Best-effort: never block signing on the share.
+                try {
+                    ContentDocumentLink nextCdl = new ContentDocumentLink();
+                    nextCdl.ContentDocumentId = savedContentDocumentId;
+                    nextCdl.LinkedEntityId = signer.Signature_Request__c;
+                    nextCdl.ShareType = 'V';
+                    nextCdl.Visibility = 'AllUsers';
+                    DocGenFlsGuard.guestAssertCreateable(
+                        nextCdl,
+                        new Set<String>{ 'ContentDocumentId', 'LinkedEntityId', 'ShareType', 'Visibility' }
+                    );
+                    /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+                    Database.insert(nextCdl, AccessLevel.SYSTEM_MODE);
+                } catch (Exception shareErr) {
+                    System.debug(
+                        LoggingLevel.ERROR,
+                        'Portwood: failed to share intermediate signing PDF with next signer: ' + shareErr.getMessage()
+                    );
                 }
             }
-            cv.Title = signedTitle;
-            cv.PathOnClient = signedTitle + '.pdf';
-            if (relatedRecordId != null) {
-                cv.FirstPublishLocationId = relatedRecordId;
-            }
-        } else {
-            // Intermediate — becomes the base the next signer composites onto.
-            cv.Title = baseName + ' - In Progress';
-            cv.PathOnClient = baseName + ' - In Progress.pdf';
+            DocGenFlsGuard.guestAssertUpdateable(parentReq, reqUpd);
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            checkDml(
+                Database.update(parentReq, false, AccessLevel.SYSTEM_MODE),
+                'Update composited signature request status',
+                parentReq.Id
+            );
+        } catch (DmlRollbackException dmlEx) {
+            result.success = false;
+            result.message = handleDmlRollback(sp, dmlEx);
+            result.isComplete = false;
+            result.remaining = null;
+            return result;
         }
-        DocGenFlsGuard.guestAssertCreateable(cv, new Set<String>{ 'Title', 'PathOnClient', 'VersionData' });
-        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-        Database.insert(cv, AccessLevel.SYSTEM_MODE);
-        Id savedContentDocumentId = [
-            SELECT ContentDocumentId
-            FROM ContentVersion
-            WHERE Id = :cv.Id
-            WITH SYSTEM_MODE
-            LIMIT 1
-        ]
-        .ContentDocumentId;
-
-        DocGen_Signature_Request__c parentReq = new DocGen_Signature_Request__c(Id = signer.Signature_Request__c);
-        parentReq.Status__c = result.isComplete ? 'Signed' : 'In Progress';
-        Set<String> reqUpd = new Set<String>{ 'Status__c' };
-        if (result.isComplete) {
-            parentReq.Protected_Signed_Content_Document_Id__c = String.valueOf(savedContentDocumentId);
-            reqUpd.add('Protected_Signed_Content_Document_Id__c');
-        }
-        if (!result.isComplete || String.isNotBlank(signer.Signature_Request__r.Original_Document_CV_Id__c)) {
-            // Prepared requests also point at the final PDF after completion.
-            parentReq.Source_Document_Id__c = cv.Id;
-            reqUpd.add('Source_Document_Id__c');
-        }
-        if (!result.isComplete) {
-            // Share this intermediate composited PDF with the next signer (often a
-            // guest) so their viewer's getSourcePdfBase64 can read it. Without the
-            // link the next signer sees a blank preview and the signing page falls
-            // back to the typed-name server path — their drawn signature is replaced
-            // by "Electronically signed by <name>" text, and the server re-render
-            // then flattens every signer to text. Mirrors saveSignedDocument's guest
-            // share (ShareType='V', Visibility='AllUsers' on the request record).
-            // Best-effort: never block signing on the share.
-            try {
-                ContentDocumentLink nextCdl = new ContentDocumentLink();
-                nextCdl.ContentDocumentId = savedContentDocumentId;
-                nextCdl.LinkedEntityId = signer.Signature_Request__c;
-                nextCdl.ShareType = 'V';
-                nextCdl.Visibility = 'AllUsers';
-                DocGenFlsGuard.guestAssertCreateable(
-                    nextCdl,
-                    new Set<String>{ 'ContentDocumentId', 'LinkedEntityId', 'ShareType', 'Visibility' }
-                );
-                /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-                Database.insert(nextCdl, AccessLevel.SYSTEM_MODE);
-            } catch (Exception shareErr) {
-                System.debug(
-                    LoggingLevel.ERROR,
-                    'Portwood: failed to share intermediate signing PDF with next signer: ' + shareErr.getMessage()
-                );
-            }
-        }
-        DocGenFlsGuard.guestAssertUpdateable(parentReq, reqUpd);
-        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-        requireDmlSuccess(
-            Database.update(parentReq, false, AccessLevel.SYSTEM_MODE),
-            'Update composited signature request status',
-            parentReq.Id
-        );
 
         // Signer form-field writeback: this guided drawn-signature path stores the
         // client-composited PDF directly and never enqueues TemplateSignaturePdfQueueable
@@ -3499,19 +3819,30 @@ public without sharing class DocGenSignatureController {
         if (String.isBlank(base64Pdf) || base64Pdf.length() > 4000000 || !base64Pdf.startsWith('JVBERi0'))
             throw new AuraHandledException('The completed PDF is invalid or too large. Contact the sender.');
         SavePdfSignatureResult result;
+        Savepoint preparedSp = Database.setSavepoint();
         preparedPdfSave = true;
         try {
             result = saveCompositedSignedPdf(token, base64Pdf, consentGiven, ipAddress, userAgent, formFieldJson);
+            if (result.success == true) {
+                DocGen_Signature_Request__c revision = new DocGen_Signature_Request__c(
+                    Id = request.Id,
+                    PDF_Revision__c = request.PDF_Revision__c + 1
+                );
+                DocGenFlsGuard.guestAssertUpdateable(revision, new Set<String>{ 'PDF_Revision__c' });
+                checkDml(
+                    Database.update(revision, false, AccessLevel.SYSTEM_MODE),
+                    'Bump prepared PDF revision',
+                    request.Id
+                );
+            }
+        } catch (DmlRollbackException dmlEx) {
+            result = new SavePdfSignatureResult();
+            result.success = false;
+            result.message = handleDmlRollback(preparedSp, dmlEx);
+            result.isComplete = false;
+            result.remaining = null;
         } finally {
             preparedPdfSave = false;
-        }
-        if (result.success == true) {
-            DocGen_Signature_Request__c revision = new DocGen_Signature_Request__c(
-                Id = request.Id,
-                PDF_Revision__c = request.PDF_Revision__c + 1
-            );
-            DocGenFlsGuard.guestAssertUpdateable(revision, new Set<String>{ 'PDF_Revision__c' });
-            Database.update(revision, AccessLevel.SYSTEM_MODE);
         }
         return result;
     }
@@ -3901,7 +4232,9 @@ public without sharing class DocGenSignatureController {
                 Signature_Request__c,
                 Signature_Request__r.Template__r.Name,
                 Signature_Request__r.Original_Document_CV_Id__c,
-                Signature_Request__r.Document_Title_Format__c
+                Signature_Request__r.Document_Title_Format__c,
+                Signature_Request__r.Template__r.Form_Fields_Config__c,
+                Signature_Request__r.Form_Fields_Snapshot__c
             FROM DocGen_Signer__c
             WHERE Secure_Token__c = :token
             WITH SYSTEM_MODE
@@ -3928,12 +4261,13 @@ public without sharing class DocGenSignatureController {
                 'Status__c',
                 'PIN_Verified_At__c',
                 'Sort_Order__c',
-                'Signature_Request__c'
+                'Signature_Request__c',
+                'Field_Data_Json__c'
             }
         );
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signer__c> allSigners = [
-            SELECT Id, Signer_Name__c, Role_Name__c, Signer_Email__c, Status__c, PIN_Verified_At__c
+            SELECT Id, Signer_Name__c, Role_Name__c, Signer_Email__c, Status__c, PIN_Verified_At__c, Field_Data_Json__c
             FROM DocGen_Signer__c
             WHERE Signature_Request__c = :reqId
             WITH SYSTEM_MODE
@@ -3993,6 +4327,42 @@ public without sharing class DocGenSignatureController {
             );
         }
 
+        // #601 — Form Field Responses for the drawn certificate. Each signer input is owned
+        // by one signer, so the completing signer's browser only holds its OWN answers; the
+        // other signers' saved answers (Field_Data_Json__c) are attached to their roster
+        // entries here so the certificate can list every signer's responses, as the server
+        // certificate does (DocGenSignatureService). Only fields flagged "On Certificate", and
+        // only once every other signer has signed: the certificate is drawn only then, and
+        // these are exactly the values that certificate shows to every party.
+        if (othersUnsigned == 0) {
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Template__c.sObjectType,
+                new Set<String>{ 'Form_Fields_Config__c' }
+            );
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Signature_Request__c.sObjectType,
+                new Set<String>{ 'Form_Fields_Snapshot__c' }
+            );
+            // #539 — list answers by the configuration captured when the request was sent.
+            String formConfig = me[0].Signature_Request__r != null
+                ? DocGenFieldWritebackService.requestConfig(me[0].Signature_Request__r)
+                : null;
+            List<DocGenFieldWritebackService.FormFieldDef> certDefs = new List<DocGenFieldWritebackService.FormFieldDef>();
+            for (DocGenFieldWritebackService.FormFieldDef def : DocGenFieldWritebackService.parseConfig(formConfig)) {
+                if (def.listOnCertificate == true) {
+                    certDefs.add(def);
+                }
+            }
+            if (!certDefs.isEmpty()) {
+                for (Integer i = 0; i < allSigners.size(); i++) {
+                    // The completing signer's answers are not saved yet; its browser adds them.
+                    if (allSigners[i].Id != myId) {
+                        roster[i].put('formFields', certificateAnswers(allSigners[i], certDefs));
+                    }
+                }
+            }
+        }
+
         return new Map<String, Object>{
             'documentTitle' => docTitle,
             'requestId' => reqId,
@@ -4004,5 +4374,54 @@ public without sharing class DocGenSignatureController {
             // cert then omits the link (file-drop verification still works).
             'verifyUrl' => DocGenSignatureService.buildVerifyUrl(reqId)
         };
+    }
+
+    /**
+     * #601 — one signer's "On Certificate" answers as [{label, value}] rows for the drawn
+     * certificate. Mirrors the server certificate (DocGenSignatureService): only the inputs
+     * this signer answered (their saved payload carries exactly the keys they own), with
+     * checkboxes shown as Yes/No.
+     */
+    @TestVisible
+    private static List<Map<String, Object>> certificateAnswers(
+        DocGen_Signer__c signer,
+        List<DocGenFieldWritebackService.FormFieldDef> certDefs
+    ) {
+        List<Map<String, Object>> rows = new List<Map<String, Object>>();
+        if (signer == null || String.isBlank(signer.Field_Data_Json__c) || certDefs == null) {
+            return rows;
+        }
+        Map<String, Object> vals;
+        try {
+            Object parsed = JSON.deserializeUntyped(signer.Field_Data_Json__c);
+            if (!(parsed instanceof Map<String, Object>)) {
+                return rows;
+            }
+            vals = (Map<String, Object>) parsed;
+        } catch (Exception e) {
+            return rows; // unparseable payload: list no answers for this signer
+        }
+        for (DocGenFieldWritebackService.FormFieldDef def : certDefs) {
+            if (!vals.containsKey(def.key)) {
+                continue;
+            }
+            Object raw = vals.get(def.key);
+            String display;
+            if (def.type == 'checkbox') {
+                Boolean checked = raw instanceof Boolean
+                    ? (Boolean) raw
+                    : (raw != null && String.valueOf(raw).equalsIgnoreCase('true'));
+                display = checked ? 'Yes' : 'No';
+            } else {
+                display = raw == null ? '' : String.valueOf(raw);
+            }
+            rows.add(
+                new Map<String, Object>{
+                    'label' => String.isNotBlank(def.label) ? def.label : def.key,
+                    'value' => display
+                }
+            );
+        }
+        return rows;
     }
 }

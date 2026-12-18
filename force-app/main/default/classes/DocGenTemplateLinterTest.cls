@@ -183,6 +183,24 @@ private class DocGenTemplateLinterTest {
     }
 
     @isTest
+    static void inputNamespaceTagsAreNotFieldWarnings() {
+        List<DocGenAiHtmlValidator.Finding> findings = DocGenTemplateLinter.lint(
+            '<p>{Name}</p><p>{Input.DocHeading}</p>',
+            accountTemplate('Name')
+        );
+        System.assertEquals(
+            null,
+            findRule(findings, 'Merge tag does not resolve'),
+            'Flow supplemental {Input.*} tags must not be flagged as unknown fields: ' + findings
+        );
+        System.assertEquals(
+            null,
+            findRule(findings, 'Field not in Query Config'),
+            'Flow supplemental {Input.*} tags must not be flagged as missing from Query Config: ' + findings
+        );
+    }
+
+    @isTest
     static void fieldMissingFromQueryConfigIsReported() {
         // Industry exists on Account but the template only queries Name — the tag
         // merges blank and nothing at generation time says why.

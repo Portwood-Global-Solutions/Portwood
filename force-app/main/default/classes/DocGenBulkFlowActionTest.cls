@@ -64,6 +64,49 @@ private class DocGenBulkFlowActionTest {
         System.assertEquals(null, job.Merged_PDF_CV__c);
     }
 
+    // #740 — Merge PDFs in Browser + Also Keep Individual Files used to drop the second
+    // flag. Both must now land on ONE browser-merge job.
+    @IsTest
+    static void browserMergeWithKeepIndividualFilesCreatesOneJobThatKeepsFiles() {
+        DocGen_Template__c template = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        template.Type__c = 'HTML';
+        template.Output_Format__c = 'PDF';
+        template.Is_Active__c = true;
+        update template;
+
+        DocGenBulkFlowAction.Request both = new DocGenBulkFlowAction.Request();
+        both.templateId = template.Id;
+        both.queryCondition = 'Name = \'Test Account 1\'';
+        both.browserMerge = true;
+        both.keepIndividualFiles = true;
+
+        DocGenBulkFlowAction.Request mergeOnly = new DocGenBulkFlowAction.Request();
+        mergeOnly.templateId = template.Id;
+        mergeOnly.queryCondition = 'Name = \'Test Account 2\'';
+        mergeOnly.browserMerge = true;
+
+        List<DocGenBulkFlowAction.Response> responses = DocGenBulkFlowAction.generateBulkDocuments(
+            new List<DocGenBulkFlowAction.Request>{ both, mergeOnly }
+        );
+
+        System.assertEquals(true, responses[0].success, 'Both flags together must start: ' + responses[0].errorMessage);
+        System.assertEquals(true, responses[1].success, 'Browser merge alone must start: ' + responses[1].errorMessage);
+        System.assertEquals(2, [SELECT COUNT() FROM DocGen_Job__c], 'One job per request — never a second job.');
+        DocGen_Job__c bothJob = [
+            SELECT Browser_Merge__c, Keep_Individual_Files__c
+            FROM DocGen_Job__c
+            WHERE Id = :responses[0].jobId
+        ];
+        System.assertEquals(true, bothJob.Browser_Merge__c);
+        System.assertEquals(true, bothJob.Keep_Individual_Files__c, 'Keep Individual Files must reach the job.');
+        System.assertEquals(
+            false,
+            [SELECT Keep_Individual_Files__c FROM DocGen_Job__c WHERE Id = :responses[1].jobId]
+            .Keep_Individual_Files__c,
+            'Browser merge alone keeps its private-source behaviour.'
+        );
+    }
+
     @IsTest
     static void duplexPaddingInputReachesTheJob() {
         User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
@@ -415,6 +458,173 @@ private class DocGenBulkFlowActionTest {
             // Reported on the outputs — a fault would take the whole Flow down.
             System.assertEquals(false, responses[0].success, 'A bad sort field should fail the action.');
             System.assertNotEquals(null, responses[0].errorMessage, 'The Flow author needs to be told why.');
+        }
+    }
+
+    // ── Saved report as the record source ───────────────────────────────────
+    // Apex tests cannot create a Report, so these cover the Flow-side guards,
+    // the catchable report path, and the report job submit. Report resolution
+    // itself is shared with the Bulk Generation screen.
+
+    private static DocGenBulkFlowAction.Response runSingle(DocGenBulkFlowAction.Request req) {
+        return DocGenBulkFlowAction.generateBulkDocuments(new List<DocGenBulkFlowAction.Request>{ req })[0];
+    }
+
+    @IsTest
+    static void testReportAndRecordIdsTogetherFailClosed() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+            Account acct = [SELECT Id FROM Account LIMIT 1];
+            DocGenBulkFlowAction.Request req = new DocGenBulkFlowAction.Request();
+            req.templateId = temp.Id;
+            req.reportId = '00O000000000001';
+            req.recordIds = new List<String>{ acct.Id };
+
+            Test.startTest();
+            DocGenBulkFlowAction.Response res = runSingle(req);
+            Test.stopTest();
+
+            System.assertEquals(false, res.success, 'Two record sources must be rejected.');
+            System.assert(res.errorMessage.contains('not both'), 'Unexpected error: ' + res.errorMessage);
+            System.assertEquals(0, [SELECT COUNT() FROM DocGen_Job__c], 'No job should be inserted.');
+        }
+    }
+
+    @IsTest
+    static void testMalformedReportIdReportsErrorWithoutJob() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+            DocGenBulkFlowAction.Request req = new DocGenBulkFlowAction.Request();
+            req.templateId = temp.Id;
+            req.reportId = 'not-a-report';
+
+            Test.startTest();
+            DocGenBulkFlowAction.Response res = runSingle(req);
+            Test.stopTest();
+
+            System.assertEquals(false, res.success, 'A malformed Report ID must fail the action.');
+            System.assert(res.errorMessage.contains('Invalid Report ID'), 'Unexpected error: ' + res.errorMessage);
+            System.assertEquals(0, [SELECT COUNT() FROM DocGen_Job__c], 'No job should be inserted.');
+        }
+    }
+
+    @IsTest
+    static void testNonReportIdIsRejected() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+            Account acct = [SELECT Id FROM Account LIMIT 1];
+            DocGenBulkFlowAction.Request req = new DocGenBulkFlowAction.Request();
+            req.templateId = temp.Id;
+            req.reportId = acct.Id;
+
+            Test.startTest();
+            DocGenBulkFlowAction.Response res = runSingle(req);
+            Test.stopTest();
+
+            System.assertEquals(false, res.success, 'An Account ID is not a report.');
+            System.assert(
+                res.errorMessage.contains('saved Salesforce report'),
+                'Unexpected error: ' + res.errorMessage
+            );
+            System.assertEquals(0, [SELECT COUNT() FROM DocGen_Job__c], 'No job should be inserted.');
+        }
+    }
+
+    @IsTest
+    static void testUnknownReportFailsOnOutputsNotTheInterview() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+            DocGenBulkFlowAction.Request req = new DocGenBulkFlowAction.Request();
+            req.templateId = temp.Id;
+            // Report ID alone is a valid record source: it must reach report
+            // resolution rather than the "no filter supplied" guard.
+            req.reportId = '00O000000000001';
+
+            Test.startTest();
+            DocGenBulkFlowAction.Response res = runSingle(req);
+            Test.stopTest();
+
+            System.assertEquals(false, res.success, 'A report that cannot be read must fail the action.');
+            System.assertNotEquals(null, res.errorMessage, 'The Flow author needs to be told why.');
+            System.assert(
+                !res.errorMessage.contains('WHERE condition must be supplied'),
+                'Report ID must count as a record source: ' + res.errorMessage
+            );
+            System.assertEquals(0, [SELECT COUNT() FROM DocGen_Job__c], 'No job should be inserted.');
+        }
+    }
+
+    @IsTest
+    static void testReportAfterPendingDmlReturnsErrorInsteadOfFaulting() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+            Test.startTest();
+            // Same shape as a Flow that creates a record before calling the action.
+            insert new Account(Name = 'Created earlier in the Flow');
+            DocGenBulkFlowAction.Request req = new DocGenBulkFlowAction.Request();
+            req.templateId = temp.Id;
+            req.reportId = '00O000000000001';
+            DocGenBulkFlowAction.Response res = runSingle(req);
+            Test.stopTest();
+
+            System.assertEquals(false, res.success, 'A report after DML must fail on the outputs.');
+            System.assert(
+                res.errorMessage.contains('cannot run after this Flow transaction'),
+                'Unexpected error: ' + res.errorMessage
+            );
+        }
+    }
+
+    @IsTest
+    static void testToReportIdAcceptsReportPrefix() {
+        Id reportId = DocGenBulkFlowAction.toReportId('  00O000000000001  ');
+        System.assertEquals(Report.SObjectType, reportId.getSObjectType(), 'Should resolve to a Report ID.');
+    }
+
+    @IsTest
+    static void testCombineWithIdClause() {
+        String idClause = 'Id IN (\'001000000000001AAA\')';
+        System.assertEquals(
+            '(Industry = \'Tech\') AND ' + idClause,
+            DocGenBulkFlowAction.combineWithIdClause('Account', 'Industry = \'Tech\'', idClause),
+            'A WHERE condition should be ANDed with the report clause.'
+        );
+        System.assertEquals(
+            idClause,
+            DocGenBulkFlowAction.combineWithIdClause('Account', null, idClause),
+            'A report alone should use its clause as-is.'
+        );
+    }
+
+    @IsTest
+    static void testSubmitReportJobInternalCreatesScopedJob() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+            List<Account> accts = [SELECT Id FROM Account LIMIT 2];
+            String condition = 'Id IN (\'' + accts[0].Id + '\',\'' + accts[1].Id + '\')';
+
+            Test.startTest();
+            Id jobId = DocGenBulkController.submitReportJobInternal(
+                temp.Id,
+                condition,
+                'Report job',
+                false,
+                200,
+                false,
+                null,
+                null
+            );
+            Test.stopTest();
+
+            DocGen_Job__c job = [SELECT Query_Condition__c, Label__c FROM DocGen_Job__c WHERE Id = :jobId];
+            System.assertEquals(condition, job.Query_Condition__c, 'The report clause should scope the job.');
+            System.assertEquals('Report job', job.Label__c, 'The label should carry through.');
         }
     }
 

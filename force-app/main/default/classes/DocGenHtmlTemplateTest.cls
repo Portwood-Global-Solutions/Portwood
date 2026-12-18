@@ -51,41 +51,114 @@ private class DocGenHtmlTemplateTest {
         String rendered = DocGenService.lastRenderedHtml;
         System.assert(rendered.contains('HTMLTpl Test Co'), 'Body merge tag should resolve: ' + rendered);
         System.assert(rendered.contains('Technology'), 'Industry merge tag should resolve');
-        // Headers WITH counter tokens emit @page content CSS (Flying Saucer only
-        // resolves counter(page)/counter(pages) inside @page rules).
-        System.assert(rendered.contains('@top-center'), '@top-center margin box expected for header with counters');
+        // #683: bands with counters are running elements like any other header/footer,
+        // and each token becomes a span that a :before counter rule fills in.
+        System.assert(rendered.contains('@top-center { content: element(dgheader)'), rendered);
+        System.assert(rendered.contains('@bottom-center { content: element(dgfooter)'), rendered);
+        System.assert(rendered.contains('running(dgheader)'), 'header is a running element');
+        System.assert(rendered.contains('running(dgfooter)'), 'footer is a running element');
         System.assert(
-            rendered.contains('@bottom-center'),
-            '@bottom-center margin box expected for footer with counters'
-        );
-        System.assert(rendered.contains('counter(page)'), 'counter(page) call expected for {PageNumber}');
-        System.assert(rendered.contains('counter(pages)'), 'counter(pages) call expected for {TotalPages}');
-        // #160: counter margin boxes must declare font-family (Flying Saucer @page boxes
-        // don't inherit from body), else they render in default Times serif vs Arial body.
-        System.assert(
-            rendered.contains('@bottom-center { content:') || rendered.contains('@bottom-center {'),
-            '@bottom-center present'
-        );
-        Integer bc = rendered.indexOf('@bottom-center');
-        System.assert(
-            bc != -1 && rendered.substring(bc, Math.min(bc + 260, rendered.length())).contains('font-family'),
-            '#160: @bottom-center counter box must declare font-family: ' +
-            rendered.substring(bc, Math.min(bc + 260, rendered.length()))
-        );
-        // Header text should survive into the CSS content string (with merged {Name} resolved).
-        System.assert(
-            rendered.contains('Hdr HTMLTpl Test Co'),
-            'Header text with {Name} resolved should appear in CSS: ' + rendered
-        );
-        // When all headers/footers contain counter tokens, the running-element scaffolding is skipped.
-        System.assert(
-            !rendered.contains('running(dgheader)'),
-            'Running header CSS should NOT be present when header uses counters'
+            rendered.contains('.docgen-page-number:before { content: counter(page); }'),
+            'counter(page) rule expected for {PageNumber}'
         );
         System.assert(
-            !rendered.contains('running(dgfooter)'),
-            'Running footer CSS should NOT be present when footer uses counters'
+            rendered.contains('.docgen-total-pages:before { content: counter(pages); }'),
+            'counter(pages) rule expected for {TotalPages}'
         );
+        System.assert(
+            rendered.contains('Hdr HTMLTpl Test Co Page <span class="docgen-page-number"></span>'),
+            'Header keeps its text with {Name} resolved and the counter span: ' + rendered
+        );
+        System.assert(
+            rendered.contains(
+                'Ftr <span class="docgen-page-number"></span> of <span class="docgen-total-pages"></span>'
+            ),
+            rendered
+        );
+        System.assert(!rendered.contains('{PageNumber}') && !rendered.contains('{TotalPages}'), rendered);
+        // No band is flattened into an @page `content:` string any more.
+        System.assert(!rendered.contains('content: "'), rendered);
+        // A plain counter band keeps the centred 9pt grey look it had before #683.
+        System.assert(
+            rendered.contains('class="docgen-counter-band" style="text-align: center; font-size: 9pt; color: #444;"'),
+            rendered
+        );
+    }
+
+    @IsTest
+    static void pageCounterTokensAreCaseInsensitiveAndAcceptPageTotal() {
+        // #683 A/B: {pagenumber} printed raw and {pagetotal} merged to blank.
+        Account acct = [SELECT Id FROM Account LIMIT 1];
+        Id tmplId = createHtmlTemplate(
+            '<div>{ pagenumber } / {TOTALPAGES}</div>',
+            '<div>Page {pagenumber} of {pagetotal}</div>',
+            '<html><body><p>{Name}</p></body></html>'
+        );
+
+        Test.startTest();
+        DocGenService.generatePdfBlob(tmplId, acct.Id);
+        Test.stopTest();
+
+        String rendered = DocGenService.lastRenderedHtml;
+        System.assert(
+            rendered.contains('<span class="docgen-page-number"></span> / <span class="docgen-total-pages"></span>'),
+            rendered
+        );
+        System.assert(
+            rendered.contains(
+                'Page <span class="docgen-page-number"></span> of <span class="docgen-total-pages"></span>'
+            ),
+            'lowercase tokens and the {PageTotal} alias must both become counters: ' + rendered
+        );
+        System.assert(!rendered.containsIgnoreCase('{pagenumber'), rendered);
+        System.assert(!rendered.containsIgnoreCase('{pagetotal}'), rendered);
+    }
+
+    @IsTest
+    static void pageTotalAliasSurvivesTheMerge() {
+        // processXml must hand {PageTotal} to wrapHtmlForPdf untouched, not resolve it
+        // as a (non-existent) field and emit ''.
+        System.assertEquals(
+            'of {PageTotal} / {pagetotal}',
+            DocGenService.processXmlForTest('of {PageTotal} / {pagetotal}', new Map<String, Object>())
+        );
+    }
+
+    @IsTest
+    static void counterBandKeepsItsStylingAndImages() {
+        // #683 C: a band with a counter was flattened to centred grey 9pt text and lost
+        // its image. It must now render as authored.
+        String header =
+            '<table style="width:100%;"><tr><td><img src="/sfc/servlet.shepherd/version/download/068000000000001" width="120" height="40"/></td>' +
+            '<td style="text-align:right;">Page {PageNumber} of {TotalPages}</td></tr></table>';
+        String footer = '<div style="text-align:right;color:#c00;"><b>Confidential</b> | Page {PageNumber}</div>';
+        String out = DocGenService.wrapHtmlForPdf('<p>Body</p>', '', header, footer);
+
+        System.assert(out.contains('<img src="/sfc/servlet.shepherd/version/download/068000000000001"'), out);
+        System.assert(out.contains('<td style="text-align:right;">Page <span class="docgen-page-number">'), out);
+        System.assert(out.contains('<div style="text-align:right;color:#c00;"><b>Confidential</b>'), out);
+        System.assert(out.contains('running(dgheader)') && out.contains('running(dgfooter)'), out);
+        System.assert(!out.contains('content: "'), 'nothing is flattened into @page content: ' + out);
+        // A laid-out band renders as authored: no inherited centring from the plain-band default.
+        System.assert(!out.contains('docgen-counter-band'), out);
+    }
+
+    @IsTest
+    static void bodyPageCountersResolveButEncodedBracesStayLiteral() {
+        // #683 D: counters in the body reached Blob.toPdf as raw text.
+        String out = DocGenService.wrapHtmlForPdf(
+            '<p>Page {PageNumber} of {TotalPages}</p><p>Literal &#123;PageNumber&#125;</p>',
+            '',
+            null,
+            null
+        );
+        System.assert(
+            out.contains('Page <span class="docgen-page-number"></span> of <span class="docgen-total-pages"></span>'),
+            out
+        );
+        System.assert(out.contains('.docgen-page-number:before { content: counter(page); }'), out);
+        // &#123;…&#125; is the documented way to print a literal brace in the body.
+        System.assert(out.contains('Literal &#123;PageNumber&#125;'), out);
     }
 
     @IsTest

@@ -126,9 +126,14 @@ public with sharing class DocGenGiantQueryRouter {
         // a relationship past the budget falls back to the row-count estimate,
         // which errs toward async (safe).
         Integer sampleBudget = 2;
+        // #730: the scout now counts nested lists (Cases under Contacts), but the batch
+        // harvests "lookup = record Id" and finds none of their rows. Routing on one would
+        // hand the batch a list it renders empty, so they stay synchronous, as they did
+        // when the scout counted them 0.
+        Map<String, String> nestedLists = DocGenDataRetriever.nestedListParents(queryConfig);
         for (String relKey : d.counts.keySet()) {
             Integer rows = d.counts.get(relKey);
-            if (rows == null || rows == 0) {
+            if (rows == null || rows == 0 || nestedLists.containsKey(relKey)) {
                 continue;
             }
 
@@ -188,7 +193,7 @@ public with sharing class DocGenGiantQueryRouter {
                     String alias = (String) n.get('alias');
                     String rel = (String) n.get('relationshipName');
                     String effectiveKey = String.isNotBlank(alias) ? alias : rel;
-                    if (relKey.equals(effectiveKey) && DocGenDataRetriever.supportsGiantQueryCollection(n)) {
+                    if (relKey.equals(effectiveKey) && DocGenDataRetriever.isGiantQueryCandidate(n, nodes)) {
                         return n;
                     }
                 }

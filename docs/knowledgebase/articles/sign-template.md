@@ -20,7 +20,7 @@ The role **Customer** must match the signer's role in the request. Keep each sig
 
 If the agreement uses a shared clause, place the snippet tag in the template, then add each signing field directly below or beside it in the template body. Check the field count when you select the template in Signature Sender. [Copy a clause with initials and a signature](#shared-content)
 
-Use `Initials` for initials and `DatePick` for a date the signer chooses. Use `:inline` as a final suffix when you intentionally want a compact mark instead of the default signature card.
+Use `Initials` for initials, `DatePick` for a date the signer chooses, and `Title` for a plain-text title or role the signer enters. Use `:inline` as a final suffix when you intentionally want a compact mark instead of the default signature card.
 
 In **Edit Template**, set a default signing order, signed document title, or link expiration for single-template requests. The sender can change any of these when preparing a request. Leave the title blank to use the template name, or leave expiration blank to use the organization setting.
 

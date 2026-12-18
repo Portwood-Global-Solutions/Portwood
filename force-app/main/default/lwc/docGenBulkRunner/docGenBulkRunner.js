@@ -1,6 +1,7 @@
 import { LightningElement, track, wire } from 'lwc';
 import { ShowToastEvent } from 'lightning/platformShowToastEvent';
 import { NavigationMixin } from 'lightning/navigation';
+import LightningConfirm from 'lightning/confirm';
 import { refreshApex } from '@salesforce/apex';
 import CURRENT_USER_ID from '@salesforce/user/Id';
 import { downloadBase64, extractWhereClause } from 'c/docGenUtils';
@@ -10,10 +11,12 @@ import submitJob from '@salesforce/apex/DocGenBulkController.submitJob';
 import previewReport from '@salesforce/apex/DocGenBulkController.previewReport';
 import submitReportJob from '@salesforce/apex/DocGenBulkController.submitReportJob';
 import getAvailableReports from '@salesforce/apex/DocGenController.getAvailableReports';
-import submitBrowserMergeJob from '@salesforce/apex/DocGenBulkController.submitBrowserMergeJobWithPadding';
+import submitBrowserMergeJob from '@salesforce/apex/DocGenBulkController.submitBrowserMergeJobWithIndividualFiles';
 import retryBrowserMergeJob from '@salesforce/apex/DocGenBulkController.retryBrowserMergeJob';
 import getBrowserMergeDownloadUrl from '@salesforce/apex/DocGenBulkController.getBrowserMergeDownloadUrl';
-import submitBrowserReportJob from '@salesforce/apex/DocGenBulkController.submitBrowserReportJob';
+import cancelJob from '@salesforce/apex/DocGenBulkController.cancelJob';
+import canCancelAnyJob from '@salesforce/apex/DocGenBulkController.canCancelAnyJob';
+import submitBrowserReportJob from '@salesforce/apex/DocGenBulkController.submitBrowserReportJobWithIndividualFiles';
 import getSortableFields from '@salesforce/apex/DocGenBulkController.getSortableFields';
 import getJobStatus from '@salesforce/apex/DocGenBulkController.getJobStatus';
 import getSavedQueries from '@salesforce/apex/DocGenBulkController.getSavedQueries';
@@ -35,10 +38,15 @@ import JOB_ERROR_LOG_FIELD from '@salesforce/schema/DocGen_Job__c.Error_Log__c';
 import JOB_ERROR_FIELD from '@salesforce/schema/DocGen_Job__c.Error_Count__c';
 import JOB_TOTAL_FIELD from '@salesforce/schema/DocGen_Job__c.Total_Records__c';
 import JOB_BROWSER_MERGE_FIELD from '@salesforce/schema/DocGen_Job__c.Browser_Merge__c';
+import JOB_PARENT_RECORD_FIELD from '@salesforce/schema/DocGen_Job__c.Parent_Record_Id__c';
 
 const POLL_INTERVAL_MS = 5000;
-const TERMINAL_STATUSES = ['Completed', 'Failed', 'Completed with Errors'];
+const TERMINAL_STATUSES = ['Completed', 'Failed', 'Completed with Errors', 'Cancelled'];
+// Statuses a bulk job can still be cancelled from (mirrors DocGenJobCancel.CANCELLABLE_STATUSES).
+const CANCELLABLE_STATUSES = ['Queued', 'Processing', 'Recovering'];
 const BROWSER_MERGE_MODE = 'browserMerge';
+// #740 — browser merge whose per-record PDFs are also saved to each record and the job's Files.
+const BROWSER_MERGE_INDIVIDUAL_MODE = 'browserMergeIndividual';
 const BROWSER_PDF_TEMPLATE_TYPES = ['HTML', 'Canvas', 'Word'];
 
 export default class DocGenBulkRunner extends NavigationMixin(LightningElement) {
@@ -73,6 +81,10 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
     @track jobBrowserActions = {};
     isOpeningBrowserDownload = false;
     isRetryingBrowserMerge = false;
+    jobCanCancel = false;
+    isCancellingJob = false;
+    // A Portwood administrator can cancel jobs other people started.
+    canCancelAny = false;
 
     // Saved Queries State
     @track savedQueries = [];
@@ -88,6 +100,16 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
     // Wire Templates
     _wiredTemplateResult;
     _templateDataMap = {};
+
+    @wire(canCancelAnyJob)
+    wiredCanCancelAny({ data }) {
+        if (data === undefined) return;
+        this.canCancelAny = data === true;
+        this.recentJobs = this.recentJobs.map((rj) => ({
+            ...rj,
+            canCancel: rj.cancellable && (rj.mine || this.canCancelAny)
+        }));
+    }
 
     @wire(getBulkTemplates)
     wiredTemplates(result) {
@@ -126,7 +148,7 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
     @track recentJobs = [];
     @track jobLabel = '';
     @track batchSize = 1;
-    @track outputMode = 'combined'; // 'individual', 'combined', 'both', 'browserMerge'
+    @track outputMode = 'combined'; // 'individual', 'combined', 'both', 'browserMerge', 'browserMergeIndividual'
     @track jobSearchTerm = '';
 
     // Job analysis state
@@ -307,21 +329,23 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
     loadRecentJobs() {
         return getRecentJobs()
             .then((data) => {
-                this.recentJobs = data.map((j) => ({
-                    id: j.Id,
-                    name: j.Name,
-                    label: j[JOB_LABEL_FIELD.fieldApiName] || '',
-                    templateName: j.Template__r ? j.Template__r.Name : '',
-                    outputFormat: j.Template__r ? j.Template__r[OUT_FMT_FIELD.fieldApiName] : '',
-                    status: j[JOB_STATUS_FIELD.fieldApiName],
-                    success: j[JOB_SUCCESS_FIELD.fieldApiName] || 0,
-                    error: j[JOB_ERROR_FIELD.fieldApiName] || 0,
-                    total: j[JOB_TOTAL_FIELD.fieldApiName] || 0,
-                    date: new Date(j.CreatedDate).toLocaleDateString(),
-                    isRunning: !TERMINAL_STATUSES.includes(j[JOB_STATUS_FIELD.fieldApiName]),
-                    displayName: j[JOB_LABEL_FIELD.fieldApiName] || (j.Template__r ? j.Template__r.Name : j.Name),
-                    ...this.browserMergeActions(j)
-                }));
+                this.recentJobs = data.map((j) =>
+                    this.withCancel(j, {
+                        id: j.Id,
+                        name: j.Name,
+                        label: j[JOB_LABEL_FIELD.fieldApiName] || '',
+                        templateName: j.Template__r ? j.Template__r.Name : '',
+                        outputFormat: j.Template__r ? j.Template__r[OUT_FMT_FIELD.fieldApiName] : '',
+                        status: j[JOB_STATUS_FIELD.fieldApiName],
+                        success: j[JOB_SUCCESS_FIELD.fieldApiName] || 0,
+                        error: j[JOB_ERROR_FIELD.fieldApiName] || 0,
+                        total: j[JOB_TOTAL_FIELD.fieldApiName] || 0,
+                        date: new Date(j.CreatedDate).toLocaleDateString(),
+                        isRunning: !TERMINAL_STATUSES.includes(j[JOB_STATUS_FIELD.fieldApiName]),
+                        displayName: j[JOB_LABEL_FIELD.fieldApiName] || (j.Template__r ? j.Template__r.Name : j.Name),
+                        ...this.browserMergeActions(j)
+                    })
+                );
             })
             .catch(() => {});
     }
@@ -350,22 +374,43 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
             { label: 'Print-Ready Packet', value: 'combined' },
             { label: 'Combined + Individual', value: 'both' }
         ];
+        // Both browser modes need an HTML, Canvas or Word template with PDF output, or a
+        // native Word (.docx) template (#736). Excel and PowerPoint cannot be merged.
         if (this.supportsBrowserMerge) {
-            options.push({ label: 'Merge PDFs in Browser', value: BROWSER_MERGE_MODE });
+            options.push({ label: 'Merge in Browser', value: BROWSER_MERGE_MODE });
+            options.push({
+                label: 'Merge in Browser + Individual Files',
+                value: BROWSER_MERGE_INDIVIDUAL_MODE
+            });
         }
         return options;
     }
 
-    get supportsBrowserMerge() {
-        const template = this._templateDataMap[this.selectedTemplateId];
+    _isWordNativeTemplate(template) {
         return (
-            template?.[OUT_FMT_FIELD.fieldApiName] === 'PDF' &&
-            BROWSER_PDF_TEMPLATE_TYPES.includes(template[TEMPLATE_TYPE_FIELD.fieldApiName])
+            template?.[TEMPLATE_TYPE_FIELD.fieldApiName] === 'Word' &&
+            template?.[OUT_FMT_FIELD.fieldApiName] === 'Native'
         );
     }
 
+    get isWordOutputSelected() {
+        return this._isWordNativeTemplate(this._templateDataMap[this.selectedTemplateId]);
+    }
+
+    get supportsBrowserMerge() {
+        const template = this._templateDataMap[this.selectedTemplateId];
+        if (!template) return false;
+        const format = template[OUT_FMT_FIELD.fieldApiName];
+        const type = template[TEMPLATE_TYPE_FIELD.fieldApiName];
+        return (format === 'PDF' && BROWSER_PDF_TEMPLATE_TYPES.includes(type)) || this._isWordNativeTemplate(template);
+    }
+
     get browserMerge() {
-        return this.outputMode === BROWSER_MERGE_MODE;
+        return this.outputMode === BROWSER_MERGE_MODE || this.outputMode === BROWSER_MERGE_INDIVIDUAL_MODE;
+    }
+
+    get keepIndividualFiles() {
+        return this.outputMode === BROWSER_MERGE_INDIVIDUAL_MODE;
     }
 
     resetUnsupportedBrowserMerge() {
@@ -390,7 +435,7 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
     @track duplexPadding = false;
 
     get showDuplexPadding() {
-        return this.mergePdf || this.browserMerge;
+        return this.mergePdf || (this.browserMerge && !this.isWordOutputSelected);
     }
 
     handleDuplexPaddingChange(event) {
@@ -436,18 +481,75 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
         });
     }
 
+    // A bulk job still running in a status the cancel can stop. Single-record
+    // giant-query jobs (they carry Parent_Record_Id__c) cannot be cancelled.
+    isCancellableJob(job) {
+        return (
+            CANCELLABLE_STATUSES.includes(job[JOB_STATUS_FIELD.fieldApiName]) &&
+            !job[JOB_PARENT_RECORD_FIELD.fieldApiName]
+        );
+    }
+
+    isMyJob(job) {
+        return job.OwnerId === CURRENT_USER_ID || job.CreatedById === CURRENT_USER_ID;
+    }
+
+    canCancelJob(job) {
+        return this.isCancellableJob(job) && (this.isMyJob(job) || this.canCancelAny);
+    }
+
+    withCancel(job, row) {
+        const cancellable = this.isCancellableJob(job);
+        const mine = this.isMyJob(job);
+        return { ...row, cancellable, mine, canCancel: cancellable && (mine || this.canCancelAny) };
+    }
+
+    async handleCancelJob(event) {
+        event.stopPropagation();
+        const jobId = event.currentTarget.dataset.jobid;
+        if (!jobId || this.isCancellingJob) return;
+        const confirmed = await LightningConfirm.open({
+            label: 'Cancel this job?',
+            message:
+                'Portwood stops generating documents for this job and deletes the documents it already generated, including any saved to records. A cancelled job cannot be restarted.',
+            theme: 'warning'
+        });
+        if (!confirmed) return;
+        this.isCancellingJob = true;
+        try {
+            await cancelJob({ jobId });
+            this.showToast('Job cancelled', 'The job has stopped. Its generated documents are being deleted.', 'info');
+            if (jobId === this.jobId) {
+                await this.pollJob();
+            }
+            this.loadRecentJobs();
+        } catch (error) {
+            this.showToast(
+                'Cancel Error',
+                error.body?.message || error.message || 'Could not cancel the job.',
+                'error'
+            );
+            this.loadRecentJobs();
+        } finally {
+            this.isCancellingJob = false;
+        }
+    }
+
     browserMergeActions(job) {
         if (job[JOB_BROWSER_MERGE_FIELD.fieldApiName] !== true || job.OwnerId !== CURRENT_USER_ID) return {};
         const status = job[JOB_STATUS_FIELD.fieldApiName];
         const success = job[JOB_SUCCESS_FIELD.fieldApiName] || 0;
         const total = job[JOB_TOTAL_FIELD.fieldApiName] || 0;
+        const isWord = this._isWordNativeTemplate(job.Template__r);
         return {
             downloadReady:
                 status === 'Completed' && success > 0 && success === total && !job[JOB_ERROR_FIELD.fieldApiName],
             retryReady:
                 total > 0 &&
                 job.CreatedById === CURRENT_USER_ID &&
-                (status === 'Failed' || status === 'Completed with Errors')
+                (status === 'Failed' || status === 'Completed with Errors'),
+            downloadLabel: isWord ? 'Download merged Word' : 'Download merged PDF',
+            retryLabel: isWord ? 'Retry missing docs' : 'Retry missing PDFs'
         };
     }
 
@@ -841,6 +943,7 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
         this.jobStatus = 'Queued';
         this.jobProgress = { success: 0, error: 0, total: 0, percent: 0 };
         this.jobBrowserActions = {};
+        this.jobCanCancel = false;
 
         try {
             // CxSAST: CSRF protection handled by Salesforce Aura/LWC framework
@@ -852,7 +955,7 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
                 duplexPadding: this.showDuplexPadding && this.duplexPadding
             };
             const options = this.browserMerge
-                ? common
+                ? { ...common, keepIndividualFiles: this.keepIndividualFiles }
                 : { ...common, mergeOnly: this.mergeOnly, mergePdf: this.mergePdf };
             if (this.usesReport) {
                 const submit = this.browserMerge ? submitBrowserReportJob : submitReportJob;
@@ -901,6 +1004,7 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
             this._pollFailures = 0;
             this.jobStatus = job[JOB_STATUS_FIELD.fieldApiName];
             this.jobBrowserActions = this.browserMergeActions(job);
+            this.jobCanCancel = this.canCancelJob(job);
             const total = job[JOB_TOTAL_FIELD.fieldApiName] || 0;
             const current = (job[JOB_SUCCESS_FIELD.fieldApiName] || 0) + (job[JOB_ERROR_FIELD.fieldApiName] || 0);
             this.jobProgress = {
@@ -914,13 +1018,16 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
             if (TERMINAL_STATUSES.includes(this.jobStatus)) {
                 this.stopPolling();
                 this.isProcessing = false;
-                const variant =
-                    this.jobStatus === 'Completed' ? 'success' : this.jobStatus === 'Failed' ? 'error' : 'warning';
-                this.showToast(
-                    'Job Finished',
-                    `Status: ${this.jobStatus} — ${this.jobProgress.success} succeeded, ${this.jobProgress.error} failed`,
-                    variant
-                );
+                // A cancel already showed its own toast (handleCancelJob).
+                if (this.jobStatus !== 'Cancelled') {
+                    const variant =
+                        this.jobStatus === 'Completed' ? 'success' : this.jobStatus === 'Failed' ? 'error' : 'warning';
+                    this.showToast(
+                        'Job Finished',
+                        `Status: ${this.jobStatus} — ${this.jobProgress.success} succeeded, ${this.jobProgress.error} failed`,
+                        variant
+                    );
+                }
                 this.loadRecentJobs();
             }
         } catch {
@@ -961,6 +1068,7 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
         this.jobStatus = null;
         this.jobProgress = {};
         this.jobBrowserActions = {};
+        this.jobCanCancel = false;
         this.isProcessing = false;
     }
 
@@ -975,7 +1083,7 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
     get jobStatusVariant() {
         if (this.jobStatus === 'Completed') return 'success';
         if (this.jobStatus === 'Failed') return 'error';
-        if (this.jobStatus === 'Completed with Errors') return 'warning';
+        if (this.jobStatus === 'Completed with Errors' || this.jobStatus === 'Cancelled') return 'warning';
         return 'inverse';
     }
 

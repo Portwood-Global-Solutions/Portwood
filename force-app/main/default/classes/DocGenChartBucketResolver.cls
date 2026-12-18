@@ -729,6 +729,10 @@ public with sharing class DocGenChartBucketResolver {
         }
         if (val instanceof Map<String, Object>) {
             Map<String, Object> m = (Map<String, Object>) val;
+            if (DocGenDataRetriever.isDeferredWrapper(m)) {
+                // Excel/PowerPoint Giant Query left these rows unloaded: aggregate by SOQL.
+                return null;
+            }
             Object recordsVal = m.get('records');
             if (recordsVal instanceof List<Object>) {
                 return (List<Object>) recordsVal;

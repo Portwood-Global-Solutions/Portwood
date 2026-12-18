@@ -37,6 +37,10 @@ public with sharing class DocGenBrowserPdfPlanner implements Queueable {
     }
 
     public void execute(QueueableContext context) {
+        // Cancelled while planning: plan nothing more and start no batch.
+        if (DocGenJobCancel.isCancelled(jobId)) {
+            return;
+        }
         System.attachFinalizer(new PlanningFailure(jobId));
         if (cursor == null) {
             cursor = Database.getCursorWithBinds(query, new Map<String, Object>(), AccessLevel.USER_MODE);
