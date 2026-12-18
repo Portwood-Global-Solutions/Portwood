@@ -270,7 +270,7 @@ Use a Salesforce administrator who can install packages and assign permission se
 
 Open the [Portwood listing on Salesforce AppExchange](https://appexchange.salesforce.com/appxListingDetail?listingId=5a580bd8-2745-41e5-b62c-c495957857d3) for the managed package. Choose the production org or sandbox where you want to install it.
 
-Sign in to the intended org. Choose **Install for Admins Only**, then complete Salesforce's installation prompts. When installation finishes, open **Setup → Installed Packages** and find **Portwood**. The current release is **3.66.0**.
+Sign in to the intended org. Choose **Install for Admins Only**, then complete Salesforce's installation prompts. When installation finishes, open **Setup → Installed Packages** and find **Portwood**. The current release is **3.67.0**.
 
 #### 2. License the people who will use Portwood
 
@@ -3834,6 +3834,17 @@ If your automation uses **Signing Order = Single**, also confirm **Single** exis
 
 If scripts create versions without setting Type, check whether **Word** is still an old picklist default on Portwood Template Version. Set Type explicitly in automation; remove a stale default deliberately if needed.
 
+When upgrading from 3.66 or earlier, add these values if they are missing. Until you do, the feature that needs them stops with a "bad value for restricted picklist field" error:
+
+| Object                       | Field          | API value   | Needed for                                         |
+| ---------------------------- | -------------- | ----------- | -------------------------------------------------- |
+| Portwood Template            | Output Format  | `HTML`      | Saving a template with HTML output                 |
+| Portwood Template Version    | Output Format  | `HTML`      | Saving a template with HTML output                 |
+| Portwood Signature Placement | Placement Type | `Title`     | Sending a document with a Title field              |
+| Portwood Job                 | Status         | `Cancelled` | Filtering reports and list views on cancelled jobs |
+
+Cancelling a bulk job works without the `Cancelled` value; add it so reports and list views can filter on it.
+
 #### After upgrading
 
 - Generate and inspect the representative documents.
@@ -3998,7 +4009,7 @@ _Template builders · 7 min read_
 
 #### First, check which version you have
 
-Ask your Salesforce administrator to open **Setup → Installed Packages** and find **Portwood**. The current release is **3.66.0**. If yours is older, [upgrade in a sandbox](#upgrade-portwood) and try the same record again. If you already upgraded, tell support which version you installed and whether the problem started before or after the upgrade.
+Ask your Salesforce administrator to open **Setup → Installed Packages** and find **Portwood**. The current release is **3.67.0**. If yours is older, [upgrade in a sandbox](#upgrade-portwood) and try the same record again. If you already upgraded, tell support which version you installed and whether the problem started before or after the upgrade.
 
 #### Pick the symptom you see
 

@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v3.67.0 — Signature request management, cancellable bulk jobs, and Excel accuracy
+
+Released 2026-12-18 · `04tVx000001HaOHIA0` (build 3.67.0-1) · ancestor 3.66.0-1 · 82% package coverage
+
+Portwood Admins can see and manage a record's signature requests from the record page and correct a mistyped signer email without revoking the request. Bulk jobs can be cancelled, **Merge in Browser** can keep each record's own file, and Excel and PowerPoint documents with very large related lists are built in the browser with real dates, checkboxes and numbers. HTML and Canvas templates can produce an editable HTML file, and custom fonts are retired. Orgs upgrading from 3.66 or earlier need to add four picklist values; see **Upgrade step** under Added.
 
 - Signer inputs now work on documents with more than one signer. Each input belongs to one signer, so answers no longer overwrite each other in the signed PDF. Inputs can start with the record's current value and save the signer's answer back to the record. [Issue #601](https://github.com/Portwood-Global-Solutions/Portwood/issues/601)
 - Portwood Admins can now see and manage a record's signature requests without leaving the record, and fix a mistyped signer email without revoking the whole request. [Issue #404](https://github.com/Portwood-Global-Solutions/Portwood/issues/404)
@@ -88,6 +92,14 @@
   including `HTML`.
 - New picklist value `HTML` on `DocGen_Template__c.Output_Format__c` and
   `DocGen_Template_Version__c.Output_Format__c`.
+- **Upgrade step for orgs on 3.66 or earlier.** Salesforce does not add new values to an
+  existing managed picklist during an upgrade, so add these in Setup → Object Manager:
+  `HTML` on Portwood Template → Output Format and on Portwood Template Version → Output
+  Format, `Title` on Portwood Signature Placement → Placement Type, and `Cancelled` on Portwood
+  Job → Status. Without them, saving a template with HTML output and sending a document with a
+  Title field fail with "bad value for restricted picklist field". Cancelling a bulk job works
+  either way; `Cancelled` only lets reports and list views filter on it. Fresh installs already
+  have all four.
 
 - **Consent text per template, with an organization default (#719).** The sentence a signer
   agrees to before signing is no longer fixed.
