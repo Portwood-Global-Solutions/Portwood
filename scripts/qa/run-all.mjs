@@ -59,10 +59,16 @@ const SUITES = [
     { id: 'merge-tags', file: './suites/merge-tags.mjs', needsOrg: true, heavy: false },
     { id: 'flow-actions', file: './suites/flow-actions.mjs', needsOrg: true, heavy: false },
     { id: 'output-formats', file: './suites/output-formats.mjs', needsOrg: true, heavy: true },
+    // #664 — Save & Download must return the PDF its own queued job saved, not
+    // the newest PDF on the record. Needs two queueables to finish, so it polls.
+    { id: 'async-save', file: './suites/async-save.mjs', needsOrg: true, heavy: false },
     { id: 'ui-designer', file: './suites/ui-designer.mjs', needsOrg: true, heavy: true },
     { id: 'ui-admin', file: './suites/ui-admin.mjs', needsOrg: true, heavy: true },
     { id: 'ui-runner', file: './suites/ui-runner.mjs', needsOrg: true, heavy: true },
     { id: 'record-pages', file: './suites/record-pages.mjs', needsOrg: true, heavy: false },
+    // #596 — the template editor inline on a Portwood Template record page. Needs
+    // the QA fixture page; reports a named skip without it.
+    { id: 'ui-template-record', file: './suites/ui-template-record.mjs', needsOrg: true, heavy: true },
     // Reads the generated PDF's TEXT. The only suite that can see the
     // v2.5.0 missing-chrome class of regression, which produced a valid
     // PDF of a plausible size with its title and headers silently gone.

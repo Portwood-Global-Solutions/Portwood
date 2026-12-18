@@ -67,8 +67,8 @@ private class DocGenBulkTests {
             DocGen_Template__c t = makeTypedTemplate('Excel');
 
             Test.startTest();
-            DocGenBulkController.JobAnalysis merged = DocGenBulkController.analyzeJob(t.Id, 10, 1, true);
-            DocGenBulkController.JobAnalysis individual = DocGenBulkController.analyzeJob(t.Id, 10, 1, false);
+            DocGenBulkController.JobAnalysis merged = DocGenBulkController.analyzeJob(t.Id, 10, 1, true, false);
+            DocGenBulkController.JobAnalysis individual = DocGenBulkController.analyzeJob(t.Id, 10, 1, false, false);
             Test.stopTest();
 
             System.assertEquals(false, merged.canProceed, 'Excel + combined PDF is a genuine hard blocker');
@@ -380,6 +380,7 @@ private class DocGenBulkTests {
                 false,
                 1,
                 false,
+                null,
                 null
             );
             Test.stopTest();
@@ -405,6 +406,7 @@ private class DocGenBulkTests {
                 false,
                 1,
                 false,
+                null,
                 null
             );
             Test.stopTest();
@@ -449,7 +451,7 @@ private class DocGenBulkTests {
         System.runAs(u) {
             DocGen_Template__c t = prepareAcroFormBulkTemplate();
 
-            DocGenBulkController.JobAnalysis analysis = DocGenBulkController.analyzeJob(t.Id, 1, 1, true);
+            DocGenBulkController.JobAnalysis analysis = DocGenBulkController.analyzeJob(t.Id, 1, 1, true, false);
             System.assertEquals(false, analysis.canProceed, 'Analyzer should block merged bulk AcroForm output.');
 
             Boolean sawFormatError = false;
@@ -468,6 +470,7 @@ private class DocGenBulkTests {
                     true,
                     1,
                     false,
+                    null,
                     null
                 );
                 System.assert(false, 'Merged AcroForm bulk jobs should be rejected before the batch queues.');
@@ -784,6 +787,14 @@ private class DocGenBulkTests {
         return TestDataFactory.buildSimpleDocXml();
     }
 
+    private static Integer countJobLinksForTitle(Id jobId, String title) {
+        return [
+            SELECT COUNT()
+            FROM ContentDocumentLink
+            WHERE LinkedEntityId = :jobId AND ContentDocument.Title = :title
+        ];
+    }
+
     private static DocGen_Template__c prepareAcroFormBulkTemplate() {
         DocGen_Template__c t = TestDataFactory.getTestTemplate();
         t.Type__c = 'PDF';
@@ -925,6 +936,79 @@ private class DocGenBulkTests {
         }
     }
 
+    @IsTest
+    static void batchCombinesJobConditionWithTemplateRecordFilter() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            DocGen_Template__c t = new DocGen_Template__c(
+                Name = 'Filter Combine Template',
+                Base_Object_API__c = 'Account',
+                Query_Config__c = 'Name',
+                Type__c = 'Word',
+                Output_Format__c = 'Native',
+                Record_Filter__c = 'Industry = \'Technology\''
+            );
+            Database.insert(t, AccessLevel.SYSTEM_MODE);
+
+            DocGen_Job__c job = new DocGen_Job__c(
+                Template__c = t.Id,
+                Query_Condition__c = 'Name != null',
+                Status__c = 'Queued'
+            );
+            Database.insert(job, AccessLevel.SYSTEM_MODE);
+
+            DocGenBatch batch = new DocGenBatch(job.Id);
+
+            System.assertEquals(
+                '(Name != null) AND (Industry = \'Technology\')',
+                batch.andTemplateFilter('Name != null'),
+                'Bulk jobs must preserve both the user filter and template audience filter.'
+            );
+            System.assertEquals(
+                '(Industry = \'Technology\')',
+                batch.andTemplateFilter(null),
+                'Template audience filter should still apply when the job filter is blank.'
+            );
+        }
+    }
+
+    @IsTest
+    static void individualBulkLinksGeneratedFilesToJob() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            DocGen_Template__c t = new DocGen_Template__c(
+                Name = 'Individual Job Link Template',
+                Base_Object_API__c = 'Account',
+                Query_Config__c = 'Name',
+                Type__c = 'Word',
+                Output_Format__c = 'Native'
+            );
+            insert t;
+
+            createValidDocxForTemplate(t.Id, buildSimpleDocXml());
+
+            Account a = new Account(Name = 'Job Link Individual Account');
+            insert a;
+
+            DocGen_Job__c job = new DocGen_Job__c(
+                Template__c = t.Id,
+                Query_Condition__c = 'Name = \'Job Link Individual Account\'',
+                Status__c = 'Queued'
+            );
+            Database.insert(job, AccessLevel.SYSTEM_MODE);
+
+            Test.startTest();
+            Database.executeBatch(new DocGenBatch(job.Id), 1);
+            Test.stopTest();
+
+            System.assertEquals(
+                1,
+                countJobLinksForTitle(job.Id, 'Job Link Individual Account'),
+                'Individual Files bulk output must also be attached to the parent job.'
+            );
+        }
+    }
+
     // =========================================================================
     // DocGenBatch — merge mode (mergePdf=true)
     // =========================================================================
@@ -970,6 +1054,43 @@ private class DocGenBulkTests {
             // If records generated successfully, status will be 'Merging' (chained DocGenMergeJob)
             // If they failed, status will be 'Failed' or 'Completed with Errors'
             System.assertNotEquals('Queued', updated.Status__c, 'Status should have progressed');
+        }
+    }
+
+    @IsTest
+    static void combinedPlusIndividualLinksIndividualFilesToJob() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            DocGen_Template__c t = new DocGen_Template__c(
+                Name = 'Both Mode Job Link Template',
+                Base_Object_API__c = 'Account',
+                Query_Config__c = 'Name',
+                Type__c = 'Word',
+                Output_Format__c = 'PDF'
+            );
+            insert t;
+
+            createValidDocxForTemplate(t.Id, buildSimpleDocXml());
+
+            Account a = new Account(Name = 'Job Link Both Account');
+            insert a;
+
+            DocGen_Job__c job = new DocGen_Job__c(
+                Template__c = t.Id,
+                Query_Condition__c = 'Name = \'Job Link Both Account\'',
+                Status__c = 'Queued'
+            );
+            Database.insert(job, AccessLevel.SYSTEM_MODE);
+
+            Test.startTest();
+            Database.executeBatch(new DocGenBatch(job.Id, true, false), 1);
+            Test.stopTest();
+
+            System.assertEquals(
+                1,
+                countJobLinksForTitle(job.Id, 'Job Link Both Account'),
+                'Combined + Individual must attach the per-record file to the parent job as well as the merged packet.'
+            );
         }
     }
 
@@ -1241,6 +1362,7 @@ private class DocGenBulkTests {
                 true,
                 1,
                 false,
+                null,
                 null
             );
             Test.stopTest();
@@ -1382,6 +1504,7 @@ private class DocGenBulkTests {
                 true,
                 1,
                 false,
+                null,
                 null
             );
             Test.stopTest();
@@ -1424,6 +1547,7 @@ private class DocGenBulkTests {
                 false,
                 1,
                 true,
+                null,
                 null
             );
             Test.stopTest();
@@ -1456,6 +1580,7 @@ private class DocGenBulkTests {
                 false,
                 50,
                 false,
+                null,
                 null
             );
             Test.stopTest();
@@ -1479,7 +1604,7 @@ private class DocGenBulkTests {
 
             Test.startTest();
             // null batchSize should default to 1
-            Id jobId = DocGenBulkController.submitJob(t.Id, null, null, false, null, false, null);
+            Id jobId = DocGenBulkController.submitJob(t.Id, null, null, false, null, false, null, null);
             Test.stopTest();
 
             DocGen_Job__c job = [SELECT Id, Status__c FROM DocGen_Job__c WHERE Id = :jobId];
@@ -1740,6 +1865,7 @@ private class DocGenBulkTests {
                 false,
                 1,
                 true,
+                null,
                 null
             );
             Test.stopTest();
@@ -1761,7 +1887,7 @@ private class DocGenBulkTests {
             DocGen_Template__c t = TestDataFactory.getTestTemplate();
 
             Test.startTest();
-            Id jobId = DocGenBulkController.submitJob(t.Id, null, null, false, null, false, null);
+            Id jobId = DocGenBulkController.submitJob(t.Id, null, null, false, null, false, null, null);
             Test.stopTest();
 
             DocGen_Job__c job = [SELECT Id, Status__c FROM DocGen_Job__c WHERE Id = :jobId];
@@ -1870,6 +1996,194 @@ private class DocGenBulkTests {
         }
     }
 
+    // #620 — combined, every letter took the LAST record's footer. Since #683 a header or
+    // footer with {PageNumber}/{TotalPages} is a running element inside each record's body,
+    // so each record's own header and footer must stay in that record's section.
+    @IsTest
+    static void testAssembleHtmlSnippets_counterFooterStaysWithItsRecord() {
+        List<String> names = new List<String>{ 'Northwind Traders', 'Rivers Alliance Foundation', 'Summit Components' };
+        List<String> raws = new List<String>();
+        for (String n : names) {
+            raws.add(
+                DocGenService.wrapHtmlForPdf(
+                    '<p>Dear ' + n + '</p>',
+                    null,
+                    '<div>Header recipient: ' + n + '</div>',
+                    '<div>Footer recipient: ' + n + ' | Page {PageNumber} of {TotalPages}</div>'
+                )
+            );
+        }
+
+        Test.startTest();
+        String html = DocGenMergeJob.assembleHtmlSnippets(raws);
+        Test.stopTest();
+
+        Integer bodyStart = html.indexOf('<body>');
+        System.assert(bodyStart != -1, 'Merged document has a body: ' + html);
+        System.assert(
+            !html.substring(0, bodyStart).contains('recipient:'),
+            'No record header or footer may sit in the shared style block: ' + html
+        );
+        Integer previousLetter = bodyStart;
+        for (Integer i = 0; i < names.size(); i++) {
+            Integer header = html.indexOf('Header recipient: ' + names[i]);
+            Integer footer = html.indexOf('Footer recipient: ' + names[i]);
+            Integer letter = html.indexOf('Dear ' + names[i]);
+            System.assert(header > previousLetter, names[i] + '\'s header must follow the previous letter: ' + html);
+            System.assert(footer > previousLetter, names[i] + '\'s footer must follow the previous letter: ' + html);
+            System.assert(
+                letter > header && letter > footer,
+                names[i] + '\'s letter must follow its own header and footer'
+            );
+            System.assertEquals(footer, html.lastIndexOf('Footer recipient: ' + names[i]), 'Each footer appears once');
+            previousLetter = letter;
+        }
+        System.assertEquals(
+            names.size() - 1,
+            html.countMatches('page-break-before:always'),
+            'Each letter after the first starts on a new page'
+        );
+    }
+
+    // #620 — when the records' @page rules really differ (a footer written into the @page
+    // rule itself), each record gets its own named page carrying its own footer.
+    @IsTest
+    static void testAssembleHtmlSnippets_distinctPageRulesGetNamedPages() {
+        List<String> names = new List<String>{ 'Northwind Traders', 'Rivers Alliance Foundation', 'Summit Components' };
+        List<String> raws = new List<String>();
+        for (String n : names) {
+            raws.add(
+                '<html><head><style>@page { size: letter; @bottom-center { content: "Footer recipient: ' +
+                    n +
+                    '"; } } p { margin: 0; }</style></head><body><p>Dear ' +
+                    n +
+                    '</p></body></html>'
+            );
+        }
+
+        Test.startTest();
+        String html = DocGenMergeJob.assembleHtmlSnippets(raws);
+        Test.stopTest();
+
+        for (Integer i = 0; i < names.size(); i++) {
+            Integer ruleStart = html.indexOf('@page dgr' + i + ' {');
+            System.assert(ruleStart != -1, 'Record ' + i + ' should have its own named page: ' + html);
+            Integer ruleEnd = html.indexOf('@page', ruleStart + 1);
+            String rule = ruleEnd == -1 ? html.substring(ruleStart) : html.substring(ruleStart, ruleEnd);
+            System.assert(
+                rule.contains('Footer recipient: ' + names[i]),
+                'Named page dgr' + i + ' must carry ' + names[i] + '\'s footer: ' + rule
+            );
+            for (Integer j = 0; j < names.size(); j++) {
+                if (j != i) {
+                    System.assert(
+                        !rule.contains('Footer recipient: ' + names[j]),
+                        'Named page dgr' + i + ' must not carry ' + names[j] + '\'s footer'
+                    );
+                }
+            }
+            Integer bodyAt = html.indexOf('<div style="page: dgr' + i + '">');
+            System.assert(bodyAt != -1, 'Record ' + i + '\'s body should be on its named page');
+            System.assert(
+                html.indexOf('Dear ' + names[i], bodyAt) > bodyAt,
+                'Record ' + i + '\'s body should follow its page wrapper'
+            );
+        }
+        System.assert(html.contains('body { page: dgr0; }'), 'The packet must open on the first record\'s page');
+        System.assert(
+            !Pattern.compile('@page\\s*\\{').matcher(html).find(),
+            'No unnamed @page rule may remain to override the per-record ones: ' + html
+        );
+    }
+
+    // Identical @page rules (no per-record value in the margin boxes) keep the
+    // pre-#620 output: one rule, explicit page breaks, no named pages.
+    @IsTest
+    static void testAssembleHtmlSnippets_identicalPageRulesUnchanged() {
+        List<String> raws = new List<String>();
+        for (String n : new List<String>{ 'Acme', 'Globex' }) {
+            raws.add(DocGenService.wrapHtmlForPdf('<p>Dear ' + n + '</p>', null, null, '<div>Page {PageNumber}</div>'));
+        }
+
+        Test.startTest();
+        String html = DocGenMergeJob.assembleHtmlSnippets(raws);
+        Test.stopTest();
+
+        System.assert(!html.contains('dgr0'), 'No named pages when every record shares one @page rule');
+        System.assertEquals(
+            1,
+            html.split('@page\\s*\\{', -1).size() - 1,
+            'The shared @page rule should appear once: ' + html
+        );
+        System.assert(html.contains('page-break-before:always'), 'Records stay separated by page breaks');
+        System.assert(html.contains('Dear Acme') && html.contains('Dear Globex'), 'Both bodies are kept');
+    }
+
+    @IsTest
+    static void testSplitUnnamedPageRules_bracesAndAuthorNamedPages() {
+        String css =
+            '@page { margin: 1in; @bottom-center { content: "a } b" counter(page); } }' +
+            ' p { color: red; }' +
+            ' @page landscape { size: landscape; }' +
+            ' @page :first { margin-top: 2in; }';
+
+        Test.startTest();
+        List<String> split = DocGenMergeJob.splitUnnamedPageRules(css);
+        String named = DocGenMergeJob.namePageRules(split[0], 'dgr4');
+        Test.stopTest();
+
+        System.assert(split[0].contains('"a } b" counter(page); } }'), 'A brace inside quotes must not end the rule');
+        System.assert(split[0].contains('@page :first'), ':first rules are page rules too');
+        System.assert(split[1].contains('p { color: red; }'), 'Ordinary CSS stays out of the page rules');
+        System.assert(split[1].contains('@page landscape'), 'An author\'s own named page is left alone');
+        System.assert(!split[1].contains('margin: 1in'), 'The unnamed rule is removed from the remainder');
+        System.assert(named.contains('@page dgr4 {'), 'Unnamed rule is renamed: ' + named);
+        System.assert(named.contains('@page dgr4:first {'), 'Pseudo-class is kept on the named page: ' + named);
+        System.assertEquals(
+            new List<String>{ '', '' },
+            DocGenMergeJob.splitUnnamedPageRules(null),
+            'Blank CSS splits into two empty parts'
+        );
+    }
+
+    @IsTest
+    static void testMergePreservesBatchErrorsAndCountsSavedDocuments() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            DocGen_Template__c template = TestDataFactory.getTestTemplate();
+            DocGen_Job__c job = new DocGen_Job__c(
+                Template__c = template.Id,
+                Status__c = 'Merging',
+                Total_Records__c = 3,
+                Success_Count__c = 2,
+                Error_Count__c = 1,
+                Error_Log__c = '1 Salesforce batch chunk(s) failed. First error: Too many SOQL queries: 201'
+            );
+            insert job;
+            insert new ContentVersion(
+                Title = 'docgen_merge_' + job.Id + '_00000',
+                PathOnClient = 'page.html',
+                VersionData = Blob.valueOf('<html><body><p>Saved document</p></body></html>'),
+                IsMajorVersion = false
+            );
+            Test.startTest();
+            System.enqueueJob(new DocGenMergeJob(job.Id));
+            Test.stopTest();
+
+            DocGen_Job__c result = [
+                SELECT Status__c, Success_Count__c, Error_Count__c, Error_Log__c, Merged_PDF_CV__c
+                FROM DocGen_Job__c
+                WHERE Id = :job.Id
+            ];
+            System.assertEquals('Completed with Errors', result.Status__c);
+            System.assertEquals(1, result.Success_Count__c);
+            System.assertEquals(2, result.Error_Count__c);
+            System.assertNotEquals(null, result.Merged_PDF_CV__c);
+            System.assert(result.Error_Log__c.contains('received 1 of 3 expected documents'));
+            System.assert(result.Error_Log__c.contains('Too many SOQL queries: 201'));
+        }
+    }
+
     // =========================================================================
     // DocGenMergeJob — execute with no snippets (empty)
     // =========================================================================
@@ -1973,6 +2287,109 @@ private class DocGenBulkTests {
     }
 
     // =========================================================================
+    // Duplex padding (#382) — batch writes PDF parts, merge job stitches them
+    // =========================================================================
+
+    @IsTest
+    static void submitJobPersistsDuplexFlagForMergeOnly() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            DocGen_Template__c t = TestDataFactory.getTestTemplate();
+
+            Test.startTest();
+            Id mergeJob = DocGenBulkController.submitJobInternal(
+                t.Id,
+                null,
+                'DPX merge-only',
+                true,
+                1,
+                true,
+                null,
+                true
+            );
+            Id individualJob = DocGenBulkController.submitJobInternal(
+                t.Id,
+                null,
+                'DPX individual',
+                false,
+                1,
+                false,
+                null,
+                true
+            );
+            Test.stopTest();
+
+            System.assertEquals(
+                true,
+                [SELECT Duplex_Padding__c FROM DocGen_Job__c WHERE Id = :mergeJob].Duplex_Padding__c,
+                'A Combined-PDF job keeps the duplex flag'
+            );
+            System.assertNotEquals(
+                true,
+                [SELECT Duplex_Padding__c FROM DocGen_Job__c WHERE Id = :individualJob].Duplex_Padding__c,
+                'An Individual Files job forces the duplex flag off — there is nothing to pad'
+            );
+        }
+    }
+
+    @IsTest
+    static void duplexMergeJobStitchesPartsAndCleansUp() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            DocGen_Template__c t = TestDataFactory.getTestTemplate();
+            DocGen_Job__c job = new DocGen_Job__c(
+                Template__c = t.Id,
+                Status__c = 'Merging',
+                Success_Count__c = 2,
+                Total_Records__c = 2,
+                Duplex_Padding__c = true
+            );
+            Database.insert(job, AccessLevel.SYSTEM_MODE);
+
+            // Two real one-page PDFs as the per-record parts.
+            Blob p1 = Blob.toPdf('<html><body><h1>Part one</h1></body></html>');
+            Blob p2 = Blob.toPdf('<html><body><h1>Part two</h1></body></html>');
+            insert new List<ContentVersion>{
+                new ContentVersion(
+                    Title = 'docgen_pdfpart_' + job.Id + '_00000',
+                    PathOnClient = 'p0.pdf',
+                    VersionData = p1,
+                    IsMajorVersion = false,
+                    FirstPublishLocationId = job.Id
+                ),
+                new ContentVersion(
+                    Title = 'docgen_pdfpart_' + job.Id + '_00001',
+                    PathOnClient = 'p1.pdf',
+                    VersionData = p2,
+                    IsMajorVersion = false,
+                    FirstPublishLocationId = job.Id
+                )
+            };
+
+            Test.startTest();
+            System.enqueueJob(new DocGenMergeJob(job.Id));
+            Test.stopTest();
+
+            DocGen_Job__c done = [SELECT Status__c, Merged_PDF_CV__c FROM DocGen_Job__c WHERE Id = :job.Id];
+            System.assertNotEquals('Merging', done.Status__c, 'The merge job must move the status off Merging');
+            System.assertNotEquals(null, done.Merged_PDF_CV__c, 'A merged PDF should be produced from the parts');
+            System.assertEquals(
+                0,
+                [SELECT COUNT() FROM ContentVersion WHERE Title LIKE :('docgen_pdfpart_' + job.Id + '_%')],
+                'The per-record parts must be deleted after the merge'
+            );
+
+            ContentVersion merged = [
+                SELECT VersionData
+                FROM ContentVersion
+                WHERE Id = :done.Merged_PDF_CV__c
+            ];
+            // Both single-page parts are odd, so each gets a blank filler: 2 + 2 = 4.
+            System.assertEquals(4, DocGenPdfMerger.pageCount(merged.VersionData), 'padded: (1+1) + (1+1)');
+        }
+    }
+
+    // =========================================================================
     // DocGenBulkController — submitJob with label
     // =========================================================================
 
@@ -1983,7 +2400,7 @@ private class DocGenBulkTests {
             DocGen_Template__c t = TestDataFactory.getTestTemplate();
 
             Test.startTest();
-            Id jobId = DocGenBulkController.submitJob(t.Id, null, 'My Custom Label', false, 5, false, null);
+            Id jobId = DocGenBulkController.submitJob(t.Id, null, 'My Custom Label', false, 5, false, null, null);
             Test.stopTest();
 
             DocGen_Job__c job = [SELECT Label__c FROM DocGen_Job__c WHERE Id = :jobId];
@@ -2002,7 +2419,7 @@ private class DocGenBulkTests {
             DocGen_Template__c t = TestDataFactory.getTestTemplate();
 
             Test.startTest();
-            Id jobId = DocGenBulkController.submitJob(t.Id, null, '', false, 1, false, null);
+            Id jobId = DocGenBulkController.submitJob(t.Id, null, '', false, 1, false, null, null);
             Test.stopTest();
 
             DocGen_Job__c job = [SELECT Label__c FROM DocGen_Job__c WHERE Id = :jobId];
@@ -2218,7 +2635,7 @@ private class DocGenBulkTests {
             Test.startTest();
             // startTest/stopTest runs the batch, so this also proves DocGenBatch
             // .start() builds a QueryLocator the platform accepts with the clause on it.
-            Id jobId = DocGenBulkController.submitJob(t.Id, null, 'Sorted Job', false, 1, false, 'name desc');
+            Id jobId = DocGenBulkController.submitJob(t.Id, null, 'Sorted Job', false, 1, false, 'name desc', null);
             Test.stopTest();
 
             DocGen_Job__c job = [SELECT Sort_Order__c, Status__c FROM DocGen_Job__c WHERE Id = :jobId];
@@ -2239,7 +2656,7 @@ private class DocGenBulkTests {
             Boolean caught = false;
             Test.startTest();
             try {
-                DocGenBulkController.submitJob(t.Id, null, 'Bad Sort', false, 1, false, 'Bogus__c ASC');
+                DocGenBulkController.submitJob(t.Id, null, 'Bad Sort', false, 1, false, 'Bogus__c ASC', null);
             } catch (AuraHandledException e) {
                 caught = true;
             }
@@ -2260,7 +2677,7 @@ private class DocGenBulkTests {
             DocGen_Template__c t = TestDataFactory.getTestTemplate();
 
             Test.startTest();
-            Id jobId = DocGenBulkController.submitJob(t.Id, null, 'Unsorted Job', false, 1, false, null);
+            Id jobId = DocGenBulkController.submitJob(t.Id, null, 'Unsorted Job', false, 1, false, null, null);
             Test.stopTest();
 
             DocGen_Job__c job = [SELECT Sort_Order__c FROM DocGen_Job__c WHERE Id = :jobId];

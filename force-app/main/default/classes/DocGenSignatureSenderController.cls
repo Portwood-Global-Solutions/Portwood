@@ -41,9 +41,8 @@ public with sharing class DocGenSignatureSenderController {
     }
 
     /**
-     * Returns templates filtered by audience (Required_Permission_Sets__c) and optionally
-     * by per-record visibility (Specific_Record_Ids__c). Pass relatedRecordId to enable
-     * per-record filtering; pass null to apply only the audience filter.
+     * Returns active templates the sender can use. On a record page, also
+     * filters by base object and per-record visibility.
      */
     @AuraEnabled(cacheable=true)
     public static List<DocGen_Template__c> getDocGenTemplatesForRecord(String relatedRecordId) {
@@ -64,8 +63,14 @@ public with sharing class DocGenSignatureSenderController {
                 'Required_Permission_Sets__c',
                 'Record_Filter__c',
                 'Base_Object_API__c',
+                'Is_Active__c',
                 'Default_Email_Message__c'
             }
+        );
+        // #550 — upgrade-added signature defaults are checked advisory-only (see #534).
+        DocGenFlsGuard.advisoryAssertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{ 'Default_Signing_Order__c', 'Default_Signed_Title__c', 'Default_Signature_Expiry_Days__c' }
         );
         /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template__c> all = [
@@ -78,13 +83,29 @@ public with sharing class DocGenSignatureSenderController {
                 Required_Permission_Sets__c,
                 Record_Filter__c,
                 Base_Object_API__c,
-                Default_Email_Message__c
+                Default_Email_Message__c,
+                Default_Signing_Order__c,
+                Default_Signed_Title__c,
+                Default_Signature_Expiry_Days__c
             FROM DocGen_Template__c
+            WHERE Is_Active__c != FALSE
             WITH SYSTEM_MODE
             ORDER BY Sort_Order__c ASC NULLS LAST, Name ASC
         ]; // NOPMD ApexCRUDViolation - package-internal custom object; CRUD controlled by Portwood permission sets
 
-        return DocGenController.filterTemplatesForSender(all, relatedRecordId);
+        if (String.isBlank(relatedRecordId)) {
+            return DocGenController.filterTemplatesForSender(all, relatedRecordId);
+        }
+
+        Id recordId = Id.valueOf(relatedRecordId);
+        String objectApiName = recordId.getSObjectType().getDescribe().getName();
+        List<DocGen_Template__c> matchingObject = new List<DocGen_Template__c>();
+        for (DocGen_Template__c template : all) {
+            if (objectApiName.equalsIgnoreCase(template.Base_Object_API__c)) {
+                matchingObject.add(template);
+            }
+        }
+        return DocGenController.filterTemplatesForSender(matchingObject, relatedRecordId);
     }
 
     /**
@@ -96,7 +117,7 @@ public with sharing class DocGenSignatureSenderController {
         @AuraEnabled
         public Integer sequence;
         @AuraEnabled
-        public String placementType; // Full, Initials, Date, DatePick
+        public String placementType; // Full, Initials, Date, DatePick, Title
         @AuraEnabled
         public String tagText; // Original tag for reference
         // true → render a compact in-place mark (no DocuSign stamp card) regardless of
@@ -104,6 +125,11 @@ public with sharing class DocGenSignatureSenderController {
         // label. Set from an `:inline` style suffix on the tag (e.g. {@Signature_Buyer:1:Full:inline}).
         @AuraEnabled
         public Boolean renderInline = false;
+        // Date placements only: 'local' (each signer's browser locale) or a locale code such as
+        // 'en-GB' (that format for every signer). Null keeps the default "November 13, 2026".
+        // Set from a suffix on the tag, e.g. {@Signature_Buyer:1:Date:local}. See DocGenSignatureDateFormatter.
+        @AuraEnabled
+        public String dateFormat;
 
         public PlacementInfo(String role, Integer sequence, String placementType, String tagText) {
             this.role = role;
@@ -236,7 +262,9 @@ public with sharing class DocGenSignatureSenderController {
                 WITH USER_MODE
                 LIMIT 1
             ];
-            return htmlCvs.isEmpty() || htmlCvs[0].VersionData == null ? null : htmlCvs[0].VersionData.toString();
+            return htmlCvs.isEmpty() || htmlCvs[0].VersionData == null
+                ? null
+                : expandSnippetsForPlacementScan(htmlCvs[0].VersionData.toString());
         }
 
         String xmlPrefix = 'docgen_tmpl_xml_' + activeVersion.Id + '_';
@@ -276,7 +304,50 @@ public with sharing class DocGenSignatureSenderController {
         while (wtMatch.find()) {
             plainText += wtMatch.group(1);
         }
-        return plainText;
+        return expandSnippetsForPlacementScan(plainText);
+    }
+
+    /**
+     * #587: signing tags placed inside a shared snippet ({%snippet:key}) only exist
+     * after expansion. Placement discovery must scan the same expanded content that
+     * generation produces; otherwise those tags get no placement (Initials/DatePick
+     * stay literal text) and the tag-less fallback's synthetic Full + Date tags are
+     * substituted at the snippet's first matching occurrence.
+     *
+     * A missing or inactive snippet keeps the unexpanded text: generation raises the
+     * real error, and the Sender can still list the template's own roles.
+     */
+    @TestVisible
+    private static String expandSnippetsForPlacementScan(String text) {
+        if (text == null || !text.toLowerCase().contains('{%snippet:')) {
+            return text;
+        }
+        try {
+            return DocGenSnippetService.expand(text);
+        } catch (DocGenException e) {
+            return text;
+        }
+    }
+
+    /**
+     * The placement types a signing tag may name, keyed lower-case → exact picklist value
+     * (DocGen_Signature_Placement__c.Placement_Type__c).
+     */
+    private static final Map<String, String> PLACEMENT_TYPES = new Map<String, String>{
+        'full' => 'Full',
+        'initials' => 'Initials',
+        'date' => 'Date',
+        'datepick' => 'DatePick',
+        'title' => 'Title'
+    };
+
+    /**
+     * Returns the exact picklist value for a tag's type token, or null when it is not a
+     * recognised type. Case-insensitive: ":title" and ":Title" both give "Title".
+     */
+    @TestVisible
+    private static String knownPlacementType(String raw) {
+        return String.isBlank(raw) ? null : PLACEMENT_TYPES.get(raw.trim().toLowerCase());
     }
 
     /**
@@ -296,10 +367,10 @@ public with sharing class DocGenSignatureSenderController {
             String roleName = sigMatch.group(1).replaceAll('_', ' ');
             Integer seq = sigMatch.group(2) != null ? Integer.valueOf(sigMatch.group(2)) : 1;
 
-            // The type segment (group 3) may carry a colon-joined render-style suffix,
-            // e.g. "Full:inline" or "Date:inline" (the regex's [^}]+ keeps the inner
-            // colons). First token = the placement type; an "inline" token anywhere
-            // after it forces the compact in-place mark.
+            // The type segment (group 3) may carry colon-joined suffixes, e.g. "Full:inline",
+            // "Date:local" or "Date:en-GB:inline" (the regex's [^}]+ keeps the inner colons).
+            // First token = the placement type; an "inline" token anywhere after it forces the
+            // compact in-place mark; on a Date, a "local" or locale-code token sets the date format.
             String typeRaw = sigMatch.group(3) != null ? sigMatch.group(3) : 'Full';
             Boolean renderInline = false;
             String pType = 'Full';
@@ -307,19 +378,26 @@ public with sharing class DocGenSignatureSenderController {
             if (!typeParts.isEmpty() && String.isNotBlank(typeParts[0])) {
                 pType = typeParts[0].trim();
             }
-            for (Integer ti = 1; ti < typeParts.size(); ti++) {
-                if (typeParts[ti].trim().equalsIgnoreCase('inline')) {
-                    renderInline = true;
-                }
-            }
 
-            // Normalize type
-            if (pType != 'Full' && pType != 'Initials' && pType != 'Date' && pType != 'DatePick') {
-                pType = 'Full';
+            // Normalize type to its exact picklist spelling; an unrecognised type becomes Full.
+            // Apex string comparison ignores case, so without this a hand-typed ":title" would pass
+            // a != check but reach the sender LWC as "title", which its case-sensitive lookups miss.
+            String knownType = knownPlacementType(pType);
+            pType = knownType != null ? knownType : 'Full';
+
+            String dateFormat = null;
+            for (Integer ti = 1; ti < typeParts.size(); ti++) {
+                String token = typeParts[ti].trim();
+                if (token.equalsIgnoreCase('inline')) {
+                    renderInline = true;
+                } else if (pType == 'Date' && dateFormat == null) {
+                    dateFormat = DocGenSignatureDateFormatter.normalizeDateFormat(token);
+                }
             }
 
             PlacementInfo pi = new PlacementInfo(roleName, seq, pType, sigMatch.group(0));
             pi.renderInline = renderInline;
+            pi.dateFormat = dateFormat;
             placements.add(pi);
         }
 
@@ -481,6 +559,11 @@ public with sharing class DocGenSignatureSenderController {
             // chip only cares about the base placement type.
             String pTypeRaw = sigMatch.group(3) != null ? sigMatch.group(3) : 'Full';
             String pType = pTypeRaw.contains(':') ? pTypeRaw.substringBefore(':').trim() : pTypeRaw.trim();
+            // Exact spelling for known types, so data-type matches the signing page's CSS selectors.
+            String knownType = knownPlacementType(pType);
+            if (knownType != null) {
+                pType = knownType;
+            }
             matchData.add(new List<String>{ role, order, pType, sigMatch.group(0) });
         }
 
@@ -500,6 +583,8 @@ public with sharing class DocGenSignatureSenderController {
                 label = 'INITIAL HERE';
             else if (pType == 'Date' || pType == 'DatePick')
                 label = 'DATE';
+            else if (pType == 'Title')
+                label = 'TITLE';
             else
                 label = 'SIGN HERE';
 
@@ -560,7 +645,7 @@ public with sharing class DocGenSignatureSenderController {
      * certificate's post-signing verification link (?token=). It is NOT a signing
      * token — it only gates read access to the signature audit roster.
      */
-    private static String generateRequestVerificationToken() {
+    public static String generateRequestVerificationToken() {
         Blob randomBytes = Crypto.generateAesKey(256);
         Blob hash = Crypto.generateDigest('SHA-256', randomBytes);
         return EncodingUtil.convertToHex(hash);
@@ -629,7 +714,8 @@ public with sharing class DocGenSignatureSenderController {
         req.Secure_Token__c = generateRequestVerificationToken();
         req.Expires_At__c = DocGenSignatureExpiry.computeExpiry(null);
         // Package-internal object — CRUD controlled by Portwood permission sets
-        // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Create").
+        // Check user-facing fields. The server generates the token and writes it in system mode.
+        // Token field permissions remain restricted.
         DocGenFlsGuard.assertCreateable(
             req,
             new Set<String>{
@@ -638,7 +724,6 @@ public with sharing class DocGenSignatureSenderController {
                 'Status__c',
                 'Signing_Order__c',
                 'Document_Title_Format__c',
-                'Secure_Token__c',
                 'Expires_At__c'
             }
         );
@@ -819,7 +904,7 @@ public with sharing class DocGenSignatureSenderController {
     ) {
         // Resolve latest ContentVersionId
         List<ContentDocument> docs = [
-            SELECT LatestPublishedVersionId
+            SELECT LatestPublishedVersionId, ContentSize
             FROM ContentDocument
             WHERE Id = :contentDocumentId
             WITH USER_MODE
@@ -828,6 +913,8 @@ public with sharing class DocGenSignatureSenderController {
         if (docs.isEmpty()) {
             throw new AuraHandledException('Document not found or has been deleted.');
         }
+        // #576 — refuse a document the signing page cannot load, at send time.
+        DocGenSignatureController.assertSigningDocumentSize(docs[0].ContentSize);
         Id contentVersionId = docs[0].LatestPublishedVersionId;
 
         // Parse signers JSON
@@ -1110,6 +1197,9 @@ public with sharing class DocGenSignatureSenderController {
         viewData.put('Signatures', DocGenSignatureService.buildPendingSignerLoopData(signerInputs));
         Map<String, Object> gen = DocGenService.generatePdfBlobFromData(templateId, viewData);
         Blob viewingBlob = (Blob) gen.get('blob');
+        // #576 — refuse here, with a sender-readable reason, rather than send a link
+        // the signer cannot open or cannot finish.
+        DocGenSignatureController.assertSigningDocumentSize(viewingBlob == null ? null : viewingBlob.size());
         String genTitle = (String) gen.get('title');
         String fileTitle = String.isNotBlank(genTitle) ? genTitle : tpl.Name;
 
@@ -1288,10 +1378,27 @@ public with sharing class DocGenSignatureSenderController {
         if (String.isBlank(viewingHtml) || !viewingHtml.contains('{?')) {
             return viewingHtml;
         }
-        return viewingHtml.replaceAll(
-            '\\{\\?([A-Za-z0-9_]+)(?:\\|[^}]*)?\\}',
-            '<span style="color:#ffffff">@@FF-$1@@</span>'
-        );
+        // #601 — the sentinel is drawn at 1px so nothing lingers under the stamped
+        // value (at full size the hidden white text showed up as a highlighted bar
+        // behind the answer whenever the PDF text was selected or searched). An
+        // empty inline-block keeps the horizontal room the full-size sentinel used to
+        // take, so a stamped answer still does not run into the text that follows.
+        Matcher m = Pattern.compile('\\{\\?([A-Za-z0-9_]+)(?:\\|[^}]*)?\\}').matcher(viewingHtml);
+        String out = '';
+        Integer last = 0;
+        while (m.find()) {
+            String key = m.group(1);
+            Decimal roomEm = Math.max(6.0, (key.length() + 7) * 0.55).setScale(1);
+            out +=
+                viewingHtml.substring(last, m.start()) +
+                '<span style="color:#ffffff;font-size:1px">@@FF-' +
+                key +
+                '@@</span><span style="display:inline-block;width:' +
+                roomEm +
+                'em;height:1em"></span>';
+            last = m.end();
+        }
+        return out + viewingHtml.substring(last);
     }
 
     // 5-arg overload — existing Apex/test/script callers. No send-time message/subject
@@ -1604,6 +1711,8 @@ public with sharing class DocGenSignatureSenderController {
 
         // Render the viewing PDF (invisible sentinels) → standalone ContentVersion.
         Blob viewingBlob = Blob.toPdf(viewingHtml);
+        // #576 — the signing page can't open/finish a document past this size.
+        DocGenSignatureController.assertSigningDocumentSize(viewingBlob.size());
         String fileTitle = tpls[0].Name;
         ContentVersion viewCv = new ContentVersion();
         viewCv.Title = fileTitle;
@@ -1631,7 +1740,6 @@ public with sharing class DocGenSignatureSenderController {
             'Status__c',
             'Signing_Order__c',
             'Document_Title_Format__c',
-            'Secure_Token__c',
             'Expires_At__c'
         };
         if (String.isNotBlank(frozenJson)) {
@@ -1702,6 +1810,7 @@ public with sharing class DocGenSignatureSenderController {
                     Sequence_Order__c = p.sequence,
                     Placement_Type__c = p.placementType,
                     Render_Inline__c = p.renderInline,
+                    Date_Format__c = p.dateFormat,
                     Status__c = 'Pending',
                     Tag_Text__c = sentinels[i]
                 )
@@ -1717,6 +1826,7 @@ public with sharing class DocGenSignatureSenderController {
                     'Sequence_Order__c',
                     'Placement_Type__c',
                     'Render_Inline__c',
+                    'Date_Format__c',
                     'Status__c',
                     'Tag_Text__c'
                 }
@@ -1870,6 +1980,8 @@ public with sharing class DocGenSignatureSenderController {
         }
 
         Blob viewingBlob = Blob.toPdf(String.join(viewingParts, ''));
+        // #576 — the signing page can't open/finish a document past this size.
+        DocGenSignatureController.assertSigningDocumentSize(viewingBlob.size());
         String fileTitle = templateMap.get(templateIds[0]).Name + ' (+' + (templateIds.size() - 1) + ' more)';
         ContentVersion viewCv = new ContentVersion();
         viewCv.Title = fileTitle;
@@ -1901,7 +2013,6 @@ public with sharing class DocGenSignatureSenderController {
             'Status__c',
             'Signing_Order__c',
             'Document_Title_Format__c',
-            'Secure_Token__c',
             'Expires_At__c'
         };
         if (String.isNotBlank(frozenJson)) {
@@ -1963,6 +2074,7 @@ public with sharing class DocGenSignatureSenderController {
                     Sequence_Order__c = p.sequence,
                     Placement_Type__c = p.placementType,
                     Render_Inline__c = p.renderInline,
+                    Date_Format__c = p.dateFormat,
                     Status__c = 'Pending',
                     Tag_Text__c = allSentinels[i]
                 )
@@ -1978,6 +2090,7 @@ public with sharing class DocGenSignatureSenderController {
                     'Sequence_Order__c',
                     'Placement_Type__c',
                     'Render_Inline__c',
+                    'Date_Format__c',
                     'Status__c',
                     'Tag_Text__c'
                 }
@@ -2000,7 +2113,7 @@ public with sharing class DocGenSignatureSenderController {
         String signerEmail
     ) {
         List<ContentDocument> docs = [
-            SELECT LatestPublishedVersionId
+            SELECT LatestPublishedVersionId, ContentSize
             FROM ContentDocument
             WHERE Id = :contentDocumentId
             WITH USER_MODE
@@ -2009,6 +2122,8 @@ public with sharing class DocGenSignatureSenderController {
         if (docs.isEmpty()) {
             throw new AuraHandledException('Document not found or has been deleted.');
         }
+        // #576 — refuse a document the signing page cannot load, at send time.
+        DocGenSignatureController.assertSigningDocumentSize(docs[0].ContentSize);
         Id contentVersionId = docs[0].LatestPublishedVersionId;
 
         Blob randomBytes = Crypto.generateAesKey(256);
@@ -2036,7 +2151,6 @@ public with sharing class DocGenSignatureSenderController {
                 'Signer_Email__c',
                 'Source_Document_Id__c',
                 'Related_Record_Id__c',
-                'Secure_Token__c',
                 'Status__c',
                 'Expires_At__c'
             }
@@ -2197,12 +2311,29 @@ public with sharing class DocGenSignatureSenderController {
      */
     @AuraEnabled
     public static List<Map<String, Object>> getPendingSignatureRequests(String relatedRecordId) {
+        if (String.isNotBlank(relatedRecordId)) {
+            try {
+                DocGenSignaturePreparationController.assertSenderRecordAccess((Id) relatedRecordId);
+            } catch (DocGenSignaturePreparationController.PreparationException ex) {
+                // An unavailable record has no visible requests, including after deletion.
+                return new List<Map<String, Object>>();
+            }
+        }
         String siteUrl = getSiteBaseUrl();
         List<Map<String, Object>> results = new List<Map<String, Object>>();
 
         DocGenFlsGuard.assertAccessible(
             DocGen_Signature_Request__c.sObjectType,
-            new Set<String>{ 'Name', 'Status__c', 'Source_Document_Id__c', 'CreatedDate', 'Related_Record_Id__c' }
+            new Set<String>{
+                'Name',
+                'Status__c',
+                'Source_Document_Id__c',
+                'CreatedDate',
+                'Related_Record_Id__c',
+                'Original_Document_CV_Id__c',
+                'PDF_Internal_Preview__c',
+                'Document_Title_Format__c'
+            }
         );
         /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Signature_Request__c> requests = [
@@ -2212,6 +2343,9 @@ public with sharing class DocGenSignatureSenderController {
                 Status__c,
                 Source_Document_Id__c,
                 CreatedDate,
+                Original_Document_CV_Id__c,
+                PDF_Internal_Preview__c,
+                Document_Title_Format__c,
                 (
                     SELECT Id, Signer_Name__c, Signer_Email__c, Role_Name__c, Status__c, Secure_Token__c, Sort_Order__c
                     FROM Signers__r
@@ -2244,9 +2378,11 @@ public with sharing class DocGenSignatureSenderController {
             reqMap.put('name', req.Name);
             reqMap.put('status', req.Status__c);
             reqMap.put('createdDate', req.CreatedDate);
+            if (String.isNotBlank(req.Original_Document_CV_Id__c))
+                reqMap.put('documentTitle', req.Document_Title_Format__c);
 
             // Get document title from pre-fetched map
-            if (req.Source_Document_Id__c != null) {
+            if (req.Source_Document_Id__c != null && String.isBlank(req.Original_Document_CV_Id__c)) {
                 reqMap.put(
                     'documentTitle',
                     docTitleMap.containsKey(req.Source_Document_Id__c)
@@ -2274,7 +2410,10 @@ public with sharing class DocGenSignatureSenderController {
                 // #170 consolidation: requests from this LWC are guided — surface the
                 // flat-PDF guided page in the "previous requests" copy-links, matching
                 // the freshly-created results above (getSigningPdfPagePath at creation).
-                signerMap.put('signerUrl', siteUrl + getSigningPdfPagePath() + '?token=' + signer.Secure_Token__c);
+                String signingBase = req.PDF_Internal_Preview__c == true
+                    ? URL.getOrgDomainUrl().toExternalForm()
+                    : siteUrl;
+                signerMap.put('signerUrl', signingBase + getSigningPdfPagePath() + '?token=' + signer.Secure_Token__c);
                 signerList.add(signerMap);
             }
             reqMap.put('signers', signerList);
@@ -2390,6 +2529,8 @@ public with sharing class DocGenSignatureSenderController {
             plc.Sequence_Order__c = p.sequence;
             plc.Placement_Type__c = p.placementType;
             plc.Render_Inline__c = p.renderInline;
+
+            plc.Date_Format__c = p.dateFormat;
             plc.Status__c = 'Pending';
             plc.Tag_Text__c = p.tagText;
             placementRecords.add(plc);
@@ -2406,6 +2547,7 @@ public with sharing class DocGenSignatureSenderController {
                     'Sequence_Order__c',
                     'Placement_Type__c',
                     'Render_Inline__c',
+                    'Date_Format__c',
                     'Status__c',
                     'Tag_Text__c'
                 }
@@ -2466,6 +2608,27 @@ public with sharing class DocGenSignatureSenderController {
                 'Portwood: failed to share viewing document with guest signer: ' + e.getMessage()
             );
         }
+    }
+
+    public static List<SignerResult> createPreparedPdfSigners(
+        Id requestId,
+        String documentTitle,
+        List<Map<String, Object>> signerInputs,
+        Boolean requireVerification,
+        Boolean prefillSignerEmail
+    ) {
+        return createSignersAndNotify(
+            requestId,
+            null,
+            documentTitle,
+            signerInputs,
+            false,
+            getSigningPdfPagePath(),
+            null,
+            null,
+            requireVerification,
+            prefillSignerEmail
+        );
     }
 
     private static List<SignerResult> createSignersAndNotify(
@@ -2739,7 +2902,7 @@ public with sharing class DocGenSignatureSenderController {
         }
 
         // Package-internal object — CRUD controlled by Portwood permission sets
-        // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Create").
+        // The server generates signer tokens. They are not caller-editable fields.
         DocGenFlsGuard.assertCreateable(
             signerRecords,
             new Set<String>{
@@ -2747,7 +2910,6 @@ public with sharing class DocGenSignatureSenderController {
                 'Role_Name__c',
                 'Signer_Name__c',
                 'Signer_Email__c',
-                'Secure_Token__c',
                 'Status__c',
                 'Sort_Order__c',
                 'Contact__c'
@@ -2845,6 +3007,7 @@ public with sharing class DocGenSignatureSenderController {
             WHERE Id = :requestId
             WITH SYSTEM_MODE
             LIMIT 1
+            FOR UPDATE
         ];
 
         if (req.Status__c == 'Signed' || req.Status__c == 'Cancelled') {
@@ -2965,6 +3128,7 @@ public with sharing class DocGenSignatureSenderController {
             WHERE Id = :requestId
             WITH SYSTEM_MODE
             LIMIT 1
+            FOR UPDATE
         ];
 
         if (req.Status__c == 'Signed') {
@@ -3006,6 +3170,7 @@ public with sharing class DocGenSignatureSenderController {
             /* code-analyzer-suppress ApexFlsViolation */
             Database.update(unsignedSigners, false, AccessLevel.SYSTEM_MODE);
         }
+        DocGenSignatureEmailService.sendSignerRevokedEmails(requestId);
     }
 
     private static String getDocumentTitle(Id contentVersionId) {
@@ -3274,6 +3439,21 @@ public with sharing class DocGenSignatureSenderController {
             siteUrl = 'https://<CONFIGURE_SITE_URL_IN_SETUP>';
         }
 
+        return normalizeSiteBaseUrl(siteUrl);
+    }
+
+    /** Shared by signing links and certificate verification links. */
+    public static String normalizeSiteBaseUrl(String siteUrl) {
+        if (String.isBlank(siteUrl))
+            return null;
+        siteUrl = siteUrl.trim();
+        if (!siteUrl.contains('://'))
+            siteUrl = 'https://' + siteUrl;
+        while (siteUrl.endsWith('/'))
+            siteUrl = siteUrl.substring(0, siteUrl.length() - 1);
+        // Experience Builder's /s entry point is not the Visualforce page prefix.
+        if (siteUrl.endsWith('/s'))
+            siteUrl = siteUrl.substring(0, siteUrl.length() - 2);
         if (siteUrl.endsWith('/')) {
             siteUrl = siteUrl.substring(0, siteUrl.length() - 1);
         }

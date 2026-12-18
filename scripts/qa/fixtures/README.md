@@ -18,10 +18,12 @@ time. This resolves it without changing what ships.
 
 ## What it deploys
 
-| Metadata                               | Purpose                                                                                       |
-| -------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `QA_DocGen_Account_Record` (FlexiPage) | A record page hosting `docGenRunner` and `docGenSignatureSender`                              |
-| `Account` (CustomObject)               | A `View` actionOverride pointing at that page, so it is the Account record page in the QA org |
+| Metadata                                | Purpose                                                                                                                                       |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `QA_DocGen_Account_Record` (FlexiPage)  | A record page hosting `docGenRunner` and `docGenSignatureSender`                                                                              |
+| `Account` (CustomObject)                | A `View` actionOverride pointing at that page, so it is the Account record page in the QA org                                                 |
+| `QA_DocGen_Template_Record` (FlexiPage) | A Portwood Template record page with **Details** (default) and **Template Editor** (#596) tabs                                                |
+| `DocGen_Template__c` (CustomObject)     | A `View` actionOverride making that page the template record page in the QA org; restates the object settings a custom-object deploy requires |
 
 ## Use
 

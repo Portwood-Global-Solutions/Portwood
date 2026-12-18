@@ -1,15 +1,15 @@
-# Portwood — Free Document Generation for Salesforce
+# Portwood — Document Generation for Salesforce
 
-Generate PDF, Word, Excel, and PowerPoint documents from any Salesforce record. Merge PDFs, add barcodes and QR codes, compute totals — 100% native: no external services, no callouts, your data never leaves Salesforce. 100% free forever. All features, all users, no paid tiers.
+Generate PDF, Word, Excel, and PowerPoint documents from any Salesforce record. Merge PDFs, add barcodes and QR codes, compute totals — 100% native: no external services, no callouts, your data never leaves Salesforce. The source is available under the Apache 2.0 license. The managed package is distributed through Salesforce AppExchange.
 
 [Join the Community Channel](https://portwood.dev/community) | [Website](https://portwood.dev) | [Roadmap](https://portwood.dev/roadmap)
 
-[![Version](https://img.shields.io/badge/version-3.56.0-blue.svg)](#install)
+[![Version](https://img.shields.io/badge/version-3.67.0-blue.svg)](#install)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Salesforce-00A1E0.svg)](https://www.salesforce.com)
 [![Namespace](https://img.shields.io/badge/namespace-portwoodglobal-purple.svg)](#install)
-[![Apex Tests](https://img.shields.io/badge/Apex_Tests-1905_passing-brightgreen)](#security)
-[![Coverage](https://img.shields.io/badge/Coverage-78%25-brightgreen)](#security)
+[![Apex Tests](https://img.shields.io/badge/Apex_Tests-2461_passing-brightgreen)](#security)
+[![Coverage](https://img.shields.io/badge/Coverage-80%25-brightgreen)](#security)
 [![Security](https://img.shields.io/badge/Code_Analyzer-0%2F0%2F0-brightgreen)](#security)
 [![Website](https://img.shields.io/badge/website-portwood.dev-blue)](https://portwood.dev)
 
@@ -17,13 +17,32 @@ Generate PDF, Word, Excel, and PowerPoint documents from any Salesforce record. 
 
 ## Install
 
-```bash
-sf package install --package 04tVx0000010fnNIAQ --wait 10 --target-org <your-org>
-```
-
-[Install in Production](https://login.salesforce.com/packaging/installPackage.apexp?p0=04tVx0000010fnNIAQ) | [Install in Sandbox](https://test.salesforce.com/packaging/installPackage.apexp?p0=04tVx0000010fnNIAQ)
+[Get the managed package on Salesforce AppExchange](https://appexchange.salesforce.com/appxListingDetail?listingId=5a580bd8-2745-41e5-b62c-c495957857d3). Choose your production org or sandbox during installation. [3.67 release notes and install links](https://github.com/Portwood-Global-Solutions/Portwood/releases/tag/v3.67.0).
 
 **Then:** Assign **Portwood Admin** permission set | Enable **Blob.toPdf() Release Update** | Open the **Portwood** app
+
+### Deploy the open-source base app
+
+[Follow the source deployment guide](https://portwood.dev/deploy-from-source/) to set up a scratch org or sandbox, deploy the included manifest, verify your first PDF, and move to production.
+
+Clone the repository to get the base app and its matching `manifest/package.xml` together:
+
+```bash
+git clone --branch main https://github.com/Portwood-Global-Solutions/Portwood.git
+cd Portwood
+```
+
+From the repository root, deploy the supplied manifest to an authenticated scratch org or sandbox. Replace `portwood-test` with its CLI alias.
+
+```bash
+sf project deploy start --manifest manifest/package.xml --target-org portwood-test --test-level RunLocalTests --api-version 67.0 --wait 60
+```
+
+After deployment succeeds, assign the admin permission set and open **App Launcher → Portwood**:
+
+```bash
+sf org assign permset --name DocGen_Admin --target-org portwood-test
+```
 
 ### Optional — AI template authoring
 
@@ -40,6 +59,13 @@ it optional is what lets Portwood install everywhere. See
 [UserGuide § 5.7.11](UserGuide.md#5711-generate-the-template-with-agentforce-v346).
 
 ---
+
+## User guide
+
+Follow the [visual user guide](https://portwood.dev/guide) or read the complete
+[knowledgebase](UserGuide.md): first document, template design, worked examples, bulk
+generation, signatures, and troubleshooting. Documentation contributors edit the small
+[task articles](docs/knowledgebase/MAINTAINING.md) and regenerate the guide.
 
 ## Quick Start
 
@@ -222,15 +248,18 @@ Amount:   {Amount:currency}
 
 ### PDF Merger
 
-Five ways to combine PDFs:
+Six ways to combine PDFs:
 
-| Mode                  | What It Does                                                               |
-| --------------------- | -------------------------------------------------------------------------- |
-| **Generate & Merge**  | Generate a doc, then append existing PDFs from the record                  |
-| **Document Packets**  | Generate from multiple templates, merge into one PDF                       |
-| **Merge Only**        | Combine existing PDFs on the record with drag-and-drop ordering            |
-| **Child Record PDFs** | Pull PDFs from child records (e.g., all Opportunity PDFs under an Account) |
-| **Bulk Merge**        | After bulk generation, merge all generated PDFs into one download          |
+| Mode                  | What It Does                                                                          |
+| --------------------- | ------------------------------------------------------------------------------------- |
+| **Generate & Merge**  | Generate a doc, then append existing PDFs from the record                             |
+| **Document Packets**  | Generate from multiple templates, merge into one PDF                                  |
+| **Merge Only**        | Combine existing PDFs on the record with drag-and-drop ordering                       |
+| **Child Record PDFs** | Pull PDFs from child records (e.g., all Opportunity PDFs under an Account)            |
+| **Bulk Merge**        | After bulk generation, merge all generated PDFs into one download                     |
+| **Flow Action**       | Merge uploaded PDFs server-side using ContentVersion IDs as Text or a Text collection |
+
+**Portwood: Merge PDFs** runs entirely in Apex and returns the new File IDs. It supports modern compressed PDFs and ordinary forms, with optional record attachment and duplex padding. Apex file-size limits and PDF restrictions apply; see [the Flow recipe](UserGuide.md#11101-merge-existing-pdfs-entirely-in-flow).
 
 ### Giant Query Engine
 
@@ -448,30 +477,67 @@ Decompress → Merge XML tags → Recompress
 
 ## Releases
 
-Portwood ships **every two weeks, on a Friday**. Next release: **2026-09-11**, then 09-25, 10-09, 10-23.
+Portwood ships **every two weeks, on a Friday**. Next release: **2027-01-01**, then 01-15, 01-29.
 
 Milestones on the issue board are release dates rather than version numbers, so you can see when a fix or a merged PR would actually ship. Bug reports are welcome at any time and don't wait for a release — they're triaged as they arrive.
 
-| Version     | Headline                                                                                                                        |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| **v3.56.0** | Set the label size on a chart; bold on Arial Unicode MS no longer silently does nothing                                         |
-| **v3.55.0** | Elements that travel together on the Canvas, named blocks, and charts on datasets that used to be too big                       |
-| **v3.54.0** | **Canvas designer (Beta)** — design a document in the browser, no Word or HTML needed                                           |
-| **v3.53.0** | Excel documents save as `.xlsx`, and a template set to PDF now produces a PDF from Flows too                                    |
-| **v3.52.0** | Runner on any Lightning page with built-in record search; **Show Save & Download** is now its own App Builder checkbox          |
-| **v3.51.0** | Smarter AI template authoring — the prompt now covers `{RowNumber}`, `{#GroupBy}`, `{#IF}`, charts, images, and signature types |
-| **v3.50.0** | Renamed to Portwood — display names only; every API name is unchanged, nothing you built needs updating                         |
-| **v3.49.0** | Bulk sort order, `{RowNumber}`, and **Save & Download** in a single generation                                                  |
-| **v3.48.0** | Bulk generation gets conditionals, charts, multi-column sorting; Template Designer opens for non-admins                         |
-| **v3.47.0** | PowerPoint table loops, GUID preservation, split-run merge tags                                                                 |
-| **v3.46.0** | AI template authoring with Agentforce — validated against the PDF engine before it reaches your canvas                          |
-| **v3.45.0** | Visual Designer editing overhaul, running-header fixes, silent-degradation logging to the Error Log                             |
-| **v3.34.0** | The HTML-first template wizard and the visual Template Designer (Beta)                                                          |
+| Version     | Headline                                                                                                                                            |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **v3.67.0** | Signature requests on the record page, cancellable bulk jobs, larger Excel and PowerPoint files with real dates, and custom fonts retired           |
+| **v3.66.0** | Large-document signing, browser-merged bulk PDFs, PDF attachments on templates, and Excel formulas that follow loop rows                            |
+| **v3.65.0** | iPhone Screen Flow signing and a declarative font loader for Korean signatures                                                                      |
+| **v3.64.0** | Sign inside a Screen Flow, flatten fillable PDFs on generation, configuration migration between orgs, and signing in Korean and other languages     |
+| **v3.63.0** | Hotfix: upgrading to 3.62.0 from an earlier version failed with "The post install script failed"                                                    |
+| **v3.62.0** | Resend and revoke signatures, typed-signatures-only mode, reusable terms and snippets, a native PDF-merge Flow action, and version-activation fixes |
+| **v3.61.0** | Hotfix: correct signer names in parallel-signing emails, signing-page UX, and large-HTML template saves                                             |
+| **v3.60.0** | Customer-uploaded PDF signing, a fully branded signing experience, and custom font embedding                                                        |
+| **v3.59.0** | Canvas sample data, conditional variant groups, chart-in-table support, and tamper-evident signature audit records                                  |
+| **v3.58.0** | Delivery Mode and Send Email buttons, safer signing, and accent-safe PDF forms                                                                      |
+| **v3.57.0** | Per-brand signature emails, duplex bulk PDF, and a sweep of large-template crashes                                                                  |
+| **v3.56.0** | Set the label size on a chart; bold on Arial Unicode MS no longer silently does nothing                                                             |
+| **v3.55.0** | Elements that travel together on the Canvas, named blocks, and charts on datasets that used to be too big                                           |
+| **v3.54.0** | **Canvas designer (Beta)** — design a document in the browser, no Word or HTML needed                                                               |
+| **v3.53.0** | Excel documents save as `.xlsx`, and a template set to PDF now produces a PDF from Flows too                                                        |
+| **v3.52.0** | Runner on any Lightning page with built-in record search; **Show Save & Download** is now its own App Builder checkbox                              |
+| **v3.51.0** | Smarter AI template authoring — the prompt now covers `{RowNumber}`, `{#GroupBy}`, `{#IF}`, charts, images, and signature types                     |
+| **v3.50.0** | Renamed to Portwood — display names only; every API name is unchanged, nothing you built needs updating                                             |
+| **v3.49.0** | Bulk sort order, `{RowNumber}`, and **Save & Download** in a single generation                                                                      |
+| **v3.48.0** | Bulk generation gets conditionals, charts, multi-column sorting; Template Designer opens for non-admins                                             |
+| **v3.47.0** | PowerPoint table loops, GUID preservation, split-run merge tags                                                                                     |
+| **v3.46.0** | AI template authoring with Agentforce — validated against the PDF engine before it reaches your canvas                                              |
+| **v3.45.0** | Visual Designer editing overhaul, running-header fixes, silent-degradation logging to the Error Log                                                 |
+| **v3.34.0** | The HTML-first template wizard and the visual Template Designer (Beta)                                                                              |
 
 <details>
 <summary>Longer narrative of recent releases</summary>
 
-**v3.56.0 — set the label size on a chart**: chart labels are drawn at a fixed size, so a chart placed in a small frame came out with text too small to read and there was no way to change it. A **Label size** box on the Canvas chart, or `fontSize=` on a chart tag, now sets it — and the title and other text scale with it so the chart keeps its proportions. Also fixed: **Bold** on text set to Arial Unicode MS looked switched on and printed regular, because that font has no bold face in the PDF engine; the control is now disabled for it, so what you see is what prints. Before that: **v3.55.0 — elements that travel together, named blocks, and charts on big datasets**: on the Canvas, a block can now be told to **follow another one**. Put a summary, a note or a signature panel under a table and it stays under it — however many rows the merge produces, and onto whatever page the table ends on, instead of being printed straight through. Links chain, so a whole set moves as one, and any block can be kept from splitting across a page break. Blocks can also be **named**: give one a name and that is what the properties panel, the element list and every other block's Follows picker call it, which is the difference between a usable document and six boxes all labelled with the same first few words. **Charts** are now a Canvas element with a live preview while you design. Separately, PowerPoint and Excel documents now assemble in the browser the way Word always has, so the 6 MB limit that used to refuse a template over a few thousand child records is no longer the ceiling — tested to 30,000 — and charts on that path render with Chart.js. Three fixes worth calling out: a `<style>` block inside `<body>` had its CSS eaten by the merge engine and printed a line of bare selectors at the top of the document; `.docx`, `.pptx` and `.xlsx` downloads failed in orgs with Lightning Web Security enabled; and a Flow validating signature tokens in bulk hit a governor limit and lost the whole batch rather than the part it could not finish. Before that: **v3.54.0 — the Canvas designer (Beta)**: design a document in the browser. Choose **Start from a blank canvas** and you get an artboard the size of your page — drag a box where you want it and that is where it prints. Text with a proper rich-text editor, tables, images from your Asset Library, shapes, QR codes and barcodes, and signature placements, all placed by hand rather than fought into position through Word styles or HTML. Tables grow with your data, including a nested list under each row — an opportunity's products beneath each opportunity — with totals that add themselves up. Any box can be given a condition so it appears only for the records it applies to. There is an importer for an existing HTML template if you would rather start from one, plus undo/redo, layering, duplicate page, and custom page sizes. Canvas templates always produce a PDF. It ships marked **Beta**: it is in customers' hands and working, and running headers/footers, multi-select and keyboard nudge are still to come. Nothing about existing Word, HTML, Excel, PowerPoint or PDF templates changes. One thing worth knowing across all PDF output: symbols like ✓ ✔ ★ and any CJK, Greek, Cyrillic or Hebrew text only draw if you set `font-family: 'Arial Unicode MS'` — under the default fonts they render as nothing at all, silently. The Canvas Symbols control does this for you. Before that: **v3.53.0 — Excel files open again, and a PDF template makes a PDF everywhere**: two fixes for documents generated outside the runner — from a Flow, from a bulk job, or saved to a record in the background. Excel templates were producing a workbook named `.docx`, which neither Word nor Excel will open; they now come out as `.xlsx`. And a template whose Output Format reads **PDF** was still producing a Word file when a Flow generated it, because the running document was reading the format saved with the template's active version rather than the format shown on the template itself. Those two now agree. **One step for existing templates:** if a template has been generating the wrong format, open it in Template Manager and click **Save** once — that re-points it, and it stays fixed. Templates that were already producing the right format need nothing. Before that: **v3.52.0 — the runner goes anywhere, and Save & Download is yours to switch off**: the document runner no longer needs a record page. Put it on a Lightning app page or its own tab, tell it which object to search, and users find the record they want right inside the runner — useful for a "generate a document" landing page that is not tied to browsing to a record first. A fixed record Id works too, for a page that always produces the same document. Screen flows get the same search option for the case where no record Id is passed in. Separately, **Save & Download** — the option that files a copy on the record and downloads one in a single generation — now has its own checkbox in the Lightning App Builder, so you can offer Download and Save to Record without it. Existing record-page placements are untouched; both changes are opt-in configuration. Before that: **v3.51.0 — smarter AI template authoring**: the built-in AI template writer now knows Portwood's full tag vocabulary. Ask it for numbered rows, a separate table for each product family, a chart, or a section that only appears when there is something to put in it, and you get a template that works the first time instead of a near miss — because the AI is told about those capabilities up front rather than left to guess at them. This applies whether you write templates inside Salesforce with Agentforce or copy the prompt out to your own assistant. Separately, the **Agentforce Extension** is now free and installs with **no installation key**. Before that: **v3.50.0 — renamed to Portwood**: "DocGen" is gone from the interface — the app, its tabs, its objects, and its permission sets now read Portwood. No functional change and no action required; every API name is unchanged, so nothing you have built on top of the package needs updating. Before that: **v3.49.0 — bulk sort order, row numbering, and Save & Download**: bulk jobs can now be sorted by any field — including a field on a related record, like the Account name — so a combined PDF comes out in the order you expect instead of the order records happened to be created; the same control is available to Flows. Table rows can number themselves with a new `{RowNumber}` tag, which counts straight through even on very large tables. Generating a document no longer forces a choice between keeping a copy and filing it: a new **Save & Download** option does both from a single generation, with no size limit on either half. Also fixed: the Template Designer could silently load an older version of a template body when two versions were saved in the same second. Before that: **v3.48.0 — bulk generation: conditionals, charts, sorting, and Designer access**: conditional sections and filtered related lists now behave in bulk exactly as they do for a single record — a tag that only shows for certain records, or a related list limited to its first few rows, produced the wrong output in bulk jobs and reported success while doing it. Charts render in bulk jobs for the first time. Related lists can be sorted by more than one column, with a proper picker instead of typing a clause. Cloning a template now brings every file with it, including images and the HTML body. PowerPoint and Excel templates are no longer offered a combined-PDF mode they cannot produce — run them as individual files and you get one native file per record. **Template Designer access:** users who are not System Administrators could open a template and see an empty page; the Designer now loads correctly for anyone with the Portwood Admin permission set, and a template body can no longer be replaced by an empty document if the editor fails to load it. Before that: **v3.47.0 — PowerPoint table loops, GUID preservation, split-run merge tags**: PowerPoint templates now work with related lists — put merge tags in a slide table row and that row repeats once per related record, so an opportunity's products or a project's tasks fill the table automatically, the same way they already do in Word. Two further PowerPoint fixes land with it: a merge tag broken up by formatting (a stray spell-check underline was enough) now resolves instead of coming out blank, and slide tables keep the exact style you designed rather than falling back to a default. Word, HTML, Excel, and PDF output are unchanged. Before that: **v3.46.0 — AI template authoring with Agentforce**: describe the document you want and Portwood writes the template, right inside Salesforce; ask for a change in plain English and it revises what is on the canvas rather than starting over. Everything the model produces is checked against the PDF engine first — `rgba()` tints that would render invisible are converted to flat hex, `border-radius` and `box-shadow` are stripped because the engine ignores them, and loop tags stranded between table rows are moved into the cells — and you are told exactly what changed and why. On an edit, any merge tag that went missing is reported by name, because a lost tag renders as nothing and looks fine on screen. Reached through `ConnectApi`, not an HTTP callout, so nothing leaves the platform. Requires the optional **Agentforce Extension** package; without it nothing changes. Before that: **v3.45.0 — Visual Designer editing overhaul, running-header fixes, silent-degradation logging**: the visual Designer got a large quality pass — edit a merge tag straight from its menu, format a whole block of table cells at once, set table border thickness and colour, and see a preview of what you are dragging before you drop it; table controls are easier to find and stay put long enough to click. Documents with a running header keep it clear of the page content. Generation problems that used to pass silently — a logo that could not be loaded, a chart that came back empty — are now recorded in the Portwood Error Log. **Note for existing bulk jobs:** bulk generation now honours the template's Record Filter, so a job that relied on the old behaviour will produce fewer documents, because it was previously generating for records the template excludes. Before that: **v3.44.0 — e-signature certificate unification, multi-signer verify fix, Designer panel close fix**: the Certificate of Completion is now identical on both signing paths (same ESIGN/UETA attestation and verify-page link); uploading a completed multi-signer PDF to the verify page returns **every** signer, not just the last (the token link already did); and the Designer's slide-in panels — Insert, Tags, Images, Query, Versions, Header/Footer, Watermark — no longer hide behind the Salesforce tab bar in console / NPSP navigation, keeping a reachable close button and closing with Escape. Before that: **v3.43.0 — button-builder access hardening**: managing record-page document buttons is now a deliberately-assigned, least-privilege capability — a standalone **Portwood Button Manager** permission set (separate from Portwood Admin), and the builder tab appears only for admins who also hold Salesforce's metadata-customization permission (which the package never grants). Before that: **v3.42.0 — group-by tables, button builder, historical PIN bypass**: a new `{#GroupBy}` tag renders one table per category automatically (50 categories → 50 tables, no manual setup); a point-and-click **Buttons** tab in the Command Hub builds record-page document buttons — pick the object, template, and which record types show them — with no Setup navigation; and admins can bypass the email PIN on previously-sent signature requests, not just freshly-created ones. Before that: **v3.41.0 — designer save reliability**: new paragraphs and blocks you add in the visual designer's Visual mode now save reliably (a managed-package-only Lightning security sandbox dropped browser-added content when serializing the canvas back to HTML), and the starter templates size your logo correctly out of the box. Before that: **v3.40.0 — designer canvas stability**: backspacing at the page's top-left corner can no longer make the white canvas disappear — the caret is steered onto real content before any edit runs, and the page's styling self-heals if an editing quirk ever removes it. Before that: **v3.39.0 — designer reliability fix for installed orgs**: resolves designer freezes, Visual/Source switching losing changes, and silently dropped edits in orgs whose Lightning security sandbox lacks a modern DOM method; saves now stage by comparing actual content. Before that: **v3.38.0 — instant PDF previews**: the designer's PDF Preview opens your draft in a new tab in the native viewer with nothing saved to Files, the AI prompt now teaches image sizing, barcodes/QR, and charts (and points assistants at the full UserGuide), and barcode tags show at true printed size on the canvas. Before that: **v3.37.0 — one visual query builder everywhere**: the click-to-build query tree now powers the designer's Query panel and the Generate-with-AI step (parent lookups at any depth, filtered related lists, live-updating AI prompt), and designer images are first-class — drag to place, corner-resize, align, double-click to edit the tag. Recent releases: **v3.36.0** made merge tags style like text with a Google-Docs-style point-size box; **v3.35.0** brought Excel-level table editing, watermarks on HTML-template PDFs, scan-verified barcodes, and a landscape Certificate starter; **v3.34.0** introduced the HTML-first template wizard and the visual Template Designer (Beta).
+**v3.67.0 — Signature request management, cancellable bulk jobs, and Excel accuracy**: Portwood Admins can see and manage a record's signature requests from the record page, and correct a mistyped signer email without revoking the request; every correction is recorded. Signer inputs work on documents with more than one signer, a **Title** placement lets a signer enter their job title, the consent text can be set per template, and signing tags inside shared snippets become signing fields. Bulk jobs can be cancelled, **Merge in Browser** works for Word and can also keep each record's own file, and large merged downloads resume where they stopped. Excel and PowerPoint documents whose related list is too large for one request are now built in the browser, and Excel cells get real dates, checkboxes and numbers. HTML and Canvas templates can produce an editable HTML file, page numbers work in headers, footers and the body, and Word-to-PDF keeps serif fonts and paragraph styles. **Custom fonts are retired**: new work uses the built-in PDF fonts, and templates that already use a custom font keep printing with it. Things you may notice after upgrading: a date or checkbox in a date-formatted Excel cell is now a real Excel date or TRUE/FALSE, a PDF template with no fillable fields is refused at upload, and the custom-font upload screens are gone. **Upgrade step:** Salesforce does not add new values to existing picklists during an upgrade, so add `HTML` to Output Format on Portwood Template and Portwood Template Version, `Title` to Placement Type on Portwood Signature Placement, and `Cancelled` to Status on Portwood Job (see the upgrade guide). HTML output and Title fields need them.
+
+**v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows**: large documents now open and sign on the signing page, and every send path refuses a document over 8 MB with a clear reason. Bulk Generation can merge a large run into one PDF in the browser and can run from a saved Salesforce report, and its filters accept child-record subqueries and record type conditions. A template can attach standard PDFs before or after the generated document, set defaults for signature requests, and be edited from its own record page. The **Generate Document** Flow action can save its output as a new version of an existing file. Time fields take formats and a `:tz=` time-zone suffix, currency fields can print their ISO code, totals over nested loops add up correctly, and Excel formulas, merges and print areas follow the rows a loop adds. Word templates keep a rich-text field's template styling and every floating text box, V3 queries can join children through a parent lookup, repeating table rows survive editing in the HTML Designer, and Button Builder lists every active record type. Things you may notice after upgrading: a bare Time tag such as `{Start_Time__c}` now prints a readable time in the user's locale instead of `14:30:00.000Z`; the automatic signed date is the signer's local day rather than the GMT day; an unknown `:tz=` zone stops generation with an error instead of printing GMT; and documents over 8 MB can no longer be sent for signature.
+
+**v3.65.0** fixes a PDF that could stall on “Preparing the document” when signing in a Screen Flow on iPhone. The Visualforce signing page also loads its bundled Korean font library declaratively.
+
+**v3.64.0 — Sign inside a Screen Flow, flatten fillable PDFs, and configuration migration**: a new **Portwood: Sign in Flow** screen component lets a signed-in user review and sign a signature request without leaving a Screen Flow, using the same signing service, audit record and Certificate of Completion as the emailed link. A fillable PDF template can now flatten its form on generation, so recipients cannot edit the Salesforce values; it is off by default, so existing templates are unchanged. A draft `sf portwood migrate` command copies templates, brands, fonts, snippets and settings between sandboxes and scratch orgs. Signing now works in Korean and other non-Latin languages and stays sharp on high-resolution screens, and large Excel workbooks generate reliably in the background. Number formats with optional decimal places such as `#,##0.##` now drop the places they do not need: a template that used `.##` expecting two fixed decimals should switch to `.00`.
+
+**v3.63.0 — Hotfix: upgrading to 3.62.0 failed**: upgrading an existing install to 3.62.0 failed with "The post install script failed" and was rolled back; fresh installs were not affected. The script that creates the default email templates after an install can no longer fail an install or upgrade. If you are on 3.61 or earlier, upgrade straight to 3.63.0. On an org that upgraded (rather than installed fresh), an admin who wants to customize the new **Signature Request Revoked** email adds the value `Signature_Revoked` to **Email Template → Type** in Setup; the email still sends with its built-in text and every other email type is unaffected.
+
+**v3.62.0 — Resend and revoke signatures, reusable terms and snippets, PDF merge Flow action, and version-activation fixes**: signature senders can **Resend** or **Revoke** a request straight from the Recent requests list on a record, and revoking emails the signers who had not signed. An org, or a single template, can require **typed signatures only** and hide the drawing pad. Command Hub → Assets now holds reusable **Terms & HTML Snippets** that any template can insert with a snippet tag, kept versioned in one place. A new **Portwood: Merge PDFs** Flow action combines uploaded PDFs into one File without a screen or an outside service. Templates can use Salesforce **Custom Labels** as merge tags (including the signed-in user's translated value), and custom font tags take a stable **API name** so a template moves between orgs without rewriting its tags. Activating an older template version now restores its whole configuration, Canvas and the legacy designer reload the active version, each legacy-designer version keeps its own body, and the legacy designer gained a **Back to Library** button. Canvas text boxes wrap long text and no longer leak typed text into a table.
+
+**v3.61.0 — Hotfix: parallel-signing emails, signing-page UX, and large-HTML template saves**: a
+Parallel signature request could email the "signer completed" notification under the wrong
+signer's name when two or more people signed out of order — fixed by identifying the actual
+signer from the event instead of list order. The signing page keeps the typed-name field and
+drawing canvas usable together instead of one disabling the other, and hides the brand header on
+the decline screen for consistency with the other confirmation screens. Large HTML template saves
+no longer risk an Apex regex-limit failure. The Send Email wizard's record-email picker gained a
+**None** option to clear a selection and type a recipient manually, and the Email Subject field is
+now plain text.
+
+**v3.60.0 — Customer-uploaded PDF signing, branded signing experience, and custom font embedding**: send any PDF your customer uploads out for signature — no Portwood template required — with the same guided drag-and-drop field placement, sequential multi-signer flow, and brand identity as a template-based request. Pick a Portwood Brand on a signing request and your company name, logo and color now carry through the whole signer journey consistently; the post-signing confirmation screens stay generic by design, matching the rest of the flow. Upload your own TrueType fonts in Command Hub → Assets and pin them to text in Canvas or HTML templates for native PDF output that matches your brand exactly. See the CHANGELOG for details.
+
+**v3.59.0 — Canvas sample data, variant groups, chart tables, and signature audit immutability**: the Canvas Designer gets a run of maturity fixes — a **Show sample data** toggle renders the artboard with a Test Record's real values instead of raw merge tags, mutually exclusive boxes can share a **Variant group** so inactive alternatives no longer leave empty space in output, elements below a growing table now follow it automatically, and a table bound to `{#ChartBucket}` resolves correctly instead of printing raw tags — so a chart with its numbers in a table beside it, one of the most common chart layouts, is now authorable in Canvas, not just Word and HTML. Signature audit records are now tamper-evident: document hashes and IP addresses can't be altered after the record is created. `{~Label}` lets a tag inside a loop reach data on a sibling relationship of the parent record — useful for a per-item chart that needs company-wide context. Also fixed: special/accented currency characters (including `Ș`/`ș`) in fillable PDFs, negative currency sign placement, long hyperlinks wrapping instead of clipping, and DOCX→PDF header/footer spacing. See the CHANGELOG for details.
+
+**v3.58.0 — Delivery Mode and Send Email buttons, safer signing, and accent-safe PDF forms**: a Portwood Button can now open the generated file in Salesforce's file preview, download it, or preview it and then offer a Download button (**Delivery Mode**), and a new **Portwood Preview Button** opens the preview with no dialog at all. New **Send Email** buttons generate a document from a record, let the user preview it, and email it as an attachment to addresses from the record or typed by hand, saving the file to the record; for delivery, choose a verified sender on a domain you control. Signing is safer: a signer can no longer finish while a required signature, initials or date field is still unsigned, and the signing pages now stop with a clear message instead of quietly reporting success when the fields cannot be found. Fillable PDF forms now keep accented Latin characters such as _Árvore_ and _Solicitação_ (characters outside Latin-1, like curly quotes or `€`, still come out as `?`). The Designer's **PDF Preview** now opens in Salesforce's file viewer, which works under Lightning Web Security. Document button output-format choices now match the template's type, including Excel. Bulk **Individual Files** are also linked to the bulk job. See the CHANGELOG for details.
 
 </details>
 
@@ -568,7 +634,18 @@ The optional **Portwood Agentforce Extension** versions independently: **v1.1.0*
 
 | Version | Channel                                 | Package ID           |
 | ------- | --------------------------------------- | -------------------- |
-| v3.56.0 | **Latest (Released)**                   | `04tVx0000010fnNIAQ` |
+| v3.67.0 | **Latest (Released)**                   | `04tVx000001HaOHIA0` |
+| v3.66.0 | Released                                | `04tVx000001GPRhIAO` |
+| v3.65.0 | Released                                | `04tVx000001FJD3IAO` |
+| v3.64.0 | Released                                | `04tVx000001FBU1IAO` |
+| v3.63.0 | Released                                | `04tVx000001CfejIAC` |
+| v3.62.0 | Released — upgrade fails, use 3.63.0    | `04tVx000001CeFdIAK` |
+| v3.61.0 | Released                                | `04tVx000001BaZ3IAK` |
+| v3.60.0 | Released                                | `04tVx000001BOsrIAG` |
+| v3.59.0 | Released                                | `04tVx0000019Ki5IAE` |
+| v3.58.0 | Released                                | `04tVx0000017QurIAE` |
+| v3.57.0 | Released                                | `04tVx0000015OKTIA2` |
+| v3.56.0 | Released                                | `04tVx0000010fnNIAQ` |
 | v3.55.0 | Released                                | `04tVx0000010fXFIAY` |
 | v3.54.0 | Released                                | `04tVx0000010Y4LIAU` |
 | v3.53.0 | Released                                | `04tVx0000010BvlIAE` |

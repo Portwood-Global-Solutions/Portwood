@@ -15,7 +15,9 @@ private class DocGenButtonAdminControllerTest {
     @IsTest
     static void getters_returnDataWithoutError() {
         Test.startTest();
-        List<DocGenButtonAdminController.ButtonConfigDTO> cfgs = DocGenButtonAdminController.getButtonConfigs();
+        List<DocGenButtonAdminController.ButtonConfigDTO> cfgs = DocGenButtonAdminController.getButtonConfigs(
+            'Document'
+        );
         List<DocGenButtonAdminController.Option> tpls = DocGenButtonAdminController.getTemplateOptions();
         List<DocGenButtonAdminController.Option> rts = DocGenButtonAdminController.getObjectRecordTypes('Account');
         List<DocGenButtonAdminController.Option> none = DocGenButtonAdminController.getObjectRecordTypes(null);
@@ -26,7 +28,17 @@ private class DocGenButtonAdminControllerTest {
 
         System.assertNotEquals(null, cfgs, 'Button configs list should be returned');
         System.assertNotEquals(null, tpls, 'Template options should be returned');
-        System.assertNotEquals(null, rts, 'Record-type options should be returned (possibly empty)');
+        Set<String> expectedRecordTypes = new Set<String>();
+        for (Schema.RecordTypeInfo recordType : Account.SObjectType.getDescribe().getRecordTypeInfos()) {
+            if (recordType.isActive() && !recordType.isMaster()) {
+                expectedRecordTypes.add(recordType.getDeveloperName());
+            }
+        }
+        Set<String> listedRecordTypes = new Set<String>();
+        for (DocGenButtonAdminController.Option recordType : rts) {
+            listedRecordTypes.add(recordType.value);
+        }
+        System.assertEquals(expectedRecordTypes, listedRecordTypes, 'List all active non-master Account record types');
         System.assertEquals(0, none.size(), 'A blank object yields no record types');
         System.assertEquals(0, bogus.size(), 'An unknown object yields no record types');
     }
@@ -92,6 +104,34 @@ private class DocGenButtonAdminControllerTest {
     @IsTest
     static void saveButtonConfig_missingLabel_throws() {
         assertThrows(new Map<String, Object>{ 'objectApiName' => 'Account', 'templateApiName' => 'K' }, 'label');
+    }
+
+    @IsTest
+    static void saveButtonConfig_validDeliveryMode_accepted() {
+        DocGenButtonAdminController.testMetadataOverride = true;
+        Map<String, Object> cfg = new Map<String, Object>{
+            'label' => 'Preview Button',
+            'objectApiName' => 'Account',
+            'templateApiName' => 'K',
+            'deliveryMode' => 'preview_and_download' // lower-case: normalized on save
+        };
+        Test.startTest();
+        Id jobId = DocGenButtonAdminController.saveButtonConfig(cfg);
+        Test.stopTest();
+        System.assertEquals(null, jobId, 'Valid delivery mode passes validation (deploy skipped in tests)');
+    }
+
+    @IsTest
+    static void saveButtonConfig_invalidDeliveryMode_throws() {
+        assertThrows(
+            new Map<String, Object>{
+                'label' => 'X',
+                'objectApiName' => 'Account',
+                'templateApiName' => 'K',
+                'deliveryMode' => 'POPUP'
+            },
+            'a valid delivery mode'
+        );
     }
 
     @IsTest

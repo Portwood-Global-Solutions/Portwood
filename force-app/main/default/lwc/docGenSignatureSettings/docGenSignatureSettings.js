@@ -6,6 +6,10 @@ import getOrgWideEmailAddresses from '@salesforce/apex/DocGenSetupController.get
 import validateSignatureSetup from '@salesforce/apex/DocGenSetupController.validateSignatureSetup';
 import saveReminderSettings from '@salesforce/apex/DocGenSetupController.saveReminderSettings';
 import saveVerificationSettings from '@salesforce/apex/DocGenSetupController.saveVerificationSettings';
+import saveDeclineSettings from '@salesforce/apex/DocGenSetupController.saveDeclineSettings';
+import saveSignatureInputSettings from '@salesforce/apex/DocGenSetupController.saveSignatureInputSettings';
+import getConsentSettings from '@salesforce/apex/DocGenSetupController.getConsentSettings';
+import saveConsentDefault from '@salesforce/apex/DocGenSetupController.saveConsentDefault';
 
 export default class DocGenSignatureSettings extends LightningElement {
     @track isLoaded = false;
@@ -33,6 +37,17 @@ export default class DocGenSignatureSettings extends LightningElement {
     @track requireVerification = true;
     @track prefillEmail = false;
 
+    // #367 — org-wide "Hide Decline Button" switch, unchecked by default (Decline shown).
+    @track hideDecline = false;
+    @track typeOnly = false;
+
+    // #719 — org-wide consent text (a custom metadata record; blank = built-in sentence)
+    @track consentText = '';
+    @track consentBuiltIn = '';
+    @track consentCanEdit = false;
+    consentMaxLength = 5000;
+    _savedConsentText = '';
+
     // Setup checks
     @track setupChecks = [];
     @track setupChecksLoaded = false;
@@ -40,6 +55,28 @@ export default class DocGenSignatureSettings extends LightningElement {
     connectedCallback() {
         this._loadSettings();
         this._loadSetupChecks();
+        this._loadConsent();
+    }
+
+    async _loadConsent() {
+        try {
+            const data = await getConsentSettings();
+            this.consentText = data.orgDefault || '';
+            this._savedConsentText = this.consentText.trim();
+            this.consentBuiltIn = data.builtIn || '';
+            this.consentCanEdit = data.canEdit === true;
+            this.consentMaxLength = data.maxLength || 5000;
+        } catch (_err) {
+            this.consentCanEdit = false;
+        }
+    }
+
+    get consentReadOnly() {
+        return !this.consentCanEdit;
+    }
+
+    handleConsentTextChange(e) {
+        this.consentText = e.target.value || '';
     }
 
     async _loadSettings() {
@@ -60,6 +97,8 @@ export default class DocGenSignatureSettings extends LightningElement {
             // null → required (upgrade-safe default)
             this.requireVerification = data.Signature_Require_Email_Verification__c !== false;
             this.prefillEmail = data.Signature_Prefill_Signer_Email__c === true;
+            this.hideDecline = data.Signature_Hide_Decline__c === true;
+            this.typeOnly = data.Signature_Type_Only__c === true;
         } catch (_err) {
             // Settings not yet created — use defaults
         }
@@ -106,6 +145,12 @@ export default class DocGenSignatureSettings extends LightningElement {
     }
     handlePrefillEmailChange(e) {
         this.prefillEmail = e.target.checked;
+    }
+    handleTypeOnlyChange(e) {
+        this.typeOnly = e.target.checked;
+    }
+    handleHideDeclineChange(e) {
+        this.hideDecline = e.target.checked;
     }
 
     handleRefreshChecks() {
@@ -167,9 +212,22 @@ export default class DocGenSignatureSettings extends LightningElement {
                 requireVerification: this.requireVerification,
                 prefillEmail: this.prefillEmail
             });
+            // CxSAST: CSRF protection handled by Salesforce Aura/LWC framework
+            await saveDeclineSettings({ hideDecline: this.hideDecline });
+            await saveSignatureInputSettings({ typeOnly: this.typeOnly });
+            // #719 — a Metadata API deploy, so only when the text actually changed.
+            const consent = (this.consentText || '').trim();
+            let consentNote = '';
+            if (this.consentCanEdit && consent !== this._savedConsentText) {
+                await saveConsentDefault({ consentText: consent });
+                this._savedConsentText = consent;
+                consentNote = ' The new consent text applies to signing pages within a minute.';
+            }
             this.saveSuccess = true;
             this.saveMessage =
-                'Settings saved successfully.' + (this.reminderEnabled ? ' Reminders scheduled hourly.' : '');
+                'Settings saved successfully.' +
+                (this.reminderEnabled ? ' Reminders scheduled hourly.' : '') +
+                consentNote;
             // Re-validate setup after save
             this._loadSetupChecks();
         } catch (err) {

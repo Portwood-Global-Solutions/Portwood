@@ -94,6 +94,10 @@
                 <behavior>Edit</behavior>
                 <field>Render_Inline__c</field>
             </layoutItems>
+            <layoutItems>
+                <behavior>Edit</behavior>
+                <field>Date_Format__c</field>
+            </layoutItems>
         </layoutColumns>
         <style>OneColumn</style>
     </layoutSections>

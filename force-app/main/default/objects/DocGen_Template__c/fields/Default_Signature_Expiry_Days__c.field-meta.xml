@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Default_Signature_Expiry_Days__c</fullName>
+    <description
+    >Default number of days (1 to 365) before signing links expire for signature requests sent from this template (#550). Blank uses the org default. Set in the template editor, which validates the range.</description>
+    <inlineHelpText
+    >Days (1 to 365) before signing links expire, pre-filled when a signature request is sent from this template.</inlineHelpText>
+    <label>Default Link Expiration Days</label>
+    <precision>3</precision>
+    <scale>0</scale>
+    <type>Number</type>
+</CustomField>

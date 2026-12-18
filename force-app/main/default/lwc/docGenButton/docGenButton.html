@@ -23,6 +23,30 @@
             </div>
         </template>
 
+        <template lwc:if={doneMessage}>
+            <div class="slds-text-align_center">
+                <lightning-icon
+                    icon-name="utility:success"
+                    variant="success"
+                    size="small"
+                    class="slds-m-bottom_x-small"
+                ></lightning-icon>
+                <p>{doneMessage}</p>
+                <div class="slds-m-top_medium">
+                    <template lwc:if={previewDownloadUrl}>
+                        <a
+                            class="slds-button slds-button_brand slds-m-right_x-small"
+                            href={previewDownloadUrl}
+                            download={previewDownloadName}
+                        >
+                            Download
+                        </a>
+                    </template>
+                    <lightning-button label="Close" onclick={handleClose}></lightning-button>
+                </div>
+            </div>
+        </template>
+
         <template lwc:if={errorMessage}>
             <div class="slds-text-align_center">
                 <lightning-icon

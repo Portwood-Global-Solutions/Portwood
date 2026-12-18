@@ -581,6 +581,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         DocGenService.beginChartContext(chartCvMap, chartBucketMap);
         try {
             return DocGenService.generateDocumentParts(templateId, recordId);
+        } catch (HeapPressureException hp) {
+            // #730: no switch to the giant-query path happens on this route, so the raw
+            // "switching to giant-query path" text, wrapped as a template problem, misled.
+            throw DocGenService.ahe(hp.userMessage());
         } catch (Exception e) {
             throw DocGenService.ahe(e, 'Error generating document parts. Please check the template configuration.');
         } finally {
@@ -770,26 +774,41 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
      * @param base64Data  Base64-encoded image bytes
      * @return The created ContentVersion ID
      */
-    @AuraEnabled
+    /**
+     * Apex-side convenience with no retained source. NOT @AuraEnabled — Apex
+     * forbids overloading an @AuraEnabled method, so the LWC entry point is the
+     * four-argument form below and passes null when there is no source (#313).
+     */
     public static Id saveWatermarkImage(Id versionId, String fileName, String base64Data) {
-        if (versionId == null) {
-            throw new DocGenException('Version ID is required.');
-        }
-        if (String.isBlank(base64Data)) {
-            throw new DocGenException('Image data is required.');
-        }
-        // SECURITY (v1.75): verify the caller actually has access to this template
-        // version. Without this, any authenticated user could attach a watermark
-        // (and a ContentVersion) to any other admin's template version by Id.
-        // USER_MODE on a custom object the caller can't see throws QueryException —
-        // catch and convert to AuraHandledException so the LWC error handler reports
-        // a clean denial.
+        return saveWatermarkImage(versionId, fileName, base64Data, null);
+    }
+
+    /** Title prefix for the baked (washed) watermark image. */
+    private static final String WATERMARK_PREFIX = 'docgen_watermark_';
+    /** Title prefix for the retained, unbaked watermark source (#313). */
+    private static final String WATERMARK_SOURCE_PREFIX = 'docgen_watermark_src_';
+    /**
+     * Pulls the baked opacity out of a watermark file name — "watermark-p50.png"
+     * yields 50. The designer encodes the wash it applied into PathOnClient so it
+     * can seed the strength control on reload rather than snapping to the default
+     * over an image that is actually at some other value (#313).
+     */
+    private static final Pattern WATERMARK_PCT_PATTERN = Pattern.compile('-p(\\d{1,3})(?:\\.|$)');
+
+    /**
+     * Confirms the caller can see this template version before any watermark
+     * read or write touches it. Without this the watermark endpoints would let
+     * any authenticated user reach another admin's template version by Id — the
+     * IDOR class the v1.75 sweep closed on saveWatermarkImage, which the #313
+     * read endpoints have to honour too.
+     */
+    private static void assertWatermarkVersionAccess(Id versionId) {
         List<DocGen_Template_Version__c> ownerCheck;
         try {
             DocGenFlsGuard.assertAccessible(DocGen_Template_Version__c.sObjectType, new Set<String>{ 'Template__c' });
             /* code-analyzer-suppress ApexFlsViolation */
             ownerCheck = [
-                SELECT Id, Template__c
+                SELECT Id
                 FROM DocGen_Template_Version__c
                 WHERE Id = :versionId
                 WITH SYSTEM_MODE
@@ -803,14 +822,253 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         if (ownerCheck.isEmpty()) {
             throw DocGenService.ahe('Template version not found or access denied.');
         }
+    }
+
+    /**
+     * Returns the retained unbaked watermark source for a version, or null when
+     * there is none — a watermark uploaded before #313, or one saved without a
+     * source. The caller re-bakes from this rather than from the stored image,
+     * which is already washed (#313).
+     */
+    @AuraEnabled
+    public static String getWatermarkSource(Id versionId) {
+        if (versionId == null) {
+            return null;
+        }
+        assertWatermarkVersionAccess(versionId);
+        DocGenFlsGuard.assertAccessible(ContentVersion.sObjectType, new Set<String>{ 'Title', 'VersionData' });
+        /* code-analyzer-suppress ApexFlsViolation */
+        List<ContentVersion> cvs = [
+            SELECT VersionData
+            FROM ContentVersion
+            WHERE Title = :(WATERMARK_SOURCE_PREFIX + versionId)
+            WITH SYSTEM_MODE
+            ORDER BY CreatedDate DESC
+            LIMIT 1
+        ];
+        return cvs.isEmpty() || cvs[0].VersionData == null ? null : EncodingUtil.base64Encode(cvs[0].VersionData);
+    }
+
+    /**
+     * The baked opacity of the version's current watermark (15 / 30 / 50 / 100),
+     * or null when it can't be determined — a watermark with no percent in its
+     * file name, or none at all. Read from the ContentVersion the version
+     * actually references, so it still resolves after a Save-as-New-Version
+     * carries the id forward under the previous version's title (#313).
+     */
+    @AuraEnabled
+    public static Integer getWatermarkOpacity(Id versionId) {
+        if (versionId == null) {
+            return null;
+        }
+        assertWatermarkVersionAccess(versionId);
+        /* code-analyzer-suppress ApexFlsViolation */
+        List<DocGen_Template_Version__c> vers = [
+            SELECT Watermark_Image_CV_Id__c
+            FROM DocGen_Template_Version__c
+            WHERE Id = :versionId
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        if (vers.isEmpty() || String.isBlank(vers[0].Watermark_Image_CV_Id__c)) {
+            return null;
+        }
+        Id wmCvId;
+        try {
+            wmCvId = Id.valueOf(vers[0].Watermark_Image_CV_Id__c);
+        } catch (Exception badId) {
+            return null;
+        }
+        DocGenFlsGuard.assertAccessible(ContentVersion.sObjectType, new Set<String>{ 'Id', 'PathOnClient' });
+        /* code-analyzer-suppress ApexFlsViolation */
+        List<ContentVersion> cvs = [
+            SELECT PathOnClient
+            FROM ContentVersion
+            WHERE Id = :wmCvId
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        if (cvs.isEmpty() || String.isBlank(cvs[0].PathOnClient)) {
+            return null;
+        }
+        Matcher pctMatch = WATERMARK_PCT_PATTERN.matcher(cvs[0].PathOnClient);
+        return pctMatch.find() ? Integer.valueOf(pctMatch.group(1)) : null;
+    }
+
+    /**
+     * Deletes the baked image and retained source left by a prior watermark save
+     * for this version. Each opacity change re-uploads, so without this the pair
+     * accumulates one set per change and nothing reclaims it. The titles are
+     * version-keyed, so this only touches this version's own files — but a
+     * different version can still point at the same baked CV id (Save-as-New-
+     * Version shares it forward), so a CV another version references is left
+     * alone. Best-effort — a failed sweep must never fail the save (#313).
+     */
+    private static void purgePriorWatermarkFiles(Id versionId) {
+        try {
+            Set<String> staleTitles = new Set<String>{
+                WATERMARK_PREFIX + versionId,
+                WATERMARK_SOURCE_PREFIX + versionId
+            };
+            /* code-analyzer-suppress ApexFlsViolation */
+            List<ContentVersion> prior = [
+                SELECT Id, ContentDocumentId
+                FROM ContentVersion
+                WHERE Title IN :staleTitles
+                WITH SYSTEM_MODE
+            ];
+            if (prior.isEmpty()) {
+                return;
+            }
+            // Apex forbids an inner and outer SELECT on the same object, so the
+            // template is looked up first, then its other versions.
+            /* code-analyzer-suppress ApexFlsViolation */
+            List<DocGen_Template_Version__c> self = [
+                SELECT Template__c
+                FROM DocGen_Template_Version__c
+                WHERE Id = :versionId
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ];
+            Set<String> referencedByOtherVersions = new Set<String>();
+            if (!self.isEmpty() && self[0].Template__c != null) {
+                /* code-analyzer-suppress ApexFlsViolation */
+                for (DocGen_Template_Version__c other : [
+                    SELECT Watermark_Image_CV_Id__c
+                    FROM DocGen_Template_Version__c
+                    WHERE Template__c = :self[0].Template__c AND Id != :versionId AND Watermark_Image_CV_Id__c != NULL
+                    WITH SYSTEM_MODE
+                ]) {
+                    referencedByOtherVersions.add(other.Watermark_Image_CV_Id__c);
+                }
+            }
+            List<ContentDocument> docs = new List<ContentDocument>();
+            for (ContentVersion cv : prior) {
+                if (cv.ContentDocumentId == null) {
+                    continue;
+                }
+                String cvId18 = String.valueOf(cv.Id);
+                if (
+                    referencedByOtherVersions.contains(cvId18) ||
+                    referencedByOtherVersions.contains(cvId18.substring(0, 15))
+                ) {
+                    continue;
+                }
+                docs.add(new ContentDocument(Id = cv.ContentDocumentId));
+            }
+            if (!docs.isEmpty()) {
+                /* code-analyzer-suppress ApexFlsViolation */
+                Database.delete(docs, AccessLevel.SYSTEM_MODE);
+            }
+        } catch (Exception cleanupFailed) {
+            // Orphaned watermark files are harmless; the save must still land.
+        }
+    }
+
+    /**
+     * Copies the retained watermark source from one version to another under the
+     * new version's title. Save-as-New-Version carries the baked image's CV id
+     * forward but the source is title-keyed to a version, so without this copy
+     * the opacity control on the new version reports "re-upload to change" even
+     * though the original is sitting in the org (#313). Best-effort.
+     */
+    private static void copyWatermarkSourceForward(Id fromVersionId, Id toVersionId) {
+        if (fromVersionId == null || toVersionId == null) {
+            return;
+        }
+        try {
+            /* code-analyzer-suppress ApexFlsViolation */
+            List<ContentVersion> src = [
+                SELECT VersionData
+                FROM ContentVersion
+                WHERE Title = :(WATERMARK_SOURCE_PREFIX + fromVersionId)
+                WITH SYSTEM_MODE
+                ORDER BY CreatedDate DESC
+                LIMIT 1
+            ];
+            if (src.isEmpty() || src[0].VersionData == null) {
+                return;
+            }
+            ContentVersion copy = new ContentVersion(
+                Title = WATERMARK_SOURCE_PREFIX + toVersionId,
+                PathOnClient = 'watermark-source.png',
+                VersionData = src[0].VersionData,
+                FirstPublishLocationId = toVersionId
+            );
+            /* code-analyzer-suppress ApexFlsViolation */
+            Database.insert(copy, AccessLevel.SYSTEM_MODE);
+        } catch (Exception copyFailed) {
+            // A missing source only costs one re-upload; never fail the save.
+        }
+    }
+
+    /**
+     * Ceiling on each base64 watermark payload (#313). saveWatermarkImage runs in
+     * the synchronous 6 MB heap and now carries TWO images (baked + unbaked
+     * source); a base64 string is ~2.6x the image and Apex holds it as UTF-16, so
+     * even one large payload can blow the governor. ~4 MB of base64 ≈ a ~3 MB
+     * image — far more than any real watermark logo/stamp.
+     */
+    private static final Integer WATERMARK_BASE64_MAX = 4 * 1024 * 1024;
+
+    @AuraEnabled
+    public static Id saveWatermarkImage(Id versionId, String fileName, String base64Data, String sourceBase64) {
+        if (versionId == null) {
+            throw new DocGenException('Version ID is required.');
+        }
+        if (String.isBlank(base64Data)) {
+            throw new DocGenException('Image data is required.');
+        }
+        if (
+            base64Data.length() > WATERMARK_BASE64_MAX ||
+            (String.isNotBlank(sourceBase64) && sourceBase64.length() > WATERMARK_BASE64_MAX)
+        ) {
+            throw new DocGenException(
+                'Watermark image is too large. Use an image under ~3 MB — a logo or stamp at screen resolution is plenty.'
+            );
+        }
+        // SECURITY (v1.75): verify the caller actually has access to this template
+        // version before attaching anything to it. Extracted to a shared helper so
+        // the #313 read endpoints enforce the same gate.
+        assertWatermarkVersionAccess(versionId);
+
+        // This save supersedes any prior watermark for the version — sweep the
+        // old baked image + retained source so opacity changes don't pile up
+        // ContentVersions (#313).
+        purgePriorWatermarkFiles(versionId);
+
+        // Decode + insert one image at a time, releasing each base64 string and
+        // blob before touching the next — never hold both in the 6 MB sync heap.
         Blob imgBlob = EncodingUtil.base64Decode(base64Data);
+        base64Data = null;
         ContentVersion cv = new ContentVersion(
-            Title = 'docgen_watermark_' + versionId,
+            Title = WATERMARK_PREFIX + versionId,
             PathOnClient = String.isNotBlank(fileName) ? fileName : 'watermark.png',
             VersionData = imgBlob,
             FirstPublishLocationId = versionId
         );
         Database.insert(cv, AccessLevel.USER_MODE);
+        imgBlob = null;
+
+        // Keep the UNBAKED original alongside the washed image (#313).
+        //
+        // Opacity is baked into the stored PNG's pixels — Flying Saucer has no CSS
+        // opacity, so pre-multiplied alpha is the only thing that renders. That
+        // means the stored image cannot be re-washed: 30% of an already-30% image
+        // is 9%, and every change would compound. Persisting the source is what
+        // lets the opacity control keep working after the page is reloaded, or in
+        // a later session, instead of asking the author to upload the file again.
+        if (String.isNotBlank(sourceBase64)) {
+            Blob srcBlob = EncodingUtil.base64Decode(sourceBase64);
+            sourceBase64 = null;
+            ContentVersion src = new ContentVersion(
+                Title = WATERMARK_SOURCE_PREFIX + versionId,
+                PathOnClient = 'watermark-source.png',
+                VersionData = srcBlob,
+                FirstPublishLocationId = versionId
+            );
+            Database.insert(src, AccessLevel.USER_MODE);
+        }
         // Persist the CV ID on the template version so the renderer knows about it.
         // SYSTEM_MODE on the namespaced custom-field update — Schema check above
         // gates access; USER_MODE strict-FLS strips Watermark_Image_CV_Id__c when
@@ -867,6 +1125,31 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         DocGenFlsGuard.assertUpdateable(v, new Set<String>{ 'Watermark_Image_CV_Id__c' });
         /* code-analyzer-suppress ApexFlsViolation */
         Database.update(v, AccessLevel.SYSTEM_MODE);
+
+        // Drop the retained unbaked source too — otherwise a later opacity change
+        // could re-bake it onto a template whose watermark was removed (#313).
+        // The baked image is deliberately kept (see method doc).
+        try {
+            /* code-analyzer-suppress ApexFlsViolation */
+            List<ContentVersion> srcCvs = [
+                SELECT ContentDocumentId
+                FROM ContentVersion
+                WHERE Title = :(WATERMARK_SOURCE_PREFIX + versionId)
+                WITH SYSTEM_MODE
+            ];
+            List<ContentDocument> srcDocs = new List<ContentDocument>();
+            for (ContentVersion cv : srcCvs) {
+                if (cv.ContentDocumentId != null) {
+                    srcDocs.add(new ContentDocument(Id = cv.ContentDocumentId));
+                }
+            }
+            if (!srcDocs.isEmpty()) {
+                /* code-analyzer-suppress ApexFlsViolation */
+                Database.delete(srcDocs, AccessLevel.SYSTEM_MODE);
+            }
+        } catch (Exception cleanupFailed) {
+            // Best-effort — a lingering source file is harmless on its own.
+        }
     }
 
     @AuraEnabled
@@ -942,6 +1225,11 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 throw new DocGenException('Unable to access template. Verify it exists and you have permission.');
             }
             DocGen_Template__c template = templates[0];
+            // #718 — both branches below save a file (a PDF or DOCX job, or
+            // generateDocument), and an .html file is a download only.
+            if (template.Output_Format__c == 'HTML') {
+                throw new DocGenException(DocGenService.HTML_OUTPUT_ONLY_MESSAGE);
+            }
             String queryConfig = template.Query_Config__c;
 
             // Scout child counts (works for V1 flat strings AND V3 JSON)
@@ -954,8 +1242,12 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
 
             Integer configVersion = DocGenDataRetriever.getConfigVersion(queryConfig);
 
+            // #730: the scout now counts nested lists, but the giant batch harvests
+            // "lookup = recordId" and so finds none of a nested list's rows. Nested lists
+            // stay on normal generation, exactly as they did when the scout counted them 0.
+            Map<String, String> nestedLists = DocGenDataRetriever.nestedListParents(queryConfig);
             for (String relName : counts.keySet()) {
-                if (counts.get(relName) > threshold) {
+                if (!nestedLists.containsKey(relName) && counts.get(relName) > threshold) {
                     giantRelationship = relName;
                     break;
                 }
@@ -975,7 +1267,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                             String effectiveKey = String.isNotBlank(nodeAlias)
                                 ? nodeAlias
                                 : (String) n.get('relationshipName');
-                            if (giantRelationship.equals(effectiveKey)) {
+                            if (
+                                giantRelationship.equals(effectiveKey) &&
+                                DocGenDataRetriever.isGiantQueryCandidate(n, nodesJson)
+                            ) {
                                 giantNodeConfig = n;
                                 break;
                             }
@@ -1007,6 +1302,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 };
             }
 
+            if (template.Output_Format__c == 'PDF') {
+                DocGenPdfAttachments.assertGiantPdfSupported(templateId);
+            }
             // Giant Query path: create Job, extract loop body, launch batch.
             // Load the template body: for DOCX use pre-decomposed word/document.xml
             // (or zip fallback); for HTML the active version's Content_Version_Id__c
@@ -1318,6 +1616,33 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
     }
 
     /**
+     * Giant Query parts for Excel and PowerPoint templates: the merged workbook or
+     * deck with the giant loop's row replaced by a placeholder, plus that row for
+     * the browser to render once per child record. See
+     * DocGenService.generateOfficePartsGiantQuery.
+     * @param rowCount Number of child records the client fetched and will render
+     */
+    @AuraEnabled
+    public static Map<String, Object> generateOfficePartsGiantQuery(
+        Id templateId,
+        Id recordId,
+        String giantRelationshipName,
+        Integer rowCount
+    ) {
+        // CxSAST: SOQL injection — giantRelationshipName is not used in SOQL; it only locates the loop tag in the template XML
+        try {
+            return DocGenService.generateOfficePartsGiantQuery(
+                templateId,
+                recordId,
+                String.escapeSingleQuotes(giantRelationshipName),
+                rowCount
+            );
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error generating large-dataset document parts.');
+        }
+    }
+
+    /**
      * Deletes the fragment ContentVersions for a Giant Query job after client-side
      * DOCX assembly is complete. Cleans up intermediate storage.
      * @param jobId The DocGen_Job__c record ID
@@ -1370,6 +1695,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             if (recordId == null) {
                 throw new DocGenException('Record ID is missing.');
             }
+
+            DocGenPdfAttachments.assertGiantPdfSupported(templateId);
 
             Map<String, Object> childNodeConfig = (Map<String, Object>) JSON.deserializeUntyped(childNodeConfigJson);
 
@@ -1491,20 +1818,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
      * @param templateId The DocGen_Template__c record ID
      * @return Map of relationship name to child record count
      */
-    // Heap-pressure router constants — tuned from real-world breakage.
-    // Output format matters enormously: PDF rendering via Blob.toPdf() parses the
-    // entire HTML into an in-memory DOM, so peak heap is ~5-10× the raw expanded
-    // XML size. DOCX/Excel paths just write XML and ship base64 to the client.
-    private static final Integer SYNC_HEAP_LIMIT = 6000000; // Apex sync heap governor (6MB)
-    private static final Decimal SAFE_HEAP_RATIO = 0.6; // leave 40% headroom
-
-    // PDF: Blob.toPdf() holds full DOM + parse tree in heap
-    private static final Integer PDF_BASE_BYTES = 1000000; // template HTML + styles + parent data
-    private static final Integer PDF_BYTES_PER_ROW = 10000; // ~10KB per row after DOM/CSS parsing
-
-    // DOCX/Excel/PowerPoint: server merges XML, returns base64 to client
-    private static final Integer DOCX_BASE_BYTES = 200000;
-    private static final Integer DOCX_BYTES_PER_ROW = 2000;
+    // Heap-pressure routing is owned by DocGenGiantQueryRouter so this pre-flight
+    // and the "Auto Giant Query" Flow action share one estimator (#374).
 
     @AuraEnabled
     public static Map<String, Object> scoutChildCounts(Id recordId, Id templateId) {
@@ -1513,7 +1828,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         result.put('childNodes', new Map<String, Map<String, Object>>());
         result.put('heapEstimates', new Map<String, Integer>());
         result.put('useGiantPath', new Map<String, Boolean>());
-        result.put('heapLimitBytes', SYNC_HEAP_LIMIT);
+        // #730: nested list key -> key of the list it sits inside. The runner never hands
+        // these to the Giant Query path, which can only harvest lists directly on the record.
+        result.put('nestedLists', new Map<String, String>());
+        result.put('heapLimitBytes', DocGenGiantQueryRouter.SYNC_HEAP_LIMIT);
 
         if (recordId == null || templateId == null) {
             return result;
@@ -1548,12 +1866,18 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             Map<String, Object> config = (Map<String, Object>) JSON.deserializeUntyped(trimmed);
             List<Object> nodes = (List<Object>) config.get('nodes');
             if (nodes != null) {
+                result.put('nestedLists', DocGenDataRetriever.nestedListParents(trimmed));
                 for (Object nodeObj : nodes) {
                     Map<String, Object> n = (Map<String, Object>) nodeObj;
                     String relName = (String) n.get('relationshipName');
-                    if (String.isNotBlank(relName) && n.get('parentNode') != null) {
+                    if (
+                        String.isNotBlank(relName) &&
+                        n.get('parentNode') != null &&
+                        DocGenDataRetriever.isGiantQueryCandidate(n, nodes)
+                    ) {
+                        String alias = (String) n.get('alias');
                         childNodes.put(
-                            relName,
+                            String.isNotBlank(alias) ? alias : relName,
                             new Map<String, Object>{
                                 'object' => n.get('object'),
                                 'lookupField' => n.get('lookupField'),
@@ -1640,20 +1964,16 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
 
         result.put('childNodes', childNodes);
 
-        // Heap-pressure pre-flight: for each relationship with a known count, estimate
-        // peak sync-path heap. Constants differ by output format because PDF's
-        // Blob.toPdf() holds the whole HTML DOM in heap while rendering.
+        // Heap-pressure pre-flight: for each relationship with a known count,
+        // estimate peak sync-path heap via the shared router (#374). Row-count
+        // only here (no per-row sampling) — the client just needs the flag.
         String outputFormat = templates[0].Output_Format__c;
-        Boolean isPdf = 'PDF'.equalsIgnoreCase(outputFormat);
-        Integer baseBytes = isPdf ? PDF_BASE_BYTES : DOCX_BASE_BYTES;
-        Integer bytesPerRow = isPdf ? PDF_BYTES_PER_ROW : DOCX_BYTES_PER_ROW;
-        Integer safeHeapBytes = (Integer) (SYNC_HEAP_LIMIT * SAFE_HEAP_RATIO);
+        Integer safeHeapBytes = DocGenGiantQueryRouter.safeHeapBytes();
 
         Map<String, Integer> heapEstimates = new Map<String, Integer>();
         Map<String, Boolean> useGiantPath = new Map<String, Boolean>();
         for (String relName : counts.keySet()) {
-            Integer rowCount = counts.get(relName);
-            Integer estimatedPeak = baseBytes + (rowCount * bytesPerRow);
+            Integer estimatedPeak = DocGenGiantQueryRouter.estimatePeakHeapBytes(counts.get(relName), 0, outputFormat);
             heapEstimates.put(relName, estimatedPeak);
             useGiantPath.put(relName, estimatedPeak > safeHeapBytes);
         }
@@ -2371,6 +2691,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 'Base_Object_API__c',
                 'Category__c',
                 'Output_Format__c',
+                'Page_Orientation__c',
+                'Page_Size__c',
+                'Page_Margins__c',
+                'Custom_Margins__c',
                 'Is_Active__c',
                 'Is_Default__c',
                 'API_Name__c'
@@ -2386,6 +2710,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 Base_Object_API__c,
                 Category__c,
                 Output_Format__c,
+                Page_Orientation__c,
+                Page_Size__c,
+                Page_Margins__c,
+                Custom_Margins__c,
                 Is_Active__c,
                 Is_Default__c,
                 API_Name__c,
@@ -2450,8 +2778,23 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 'Custom_Margins__c',
                 'Signer_Verification__c',
                 'Prefill_Signer_Email__c',
+                'Hide_Signer_Decline__c',
+                'Signature_Type_Only__c',
                 'API_Name__c',
                 'Default_Email_Message__c'
+            }
+        );
+        // #534 — Flatten_PDF__c is checked advisory-only: a field added in an upgrade must
+        // never break the template list for orgs whose users get Portwood access through
+        // their own permission sets (only the packaged ones gain it automatically).
+        DocGenFlsGuard.advisoryAssertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{
+                'Flatten_PDF__c',
+                'Default_Signing_Order__c',
+                'Default_Signed_Title__c',
+                'Default_Signature_Expiry_Days__c',
+                'Signer_Consent_Text__c'
             }
         );
         /* code-analyzer-suppress ApexFlsViolation */
@@ -2483,8 +2826,15 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 Custom_Margins__c,
                 Signer_Verification__c,
                 Prefill_Signer_Email__c,
+                Hide_Signer_Decline__c,
+                Signature_Type_Only__c,
+                Flatten_PDF__c,
                 API_Name__c,
                 Default_Email_Message__c,
+                Default_Signing_Order__c,
+                Default_Signed_Title__c,
+                Default_Signature_Expiry_Days__c,
+                Signer_Consent_Text__c,
                 CreatedDate,
                 LastModifiedDate,
                 (SELECT ContentDocumentId FROM ContentDocumentLinks ORDER BY ContentDocument.CreatedDate DESC LIMIT 1)
@@ -2504,6 +2854,32 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
      * Keep the field list in step with getAllTemplates above — they are the same
      * projection, one filtered and one not.
      */
+    /**
+     * #534 — Flatten_PDF__c arrived in an upgrade. Packaged permission sets gain it
+     * automatically; custom permission sets and profiles do not. Writes are therefore
+     * skipped (never thrown) when the running user lacks edit access. The describe
+     * call is the FLS check; tests bypass the verdict like DocGenFlsGuard does.
+     */
+    /**
+     * #550 — same upgrade rule as Flatten_PDF__c for the signature-default fields:
+     * write them only when the running user can, so a save never fails on FLS.
+     */
+    private static Boolean canWriteTemplateField(Schema.SObjectField field, Boolean forCreate) {
+        Schema.DescribeFieldResult d = field.getDescribe();
+        return (forCreate ? d.isCreateable() : d.isUpdateable()) || Test.isRunningTest();
+    }
+
+    // #719 — blank means "use the org default"; otherwise trimmed and capped.
+    private static String normalizeConsentText(Object value) {
+        return DocGenSignerConsent.normalize(value == null ? null : String.valueOf(value));
+    }
+
+    private static Boolean canWriteFlattenPdf(Boolean forCreate) {
+        Schema.DescribeFieldResult field = DocGen_Template__c.Flatten_PDF__c.getDescribe();
+        Boolean allowed = forCreate ? field.isCreateable() : field.isUpdateable();
+        return allowed || Test.isRunningTest();
+    }
+
     private static List<DocGen_Template__c> queryTemplateById(Id templateId) {
         DocGenFlsGuard.assertAccessible(
             DocGen_Template__c.sObjectType,
@@ -2533,8 +2909,22 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 'Custom_Margins__c',
                 'Signer_Verification__c',
                 'Prefill_Signer_Email__c',
+                'Hide_Signer_Decline__c',
+                'Signature_Type_Only__c',
                 'API_Name__c',
-                'Default_Email_Message__c'
+                'Default_Email_Message__c',
+                'Brand__c'
+            }
+        );
+        // #534 — advisory-only, see getAllTemplates.
+        DocGenFlsGuard.advisoryAssertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{
+                'Flatten_PDF__c',
+                'Default_Signing_Order__c',
+                'Default_Signed_Title__c',
+                'Default_Signature_Expiry_Days__c',
+                'Signer_Consent_Text__c'
             }
         );
         /* code-analyzer-suppress ApexFlsViolation */
@@ -2566,8 +2956,16 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 Custom_Margins__c,
                 Signer_Verification__c,
                 Prefill_Signer_Email__c,
+                Hide_Signer_Decline__c,
+                Signature_Type_Only__c,
+                Flatten_PDF__c,
                 API_Name__c,
                 Default_Email_Message__c,
+                Default_Signing_Order__c,
+                Default_Signed_Title__c,
+                Default_Signature_Expiry_Days__c,
+                Signer_Consent_Text__c,
+                Brand__c,
                 CreatedDate,
                 LastModifiedDate,
                 (SELECT ContentDocumentId FROM ContentDocumentLinks ORDER BY ContentDocument.CreatedDate DESC LIMIT 1)
@@ -2578,6 +2976,40 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         ];
     }
 
+    /** Returns the next unique legacy-designer HTML body filename for a template. */
+    private static String nextLegacyHtmlBodyFileName(Id templateId) {
+        String titlePrefix = 'docgen_html_body_' + templateId + '_';
+        String titleLike = titlePrefix + '%';
+        Set<String> existingNames = new Set<String>();
+        Integer highest = 0;
+        /* code-analyzer-suppress ApexFlsViolation */
+        for (ContentVersion body : [
+            SELECT PathOnClient
+            FROM ContentVersion
+            WHERE Title LIKE :titleLike
+            WITH SYSTEM_MODE
+        ]) {
+            String path = body.PathOnClient;
+            if (String.isBlank(path)) {
+                continue;
+            }
+            existingNames.add(path.toLowerCase());
+            String stem = path.substringBeforeLast('.');
+            if (stem.toLowerCase().startsWith('template')) {
+                String suffix = stem.substring('template'.length());
+                if (suffix.isNumeric()) {
+                    highest = Math.max(highest, Integer.valueOf(suffix));
+                }
+            }
+        }
+        Integer next = highest + 1;
+        String candidate = 'template' + next + '.html';
+        while (existingNames.contains(candidate.toLowerCase())) {
+            next++;
+            candidate = 'template' + next + '.html';
+        }
+        return candidate;
+    }
     /**
      * Saves template field updates and optionally creates a new template version.
      * @param fields Map of field API names to values for the template record
@@ -2640,20 +3072,27 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             // would erase a good query on the next activation. Genuine query edits
             // always arrive non-blank. (Community report: DOCX->HTML lost the query.)
             String incomingQuery = (String) fields.get('Query_Config__c');
-            String existingQuery;
+            DocGen_Template__c existingTemplate;
             if (templateId != null) {
                 /* code-analyzer-suppress ApexFlsViolation */
                 List<DocGen_Template__c> qCur = [
-                    SELECT Query_Config__c
+                    SELECT
+                        Type__c,
+                        Query_Config__c,
+                        Page_Orientation__c,
+                        Page_Size__c,
+                        Page_Margins__c,
+                        Custom_Margins__c
                     FROM DocGen_Template__c
                     WHERE Id = :templateId
                     WITH SYSTEM_MODE
                     LIMIT 1
                 ];
                 if (!qCur.isEmpty()) {
-                    existingQuery = qCur[0].Query_Config__c;
+                    existingTemplate = qCur[0];
                 }
             }
+            String existingQuery = existingTemplate == null ? null : existingTemplate.Query_Config__c;
             String effectiveQuery = String.isNotBlank(incomingQuery) ? incomingQuery : existingQuery;
             template.Query_Config__c = effectiveQuery;
             // Signer form-field config (dedicated carrier, separate from Query_Config__c
@@ -2669,6 +3108,13 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             // Update Output Format if provided
             if (fields.containsKey('Output_Format__c')) {
                 template.Output_Format__c = (String) fields.get('Output_Format__c');
+                // #718 — only an HTML-backed template has a merged .html file to hand over.
+                String typeForFormat = String.isNotBlank(template.Type__c)
+                    ? template.Type__c
+                    : (existingTemplate == null ? null : existingTemplate.Type__c);
+                if (template.Output_Format__c == 'HTML' && !DocGenService.isHtmlBacked(typeForFormat)) {
+                    throw new DocGenException(DocGenService.HTML_OUTPUT_TYPES_MESSAGE);
+                }
             }
             // 1.47 — runner visibility & sort fields (only set when key is present so partial saves still work)
             if (fields.containsKey('Sort_Order__c')) {
@@ -2697,10 +3143,23 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             if (fields.containsKey('Record_Filter__c')) {
                 template.Record_Filter__c = (String) fields.get('Record_Filter__c');
             }
+            // #377 — a data: URI pasted into the header/footer band renders blank
+            // in Blob.toPdf; pull it into a CV at save time. Written back into the
+            // fields map so the version snapshot below (which reads from `fields`,
+            // not from `template`) also stores the materialised markup. templateId
+            // is null on first create — the render-path fallback covers that.
             if (fields.containsKey('Header_Html__c')) {
+                fields.put(
+                    'Header_Html__c',
+                    DocGenService.materialiseInlineHtmlImages(templateId, (String) fields.get('Header_Html__c'))
+                );
                 template.Header_Html__c = (String) fields.get('Header_Html__c');
             }
             if (fields.containsKey('Footer_Html__c')) {
+                fields.put(
+                    'Footer_Html__c',
+                    DocGenService.materialiseInlineHtmlImages(templateId, (String) fields.get('Footer_Html__c'))
+                );
                 template.Footer_Html__c = (String) fields.get('Footer_Html__c');
             }
             // 1.68 — page orientation, size, margins
@@ -2723,6 +3182,19 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             if (fields.containsKey('Prefill_Signer_Email__c')) {
                 template.Prefill_Signer_Email__c = (String) fields.get('Prefill_Signer_Email__c');
             }
+            if (fields.containsKey('Signature_Type_Only__c')) {
+                template.Signature_Type_Only__c = (Boolean) fields.get('Signature_Type_Only__c');
+            }
+            // #367 — per-template "Hide Decline Button" switch
+            if (fields.containsKey('Hide_Signer_Decline__c')) {
+                template.Hide_Signer_Decline__c = (Boolean) fields.get('Hide_Signer_Decline__c');
+            }
+            // #534 — "Flatten PDF on generation" (fillable PDF templates). Written only when
+            // the user can edit it, so saving a template never fails after an upgrade
+            // for users without the new field's FLS — their value is simply left as-is.
+            if (fields.containsKey('Flatten_PDF__c') && canWriteFlattenPdf(false)) {
+                template.Flatten_PDF__c = fields.get('Flatten_PDF__c') == true;
+            }
             // PHD-9 — stable developer key for Flow lookups. Blank means "leave
             // unchanged": Flows/buttons reference this key, and the create-wizard's
             // follow-up saves (which don't re-collect the API name) must never wipe
@@ -2733,6 +3205,40 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             // #208 — per-template default {Message} for signature emails
             if (fields.containsKey('Default_Email_Message__c')) {
                 template.Default_Email_Message__c = (String) fields.get('Default_Email_Message__c');
+            }
+            if (
+                fields.containsKey('Default_Signing_Order__c') &&
+                canWriteTemplateField(DocGen_Template__c.Default_Signing_Order__c, false)
+            ) {
+                template.Default_Signing_Order__c = parseDefaultSigningOrder(fields.get('Default_Signing_Order__c'));
+            }
+            if (
+                fields.containsKey('Default_Signed_Title__c') &&
+                canWriteTemplateField(DocGen_Template__c.Default_Signed_Title__c, false)
+            ) {
+                template.Default_Signed_Title__c = (String) fields.get('Default_Signed_Title__c');
+            }
+            // #719 — per-template consent text (blank = the org default). Written only
+            // when the user can edit it, like the other fields added in an upgrade.
+            if (
+                fields.containsKey('Signer_Consent_Text__c') &&
+                canWriteTemplateField(DocGen_Template__c.Signer_Consent_Text__c, false)
+            ) {
+                template.Signer_Consent_Text__c = normalizeConsentText(fields.get('Signer_Consent_Text__c'));
+            }
+            if (
+                fields.containsKey('Default_Signature_Expiry_Days__c') &&
+                canWriteTemplateField(DocGen_Template__c.Default_Signature_Expiry_Days__c, false)
+            ) {
+                template.Default_Signature_Expiry_Days__c = parseDefaultSignatureExpiry(
+                    fields.get('Default_Signature_Expiry_Days__c')
+                );
+            }
+            // #369 — Sending Brand: which Portwood Brand this template's signature
+            // emails use. Blank/omitted leaves the org-wide default in effect,
+            // exactly as before this field existed.
+            if (fields.containsKey('Brand__c')) {
+                template.Brand__c = (Id) fields.get('Brand__c');
             }
             // #85 — Active flag. Default true on new records; only update when the
             // caller explicitly sends the field (so legacy save paths that omit it
@@ -2799,8 +3305,11 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     'Custom_Margins__c',
                     'Signer_Verification__c',
                     'Prefill_Signer_Email__c',
+                    'Hide_Signer_Decline__c',
+                    'Signature_Type_Only__c',
                     'API_Name__c',
                     'Default_Email_Message__c',
+                    'Brand__c',
                     'Is_Active__c',
                     'Is_Default__c'
                 }
@@ -2840,12 +3349,24 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                         'Watermark_Image_CV_Id__c',
                         'Template__c',
                         'Is_Active__c',
-                        'Type__c'
+                        'Type__c',
+                        'Page_Orientation__c',
+                        'Page_Size__c',
+                        'Page_Margins__c',
+                        'Custom_Margins__c'
                     }
                 );
                 /* code-analyzer-suppress ApexFlsViolation */
                 List<DocGen_Template_Version__c> activeVersions = [
-                    SELECT Id, Content_Version_Id__c, Watermark_Image_CV_Id__c, Type__c
+                    SELECT
+                        Id,
+                        Content_Version_Id__c,
+                        Watermark_Image_CV_Id__c,
+                        Type__c,
+                        Page_Orientation__c,
+                        Page_Size__c,
+                        Page_Margins__c,
+                        Custom_Margins__c
                     FROM DocGen_Template_Version__c
                     WHERE Template__c = :templateId AND Is_Active__c = TRUE
                     WITH SYSTEM_MODE
@@ -2855,10 +3376,18 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 String priorContentVersionId = null;
                 String priorWatermarkCvId = null;
                 String priorVersionType = null;
+                String priorPageOrientation = null;
+                String priorPageSize = null;
+                String priorPageMargins = null;
+                String priorCustomMargins = null;
                 for (DocGen_Template_Version__c av : activeVersions) {
                     if (priorVersionId == null) {
                         priorVersionId = av.Id;
                         priorVersionType = av.Type__c;
+                        priorPageOrientation = av.Page_Orientation__c;
+                        priorPageSize = av.Page_Size__c;
+                        priorPageMargins = av.Page_Margins__c;
+                        priorCustomMargins = av.Custom_Margins__c;
                     }
                     if (priorContentVersionId == null && String.isNotBlank(av.Content_Version_Id__c)) {
                         priorContentVersionId = av.Content_Version_Id__c;
@@ -2898,6 +3427,41 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     }
                 }
 
+                // Legacy HTML designer saves must never make two template
+                // versions point at the same body file. The client can submit
+                // the prior CV when no new body was uploaded, so make an
+                // immutable copy here and give it its own filename instead of
+                // reusing the prior ContentVersion pointer.
+                if (
+                    DocGenService.isHtmlBacked((String) fields.get('Type__c')) &&
+                    String.isNotBlank(priorContentVersionId) &&
+                    (String.isBlank(contentVersionId) || contentVersionId == priorContentVersionId)
+                ) {
+                    Id priorBodyId = (Id) priorContentVersionId;
+                    DocGenFlsGuard.assertAccessible(
+                        ContentVersion.sObjectType,
+                        new Set<String>{ 'PathOnClient', 'VersionData' }
+                    );
+                    /* code-analyzer-suppress ApexFlsViolation */
+                    List<ContentVersion> priorBodies = [
+                        SELECT PathOnClient, VersionData
+                        FROM ContentVersion
+                        WHERE Id = :priorBodyId
+                        WITH SYSTEM_MODE
+                        LIMIT 1
+                    ];
+                    if (!priorBodies.isEmpty()) {
+                        ContentVersion copy = new ContentVersion();
+                        copy.Title = 'docgen_html_body_' + templateId + '_' + Datetime.now().getTime();
+                        copy.PathOnClient = nextLegacyHtmlBodyFileName(templateId);
+                        copy.VersionData = priorBodies[0].VersionData;
+                        copy.FirstPublishLocationId = templateId;
+                        /* code-analyzer-suppress ApexFlsViolation */
+                        Database.insert(copy, AccessLevel.SYSTEM_MODE);
+                        cvId = copy.Id;
+                    }
+                }
+
                 DocGen_Template_Version__c version = new DocGen_Template_Version__c();
                 version.Template__c = templateId;
                 // Same blank-safe rule as the template above — inherit the stored
@@ -2915,10 +3479,26 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 // 1.68 — snapshot the page orientation, size, and margins so each
                 // version remembers the PDF page setup it was rendered against,
                 // even if the template-level fields change later.
-                version.Page_Orientation__c = (String) fields.get('Page_Orientation__c');
-                version.Page_Size__c = (String) fields.get('Page_Size__c');
-                version.Page_Margins__c = (String) fields.get('Page_Margins__c');
-                version.Custom_Margins__c = (String) fields.get('Custom_Margins__c');
+                version.Page_Orientation__c = fields.containsKey('Page_Orientation__c')
+                    ? (String) fields.get('Page_Orientation__c')
+                    : (String.isNotBlank(priorPageOrientation)
+                          ? priorPageOrientation
+                          : (existingTemplate == null ? null : existingTemplate.Page_Orientation__c));
+                version.Page_Size__c = fields.containsKey('Page_Size__c')
+                    ? (String) fields.get('Page_Size__c')
+                    : (String.isNotBlank(priorPageSize)
+                          ? priorPageSize
+                          : (existingTemplate == null ? null : existingTemplate.Page_Size__c));
+                version.Page_Margins__c = fields.containsKey('Page_Margins__c')
+                    ? (String) fields.get('Page_Margins__c')
+                    : (String.isNotBlank(priorPageMargins)
+                          ? priorPageMargins
+                          : (existingTemplate == null ? null : existingTemplate.Page_Margins__c));
+                version.Custom_Margins__c = fields.containsKey('Custom_Margins__c')
+                    ? (String) fields.get('Custom_Margins__c')
+                    : (String.isNotBlank(priorCustomMargins)
+                          ? priorCustomMargins
+                          : (existingTemplate == null ? null : existingTemplate.Custom_Margins__c));
                 // 1.97 — snapshot output format, header/footer HTML, and title format
                 // so a version is a true render snapshot. Without these, restoring an
                 // older version still rendered with the *template*'s current values,
@@ -2966,6 +3546,12 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 Database.insert(version, AccessLevel.SYSTEM_MODE);
                 createdVersionId = version.Id;
 
+                // Bring the retained watermark source across too, so opacity stays
+                // adjustable on the new version and not just the image (#313).
+                if (String.isNotBlank(priorWatermarkCvId)) {
+                    copyWatermarkSourceForward(priorVersionId, version.Id);
+                }
+
                 if (
                     String.isBlank(contentVersionId) &&
                     priorVersionId != null &&
@@ -2975,12 +3561,16 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     copyPdfAcroFormSnapshot(templateId, priorVersionId, version.Id);
                 }
 
-                // Decompose DOCX/PPTX into per-image and per-XML ContentVersions for
-                // heap-light PDF rendering. Runs in a Queueable (12 MB async heap)
-                // rather than inline (6 MB sync heap) so it survives real-world
-                // templates with iPhone-sized images that previously silently
-                // failed save-time decomposition.
-                DocGenService.enqueueTemplateImageExtraction(templateId, version.Id);
+                // Decompose only Office packages. HTML/Canvas bodies are plain text
+                // (or are unpacked by the browser before they reach this method), so
+                // sending them through the Office decomposition queue is unnecessary
+                // and can expose large imported HTML/XML to regex-heavy legacy work.
+                // Keep the guard here as well as in the queueable: this prevents an
+                // HTML/ZIP upload from ever entering that pipeline during Save as
+                // New Version.
+                if (isDocxBodyType((String) fields.get('Type__c'))) {
+                    DocGenService.enqueueTemplateImageExtraction(templateId, version.Id);
+                }
 
                 // HTML templates (v1.61+): if the upload was a Google Docs
                 // "Download → Web Page" zip, extract images + rewrite src refs.
@@ -3292,10 +3882,39 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             base = fileName;
         }
 
+        Blob imageBytes;
+        try {
+            imageBytes = EncodingUtil.base64Decode(base64Content);
+        } catch (Exception decodeErr) {
+            throw new DocGenException('Image content is not valid base64.');
+        }
+
+        // Use content identity rather than upload time as the asset key. The
+        // same header/footer image is commonly carried into many new template
+        // versions; it must reuse one File instead of creating a duplicate on
+        // every Save as New Version. A changed image produces a new hash and a
+        // new File as expected.
+        String imageHash = EncodingUtil.convertToHex(Crypto.generateDigest('SHA-256', imageBytes));
+        String stableTitle = 'docgen_html_img_' + templateId + '_' + imageHash;
+        for (
+            ContentVersion existing : DocGenService.loadInternalContentVersionMetaForEntityByTitlePrefix(
+                templateId,
+                'docgen_html_img_'
+            )
+        ) {
+            if (existing.Title == stableTitle) {
+                return new Map<String, Object>{
+                    'contentVersionId' => existing.Id,
+                    'fileName' => existing.PathOnClient,
+                    'url' => '/sfc/servlet.shepherd/version/download/' + existing.Id
+                };
+            }
+        }
+
         ContentVersion cv = new ContentVersion();
-        cv.Title = 'docgen_html_img_' + templateId + '_' + Datetime.now().getTime() + '_' + base;
+        cv.Title = stableTitle;
         cv.PathOnClient = base;
-        cv.VersionData = EncodingUtil.base64Decode(base64Content);
+        cv.VersionData = imageBytes;
         cv.FirstPublishLocationId = templateId;
         /* code-analyzer-suppress ApexFlsViolation */
         Database.insert(cv, AccessLevel.USER_MODE);
@@ -3387,7 +4006,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         // Drop head/style/script FIRST. A CSS rule body (`p{color:red}`) is textually
         // indistinguishable from a merge tag, so checking for tags before stripping
         // made every styled-but-empty document look like it had content.
-        String cleaned = html.replaceAll('(?is)<(head|style|script)\\b[^>]*>.*?</\\1\\s*>', ' ');
+        String cleaned = stripHtmlBlocksLinear(html);
 
         // Structural content counts regardless of text.
         String lower = cleaned.toLowerCase();
@@ -3395,17 +4014,117 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             return true;
         }
         // A merge tag is authored content even if the document is otherwise bare.
-        if (Pattern.compile('\\{[#^/%@]?[A-Za-z_][^}]*\\}').matcher(cleaned).find()) {
+        if (containsMergeTagLinear(cleaned)) {
             return true;
         }
-        String text = cleaned.replaceAll('(?s)<[^>]*>', ' ');
-        text = text.replaceAll('&nbsp;|&#160;', ' ').replaceAll('\\s+', ' ').trim();
+        String text = stripHtmlTagsAndCollapseWhitespace(cleaned);
         if (String.isBlank(text)) {
             return false;
         }
         // The Designer's seed copy for a blank canvas is not authored content — if it
         // is all that is being saved, the editor never loaded a real body.
         return !text.startsWithIgnoreCase('Start typing your document here');
+    }
+
+    /** Removes head/style/script blocks without matching across the whole HTML body with regex. */
+    private static String stripHtmlBlocksLinear(String html) {
+        String lower = html.toLowerCase();
+        List<String> parts = new List<String>();
+        Integer cursor = 0;
+        while (cursor < html.length()) {
+            Integer head = lower.indexOf('<head', cursor);
+            Integer style = lower.indexOf('<style', cursor);
+            Integer script = lower.indexOf('<script', cursor);
+            Integer start = -1;
+            String name = '';
+            if (head != -1 && (start == -1 || head < start)) {
+                start = head;
+                name = 'head';
+            }
+            if (style != -1 && (start == -1 || style < start)) {
+                start = style;
+                name = 'style';
+            }
+            if (script != -1 && (start == -1 || script < start)) {
+                start = script;
+                name = 'script';
+            }
+            if (start == -1) {
+                break;
+            }
+            Integer boundary = start + 1 + name.length();
+            if (boundary < html.length() && !' \t\n\r>'.contains(lower.substring(boundary, boundary + 1))) {
+                cursor = boundary;
+                continue;
+            }
+            Integer openEnd = lower.indexOf('>', boundary);
+            Integer closeStart = openEnd == -1 ? -1 : lower.indexOf('</' + name, openEnd + 1);
+            Integer closeEnd = closeStart == -1 ? -1 : lower.indexOf('>', closeStart);
+            if (openEnd == -1 || closeEnd == -1) {
+                cursor = start + 1;
+                continue;
+            }
+            parts.add(html.substring(cursor, start));
+            parts.add(' ');
+            cursor = closeEnd + 1;
+        }
+        parts.add(html.substring(cursor));
+        return String.join(parts, '');
+    }
+
+    /** Finds merge tags without a whole-body matcher. */
+    private static Boolean containsMergeTagLinear(String html) {
+        Integer scan = 0;
+        while (scan < html.length()) {
+            Integer open = html.indexOf('{', scan);
+            if (open == -1) {
+                return false;
+            }
+            Integer p = open + 1;
+            if (p < html.length() && '#^/%@'.contains(html.substring(p, p + 1))) {
+                p++;
+            }
+            if (p < html.length()) {
+                Integer cp = html.charAt(p);
+                if ((cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || cp == 95) {
+                    if (html.indexOf('}', p + 1) != -1) {
+                        return true;
+                    }
+                }
+            }
+            scan = open + 1;
+        }
+        return false;
+    }
+
+    /** Removes markup and collapses whitespace without regex backtracking. */
+    private static String stripHtmlTagsAndCollapseWhitespace(String html) {
+        List<String> textParts = new List<String>();
+        Boolean inWhitespace = false;
+        Integer i = 0;
+        while (i < html.length()) {
+            if (html.substring(i, i + 1) == '<') {
+                Integer tagEnd = html.indexOf('>', i + 1);
+                if (tagEnd != -1) {
+                    inWhitespace = true;
+                    i = tagEnd + 1;
+                    continue;
+                }
+            }
+            Integer cp = html.charAt(i);
+            Boolean whitespace = cp <= 32 || cp == 160;
+            if (whitespace) {
+                inWhitespace = true;
+            } else {
+                if (inWhitespace && !textParts.isEmpty()) {
+                    textParts.add(' ');
+                }
+                textParts.add(html.substring(i, i + 1));
+                inWhitespace = false;
+            }
+            i++;
+        }
+        return String.join(textParts, '').replace('&nbsp;', ' ').replace('&#160;', ' ').trim();
     }
 
     @AuraEnabled
@@ -3443,6 +4162,16 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         if (!DocGenService.isHtmlBacked(tpls[0].Type__c)) {
             throw new DocGenException('saveHtmlTemplateBody is for HTML-backed templates only.');
         }
+
+        // #377 — pull any `data:` URI images out into ContentVersions and rewrite
+        // <img src> to relative /sfc/ URLs BEFORE the body is stored (and before
+        // any whole-body regex below, which a large inline base64 blob would trip).
+        // Blob.toPdf can't render inline base64, and it can't fetch a CV created in
+        // the same transaction as the render — so this has to happen here, at save
+        // time. The Designer's upload path already does this client-side; this
+        // covers every other caller (AI generation, a direct API save). No-op when
+        // the body has no inline images.
+        htmlContent = DocGenService.materialiseInlineHtmlImages(templateId, htmlContent);
 
         // Refuse to overwrite a real body with an empty one.
         //
@@ -3678,10 +4407,20 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             LIMIT 1
         ];
 
-        DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Type__c' });
+        DocGenFlsGuard.assertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{
+                'Type__c',
+                'Base_Object_API__c',
+                'Page_Size__c',
+                'Page_Orientation__c',
+                'Page_Margins__c',
+                'Custom_Margins__c'
+            }
+        );
         /* code-analyzer-suppress ApexFlsViolation */
         DocGen_Template__c tpl = [
-            SELECT Type__c
+            SELECT Type__c, Base_Object_API__c, Page_Size__c, Page_Orientation__c, Page_Margins__c, Custom_Margins__c
             FROM DocGen_Template__c
             WHERE Id = :templateId
             WITH SYSTEM_MODE
@@ -3734,13 +4473,29 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             if (!active.isEmpty()) {
                 fresh = active[0].clone(false, true, false, false);
             } else {
-                fresh = new DocGen_Template_Version__c(Template__c = templateId, Type__c = tpl.Type__c);
+                fresh = new DocGen_Template_Version__c(
+                    Template__c = templateId,
+                    Type__c = tpl.Type__c,
+                    Base_Object_API__c = tpl.Base_Object_API__c
+                );
             }
             fresh.Template__c = templateId;
             fresh.Content_Version_Id__c = cvId;
             fresh.Is_Active__c = true;
             if (String.isBlank(fresh.Type__c)) {
                 fresh.Type__c = tpl.Type__c;
+            }
+            if (String.isBlank(fresh.Page_Size__c)) {
+                fresh.Page_Size__c = tpl.Page_Size__c;
+            }
+            if (String.isBlank(fresh.Page_Orientation__c)) {
+                fresh.Page_Orientation__c = tpl.Page_Orientation__c;
+            }
+            if (String.isBlank(fresh.Page_Margins__c)) {
+                fresh.Page_Margins__c = tpl.Page_Margins__c;
+            }
+            if (String.isBlank(fresh.Custom_Margins__c)) {
+                fresh.Custom_Margins__c = tpl.Custom_Margins__c;
             }
             DocGenFlsGuard.assertCreateable(fresh, versionFields);
             /* code-analyzer-suppress ApexFlsViolation */
@@ -3757,11 +4512,18 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 Template__c = templateId,
                 Content_Version_Id__c = cvId,
                 Is_Active__c = true,
-                Type__c = tpl.Type__c
+                Type__c = tpl.Type__c,
+                Base_Object_API__c = tpl.Base_Object_API__c
             );
             DocGenFlsGuard.assertCreateable(
                 v,
-                new Set<String>{ 'Template__c', 'Content_Version_Id__c', 'Is_Active__c', 'Type__c' }
+                new Set<String>{
+                    'Template__c',
+                    'Content_Version_Id__c',
+                    'Is_Active__c',
+                    'Type__c',
+                    'Base_Object_API__c'
+                }
             );
             /* code-analyzer-suppress ApexFlsViolation */
             Database.insert(v, AccessLevel.SYSTEM_MODE);
@@ -3780,8 +4542,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
     /**
      * HTML template body read-back for the admin editor (paste-back surface).
      *
-     * Returns the most recent docgen_html_body_* ContentVersion attached to
-     * the template, or null when no body has been uploaded yet. The CV read
+     * Returns the body referenced by the active template version, or (for legacy
+     * records that have no version body pointer yet) the most recent
+     * docgen_html_body_* ContentVersion attached to the template. The CV read
      * runs WITH SYSTEM_MODE after an explicit FLS/CRUD gate on the template —
      * template-internal CVs can carry Visibility=InternalUsers ContentDocumentLinks,
      * which USER_MODE reads silently drop (the #114 quirk).
@@ -3813,6 +4576,41 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         }
         if (!DocGenService.isHtmlBacked(tpls[0].Type__c)) {
             throw new DocGenException('getHtmlTemplateBody is for HTML-backed templates only.');
+        }
+
+        // The legacy designer used to read the newest loose body attached to the
+        // template. After Save as New Version, that is not necessarily the body of
+        // the active version: an older version can still point at its own immutable
+        // ContentVersion while the loose lookup returns a later edit. Reading that
+        // shared file made every version appear to contain the same document and
+        // could overwrite the wrong version on the next designer save.
+        DocGenFlsGuard.assertAccessible(
+            DocGen_Template_Version__c.sObjectType,
+            new Set<String>{ 'Template__c', 'Is_Active__c', 'Content_Version_Id__c' }
+        );
+        /* code-analyzer-suppress ApexFlsViolation */
+        List<DocGen_Template_Version__c> activeVersions = [
+            SELECT Content_Version_Id__c
+            FROM DocGen_Template_Version__c
+            WHERE Template__c = :templateId AND Is_Active__c = TRUE
+            WITH SYSTEM_MODE
+            ORDER BY CreatedDate DESC
+            LIMIT 1
+        ];
+        if (!activeVersions.isEmpty() && String.isNotBlank(activeVersions[0].Content_Version_Id__c)) {
+            Id bodyCvId = (Id) activeVersions[0].Content_Version_Id__c;
+            DocGenFlsGuard.assertAccessible(ContentVersion.sObjectType, new Set<String>{ 'VersionData' });
+            /* code-analyzer-suppress ApexFlsViolation */
+            List<ContentVersion> versionBodies = [
+                SELECT VersionData
+                FROM ContentVersion
+                WHERE Id = :bodyCvId
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ];
+            if (!versionBodies.isEmpty()) {
+                return versionBodies[0].VersionData.toString();
+            }
         }
 
         // Scope the read by the template's linked documents, NOT by a bare Title LIKE.
@@ -4183,6 +4981,14 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 'Base_Object_API__c',
                 'Is_Active__c',
                 'Watermark_Image_CV_Id__c',
+                'Page_Orientation__c',
+                'Page_Size__c',
+                'Page_Margins__c',
+                'Custom_Margins__c',
+                'Output_Format__c',
+                'Document_Title_Format__c',
+                'Header_Html__c',
+                'Footer_Html__c',
                 'Template__c'
             }
         );
@@ -4200,7 +5006,15 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 Type__c,
                 Base_Object_API__c,
                 Is_Active__c,
-                Watermark_Image_CV_Id__c
+                Watermark_Image_CV_Id__c,
+                Page_Orientation__c,
+                Page_Size__c,
+                Page_Margins__c,
+                Custom_Margins__c,
+                Output_Format__c,
+                Document_Title_Format__c,
+                Header_Html__c,
+                Footer_Html__c
             FROM DocGen_Template_Version__c
             WHERE Template__c = :templateId
             WITH SYSTEM_MODE
@@ -4403,7 +5217,15 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     'Category__c',
                     'Description__c',
                     'Type__c',
-                    'Base_Object_API__c'
+                    'Base_Object_API__c',
+                    'Output_Format__c',
+                    'Document_Title_Format__c',
+                    'Header_Html__c',
+                    'Footer_Html__c',
+                    'Page_Orientation__c',
+                    'Page_Size__c',
+                    'Page_Margins__c',
+                    'Custom_Margins__c'
                 }
             );
             /* code-analyzer-suppress ApexFlsViolation */
@@ -4415,7 +5237,15 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     Category__c,
                     Description__c,
                     Type__c,
-                    Base_Object_API__c
+                    Base_Object_API__c,
+                    Output_Format__c,
+                    Document_Title_Format__c,
+                    Header_Html__c,
+                    Footer_Html__c,
+                    Page_Orientation__c,
+                    Page_Size__c,
+                    Page_Margins__c,
+                    Custom_Margins__c
                 FROM DocGen_Template_Version__c
                 WHERE Id = :versionId
                 WITH SYSTEM_MODE
@@ -4466,12 +5296,60 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             if (String.isNotBlank(version.Type__c)) {
                 template.Type__c = version.Type__c;
             }
-            template.Base_Object_API__c = version.Base_Object_API__c;
+            // Early versions may not contain a base-object snapshot. Do not overwrite
+            // the required template value with null when activating those records.
+            if (String.isNotBlank(version.Base_Object_API__c)) {
+                template.Base_Object_API__c = version.Base_Object_API__c;
+            }
+            // Restore the render settings captured by this version as well. These
+            // fields are nullable for versions created before the snapshot fields
+            // shipped, so leave the live template value alone when no snapshot is
+            // available. Without this, activating an older version changed the
+            // body/query headline but left Settings showing the previously active
+            // version's output/page/chrome configuration.
+            if (version.Output_Format__c != null) {
+                template.Output_Format__c = version.Output_Format__c;
+            }
+            if (version.Document_Title_Format__c != null) {
+                template.Document_Title_Format__c = version.Document_Title_Format__c;
+            }
+            if (version.Header_Html__c != null) {
+                template.Header_Html__c = version.Header_Html__c;
+            }
+            if (version.Footer_Html__c != null) {
+                template.Footer_Html__c = version.Footer_Html__c;
+            }
+            if (version.Page_Orientation__c != null) {
+                template.Page_Orientation__c = version.Page_Orientation__c;
+            }
+            if (version.Page_Size__c != null) {
+                template.Page_Size__c = version.Page_Size__c;
+            }
+            if (version.Page_Margins__c != null) {
+                template.Page_Margins__c = version.Page_Margins__c;
+            }
+            if (version.Custom_Margins__c != null) {
+                template.Custom_Margins__c = version.Custom_Margins__c;
+            }
 
             // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Update").
             DocGenFlsGuard.assertUpdateable(
                 template,
-                new Set<String>{ 'Query_Config__c', 'Category__c', 'Description__c', 'Type__c', 'Base_Object_API__c' }
+                new Set<String>{
+                    'Query_Config__c',
+                    'Category__c',
+                    'Description__c',
+                    'Type__c',
+                    'Base_Object_API__c',
+                    'Output_Format__c',
+                    'Document_Title_Format__c',
+                    'Header_Html__c',
+                    'Footer_Html__c',
+                    'Page_Orientation__c',
+                    'Page_Size__c',
+                    'Page_Margins__c',
+                    'Custom_Margins__c'
+                }
             );
             /* code-analyzer-suppress ApexFlsViolation */
             Database.update(template, AccessLevel.SYSTEM_MODE);
@@ -4523,6 +5401,56 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         }
     }
 
+    @AuraEnabled
+    public static String getTemplatePdfAttachments(Id templateId) {
+        try {
+            return JSON.serialize(DocGenPdfAttachments.read(templateId));
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Could not load template PDF attachments.');
+        }
+    }
+
+    @AuraEnabled
+    public static List<Map<String, String>> findTemplatePdfAttachmentFiles(String title) {
+        if (String.isBlank(title) || title.trim().length() < 2) {
+            return new List<Map<String, String>>();
+        }
+        String matchingTitle =
+            '%' +
+            title.trim().left(100).replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') +
+            '%';
+        List<Map<String, String>> options = new List<Map<String, String>>();
+        for (ContentVersion file : [
+            SELECT Id, Title, VersionNumber
+            FROM ContentVersion
+            WHERE Title LIKE :matchingTitle AND FileType = 'PDF' AND ContentLocation = 'S'
+            WITH USER_MODE
+            ORDER BY Title ASC, CreatedDate DESC, Id DESC
+            LIMIT 50
+        ]) {
+            options.add(
+                new Map<String, String>{
+                    'label' => file.Title +
+                    ' (version ' +
+                    file.VersionNumber +
+                    ')',
+                    'value' => String.valueOf(file.Id)
+                }
+            );
+        }
+        return options;
+    }
+
+    @AuraEnabled
+    public static String saveTemplatePdfAttachments(Id templateId, String config) {
+        try {
+            DocGenPdfAttachments.save(templateId, config);
+            return JSON.serialize(DocGenPdfAttachments.read(templateId));
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Could not save template PDF attachments.');
+        }
+    }
+
     /**
      * Async counterpart to generatePdf(saveToRecord=true). Enqueues a Queueable that
      * runs the full render + ContentVersion insert + ContentDocumentLink server-side,
@@ -4535,6 +5463,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
     @AuraEnabled
     public static Id generatePdfAsync(Id templateId, Id recordId) {
         try {
+            DocGenPdfAttachments.preflight(templateId);
             return System.enqueueJob(new DocGenPdfSaveQueueable(templateId, recordId));
         } catch (Exception e) {
             throw DocGenService.ahe(e, 'Error queueing PDF generation.');
@@ -4566,14 +5495,18 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         result.put('extendedStatus', job.ExtendedStatus);
 
         if (job.Status == 'Completed' && job.NumberOfErrors == 0) {
-            Datetime floor = requestedAt == null ? Datetime.now().addMinutes(-10) : requestedAt.addSeconds(-5);
+            // The file THIS job saved, found by the label DocGenPdfSaveQueueable puts
+            // on it (#664). Not "the newest PDF on the record since requestedAt": two
+            // generations on one record at once both matched that, so both callers
+            // downloaded whichever file finished last. requestedAt is no longer read;
+            // it stays in the signature for existing callers.
+            String jobMarker = DocGenPdfSaveQueueable.jobMarker(jobId);
             /* code-analyzer-suppress ApexFlsViolation */
             List<ContentVersion> generated = [
                 SELECT Id, Title, CreatedDate
                 FROM ContentVersion
-                WHERE FirstPublishLocationId = :recordId AND FileExtension = 'pdf' AND CreatedDate >= :floor
+                WHERE FirstPublishLocationId = :recordId AND FileExtension = 'pdf' AND ReasonForChange = :jobMarker
                 WITH SYSTEM_MODE
-                ORDER BY CreatedDate DESC
                 LIMIT 1
             ];
             if (!generated.isEmpty()) {
@@ -4621,12 +5554,55 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         }
     }
 
+    /** ~6 MB Aura response ceiling; base64 inflates 4/3. Same cap as previewDraftPdfData. */
+    @TestVisible
+    private static final Integer MAX_HTML_DOWNLOAD_BYTES = 4000000;
+
     /**
-     * Draft PDF preview as base64 — no ContentVersion persisted. The LWC opens
-     * a new tab on a blob: URL (top-level navigation, which LWS allows; only
-     * blob: IFRAMES are blocked). PDFs too large for the Aura payload ceiling
-     * signal tooLarge and the caller falls back to previewDraftPdf's
-     * ContentVersion + native file-preview path.
+     * #718 — the merged .html file of an HTML or Canvas template set to HTML
+     * output, for the record-page runner to download. Nothing is saved: the
+     * file is meant to be edited and then turned into a PDF by the user.
+     * Charts get the same pre-aggregated context generatePdf receives.
+     *
+     * @return Map with keys: base64 (the UTF-8 HTML), title (file name without extension)
+     */
+    @AuraEnabled
+    public static Map<String, Object> generateHtmlDocument(
+        Id templateId,
+        Id recordId,
+        Map<String, String> chartCvMap,
+        Map<String, String> chartBucketMap
+    ) {
+        DocGenService.beginChartContext(chartCvMap, chartBucketMap);
+        try {
+            Map<String, Object> result = DocGenService.generateHtmlFile(templateId, recordId);
+            Blob htmlBlob = Blob.valueOf((String) result.get('html'));
+            if (htmlBlob.size() > MAX_HTML_DOWNLOAD_BYTES) {
+                throw new DocGenException(
+                    'The merged HTML is ' +
+                        (Decimal.valueOf(htmlBlob.size()) / 1000000).setScale(1) +
+                        ' MB, above the 4 MB the record page can download. ' +
+                        'Set the template\'s Output Format to PDF to generate this record.'
+                );
+            }
+            return new Map<String, Object>{
+                'base64' => EncodingUtil.base64Encode(htmlBlob),
+                'title' => (String) result.get('title')
+            };
+        } catch (DocGenException e) {
+            throw DocGenService.ahe(e);
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error generating the HTML document.');
+        } finally {
+            DocGenService.endChartContext();
+        }
+    }
+
+    /**
+     * Draft PDF as base64 without persisting a ContentVersion. Retained for
+     * callers that need the bytes; the Designer uses previewDraftPdf and the
+     * native file viewer so it does not depend on blob: tab navigation.
+     * PDFs above the Aura payload ceiling signal tooLarge.
      */
     @AuraEnabled
     public static Map<String, Object> previewDraftPdfData(
@@ -4670,9 +5646,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
      * Designer live PDF preview: renders the caller's DRAFT HTML (unsaved
      * editor contents) through the full merge + Blob.toPdf pipeline against a
      * real record, without touching the template's saved versions. Persists a
-     * ContentVersion for Salesforce's native file-preview overlay — the
-     * fallback when previewDraftPdfData can't be used (popup blocked, PDF too
-     * large for the Aura payload).
+     * ContentVersion for Salesforce's native file-preview overlay.
      */
     @AuraEnabled
     public static Map<String, Object> previewDraftPdf(
@@ -5083,8 +6057,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
     private static void validateWhereClauseFields(String whereClause, Map<String, Schema.SObjectField> fieldMap) {
         // Strip quoted string literals so they don't confuse the tokenizer
         String stripped = whereClause.replaceAll('\'[^\']*\'', '\'\'');
-        // Tokenize on whitespace and parentheses
-        List<String> tokens = stripped.split('[\\s(),]+');
+        // Tokenize on whitespace, parentheses, commas and comparison operators (matches
+        // DocGenBulkController.validateWhereClauseFields)
+        List<String> tokens = stripped.split('[\\s(),=<>!]+');
         // SOQL operators and keywords to skip
         Set<String> skipTokens = new Set<String>{
             '=',
@@ -5149,16 +6124,12 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             if (Pattern.matches('LAST_N_.*:\\d+', upper) || Pattern.matches('NEXT_N_.*:\\d+', upper)) {
                 continue;
             }
-            // This looks like a field name — validate against Schema
-            String baseField = t.contains('.') ? t.split('\\.')[0].toLowerCase() : t.toLowerCase();
-            if (!fieldMap.containsKey(baseField)) {
-                // Try __r → __c for custom relationship traversals
-                String asLookup = baseField.endsWith('__r')
-                    ? baseField.substring(0, baseField.length() - 3) + '__c'
-                    : baseField;
-                if (!fieldMap.containsKey(asLookup)) {
-                    throw new DocGenException('Invalid field in WHERE clause: ' + t);
-                }
+            // This looks like a field name — validate against Schema (shared allowlist, #535:
+            // accepts standard relationship paths such as RecordType.DeveloperName)
+            if (!DocGenBulkController.isAllowedFieldPath(t, fieldMap)) {
+                throw new DocGenException(
+                    DocGenBulkController.invalidFieldMessage('Invalid field in WHERE clause: ', t, fieldMap)
+                );
             }
         }
     }
@@ -5167,8 +6138,11 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
      * Builds a Giant Query child node config from a V1 flat query string.
      * Parses the subquery for the given relationship name and resolves
      * the child object + lookup field from the parent record's schema.
+     *
+     * Public so DocGenGiantQueryRouter can reuse it — the router is the single
+     * sync-vs-giant decision point shared with DocGenGiantQueryFlowAction (#374).
      */
-    private static Map<String, Object> buildNodeConfigFromFlat(
+    public static Map<String, Object> buildNodeConfigFromFlat(
         Id recordId,
         String queryConfig,
         String relationshipName
@@ -7442,6 +8416,15 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
 
     @AuraEnabled
     public static String exportTemplate(Id templateId) {
+        return exportTemplateBundle(templateId, false);
+    }
+
+    // Migration reads non-HTML body bytes through the user's native Files API instead of Apex JSON.
+    public static String exportTemplateForMigration(Id templateId) {
+        return exportTemplateBundle(templateId, true);
+    }
+
+    private static String exportTemplateBundle(Id templateId, Boolean streamOfficeBody) {
         try {
             DocGenFlsGuard.assertAccessible(
                 DocGen_Template__c.sObjectType,
@@ -7471,8 +8454,21 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     'API_Name__c',
                     'Signer_Verification__c',
                     'Prefill_Signer_Email__c',
+                    'Hide_Signer_Decline__c',
+                    'Signature_Type_Only__c',
                     'Default_Email_Message__c',
                     'Form_Fields_Config__c'
+                }
+            );
+            // #534 — advisory-only, see getAllTemplates.
+            DocGenFlsGuard.advisoryAssertAccessible(
+                DocGen_Template__c.sObjectType,
+                new Set<String>{
+                    'Flatten_PDF__c',
+                    'Default_Signing_Order__c',
+                    'Default_Signed_Title__c',
+                    'Default_Signature_Expiry_Days__c',
+                    'Signer_Consent_Text__c'
                 }
             );
             /* code-analyzer-suppress ApexFlsViolation */
@@ -7503,7 +8499,14 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     API_Name__c,
                     Signer_Verification__c,
                     Prefill_Signer_Email__c,
+                    Hide_Signer_Decline__c,
+                    Signature_Type_Only__c,
+                    Flatten_PDF__c,
                     Default_Email_Message__c,
+                    Default_Signing_Order__c,
+                    Default_Signed_Title__c,
+                    Default_Signature_Expiry_Days__c,
+                    Signer_Consent_Text__c,
                     Form_Fields_Config__c,
                     (
                         SELECT
@@ -7566,7 +8569,14 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             tmplData.put('API_Name__c', tmpl.API_Name__c);
             tmplData.put('Signer_Verification__c', tmpl.Signer_Verification__c);
             tmplData.put('Prefill_Signer_Email__c', tmpl.Prefill_Signer_Email__c);
+            tmplData.put('Hide_Signer_Decline__c', tmpl.Hide_Signer_Decline__c);
+            tmplData.put('Signature_Type_Only__c', tmpl.Signature_Type_Only__c);
+            tmplData.put('Flatten_PDF__c', tmpl.Flatten_PDF__c);
             tmplData.put('Default_Email_Message__c', tmpl.Default_Email_Message__c);
+            tmplData.put('Default_Signing_Order__c', tmpl.Default_Signing_Order__c);
+            tmplData.put('Default_Signed_Title__c', tmpl.Default_Signed_Title__c);
+            tmplData.put('Default_Signature_Expiry_Days__c', tmpl.Default_Signature_Expiry_Days__c);
+            tmplData.put('Signer_Consent_Text__c', tmpl.Signer_Consent_Text__c);
             tmplData.put('Form_Fields_Config__c', tmpl.Form_Fields_Config__c);
             bundle.put('template', tmplData);
 
@@ -7576,35 +8586,59 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             if (!tmpl.Versions__r.isEmpty()) {
                 ver = tmpl.Versions__r[0];
                 if (String.isNotBlank(ver.Content_Version_Id__c)) {
-                    // FLS-guard + SYSTEM_MODE, NOT USER_MODE. Template-internal CVs
-                    // (docgen_html_body_*, the uploaded template file) carry
-                    // ContentDocumentLinks that default to Visibility=InternalUsers,
-                    // which USER_MODE reads silently drop — the #114 quirk. Under
-                    // USER_MODE this returned empty and the export produced a bundle
-                    // with NO body at all, so the clone was created blank with no error.
-                    DocGenFlsGuard.assertAccessible(
-                        ContentVersion.sObjectType,
-                        new Set<String>{ 'VersionData', 'FileExtension', 'Title' }
-                    );
-                    /* code-analyzer-suppress ApexFlsViolation */
-                    List<ContentVersion> cvs = [
-                        SELECT VersionData, FileExtension, Title
-                        FROM ContentVersion
-                        WHERE Id = :ver.Content_Version_Id__c
-                        WITH SYSTEM_MODE
-                        LIMIT 1 // NOPMD — internal template file read
-                    ];
-                    if (!cvs.isEmpty()) {
-                        Map<String, Object> fileData = new Map<String, Object>();
-                        fileData.put('fileName', cvs[0].Title);
-                        fileData.put('fileExtension', cvs[0].FileExtension);
-                        fileData.put('base64', EncodingUtil.base64Encode(cvs[0].VersionData));
-                        bundle.put('templateFile', fileData);
-                        // For HTML templates, the body bytes are HTML text containing
-                        // shepherd URLs that reference inline-image CVs — capture the
-                        // text so we can scan it for asset IDs below.
-                        if (DocGenService.isHtmlBacked(tmpl.Type__c)) {
-                            htmlBodyText = cvs[0].VersionData.toString();
+                    if (streamOfficeBody && !DocGenService.isHtmlBacked(tmpl.Type__c)) {
+                        Id bodyId = Id.valueOf(ver.Content_Version_Id__c);
+                        ContentVersion file = [
+                            SELECT Id, Title, FileExtension, ContentSize, Checksum
+                            FROM ContentVersion
+                            WHERE Id = :bodyId
+                            WITH USER_MODE
+                        ];
+                        bundle.put(
+                            'templateFile',
+                            new Map<String, Object>{
+                                'fileName' => file.Title,
+                                'fileExtension' => file.FileExtension,
+                                'file' => new Map<String, Object>{
+                                    'id' => file.Id,
+                                    'title' => file.Title,
+                                    'extension' => file.FileExtension,
+                                    'size' => file.ContentSize,
+                                    'checksum' => file.Checksum
+                                }
+                            }
+                        );
+                    } else {
+                        // FLS-guard + SYSTEM_MODE, NOT USER_MODE. Template-internal CVs
+                        // (docgen_html_body_*, the uploaded template file) carry
+                        // ContentDocumentLinks that default to Visibility=InternalUsers,
+                        // which USER_MODE reads silently drop — the #114 quirk. Under
+                        // USER_MODE this returned empty and the export produced a bundle
+                        // with NO body at all, so the clone was created blank with no error.
+                        DocGenFlsGuard.assertAccessible(
+                            ContentVersion.sObjectType,
+                            new Set<String>{ 'VersionData', 'FileExtension', 'Title' }
+                        );
+                        /* code-analyzer-suppress ApexFlsViolation */
+                        List<ContentVersion> cvs = [
+                            SELECT VersionData, FileExtension, Title
+                            FROM ContentVersion
+                            WHERE Id = :ver.Content_Version_Id__c
+                            WITH SYSTEM_MODE
+                            LIMIT 1 // NOPMD — internal template file read
+                        ];
+                        if (!cvs.isEmpty()) {
+                            Map<String, Object> fileData = new Map<String, Object>();
+                            fileData.put('fileName', cvs[0].Title);
+                            fileData.put('fileExtension', cvs[0].FileExtension);
+                            fileData.put('base64', EncodingUtil.base64Encode(cvs[0].VersionData));
+                            bundle.put('templateFile', fileData);
+                            // For HTML templates, the body bytes are HTML text containing
+                            // shepherd URLs that reference inline-image CVs — capture the
+                            // text so we can scan it for asset IDs below.
+                            if (DocGenService.isHtmlBacked(tmpl.Type__c)) {
+                                htmlBodyText = cvs[0].VersionData.toString();
+                            }
                         }
                     }
                 }
@@ -7649,6 +8683,24 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     // Malformed CV ID — skip, don't fail the whole export.
                 }
             }
+            // The retained watermark source (#313) — carried so opacity stays
+            // adjustable on the imported/cloned copy, not just the baked image.
+            Id watermarkSourceCvId = null;
+            if (ver != null) {
+                DocGenFlsGuard.assertAccessible(ContentVersion.sObjectType, new Set<String>{ 'Id', 'Title' });
+                /* code-analyzer-suppress ApexFlsViolation */
+                List<ContentVersion> srcCvs = [
+                    SELECT Id
+                    FROM ContentVersion
+                    WHERE Title = :(WATERMARK_SOURCE_PREFIX + ver.Id) AND IsLatest = TRUE
+                    WITH SYSTEM_MODE
+                    LIMIT 1
+                ];
+                if (!srcCvs.isEmpty()) {
+                    watermarkSourceCvId = srcCvs[0].Id;
+                    assetCvIds.add(watermarkSourceCvId);
+                }
+            }
             if (!assetCvIds.isEmpty()) {
                 // SYSTEM_MODE for the same #114 reason as the template-file read above —
                 // these CVs are linked to the template with Visibility=InternalUsers.
@@ -7677,6 +8729,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             if (watermarkCvId != null) {
                 bundle.put('watermarkOriginalCvId', String.valueOf(watermarkCvId));
             }
+            if (watermarkSourceCvId != null) {
+                bundle.put('watermarkSourceOriginalCvId', String.valueOf(watermarkSourceCvId));
+            }
 
             // Saved queries
             if (!tmpl.Saved_Queries__r.isEmpty()) {
@@ -7693,6 +8748,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
 
             return JSON.serialize(bundle);
         } catch (Exception e) {
+            if (streamOfficeBody)
+                throw e;
             throw DocGenService.ahe(e, 'Error exporting template.');
         }
     }
@@ -7731,6 +8788,15 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
 
     @AuraEnabled
     public static Id importTemplate(String jsonData) {
+        return importTemplateBundle(jsonData, null, false);
+    }
+
+    // Accepts a user-owned staging file validated by the authenticated migration transport.
+    public static Id importTemplateFromMigrationFile(String jsonData, ContentVersion stagedFile) {
+        return importTemplateBundle(jsonData, stagedFile, true);
+    }
+
+    private static Id importTemplateBundle(String jsonData, ContentVersion stagedFile, Boolean migration) {
         try {
             Map<String, Object> bundle = (Map<String, Object>) JSON.deserializeUntyped(jsonData);
             Map<String, Object> tmplData = (Map<String, Object>) bundle.get('template');
@@ -7770,7 +8836,32 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             tmpl.Custom_Margins__c = (String) tmplData.get('Custom_Margins__c');
             tmpl.Signer_Verification__c = (String) tmplData.get('Signer_Verification__c');
             tmpl.Prefill_Signer_Email__c = (String) tmplData.get('Prefill_Signer_Email__c');
+            // #367 — a bundle without the key (older export) keeps Decline shown
+            tmpl.Hide_Signer_Decline__c = tmplData.get('Hide_Signer_Decline__c') == true;
+            tmpl.Signature_Type_Only__c = tmplData.get('Signature_Type_Only__c') == true;
+            // #534 — older bundles without the key import as fillable (unflattened); users
+            // without create access to the new field import it unflattened rather than fail.
+            if (tmplData.get('Flatten_PDF__c') == true && canWriteFlattenPdf(true)) {
+                tmpl.Flatten_PDF__c = true;
+            }
             tmpl.Default_Email_Message__c = (String) tmplData.get('Default_Email_Message__c');
+            // #550 — the signature defaults arrived in an upgrade; skip them (never fail the
+            // import) for users without create access through their own permission sets.
+            if (canWriteTemplateField(DocGen_Template__c.Default_Signing_Order__c, true)) {
+                tmpl.Default_Signing_Order__c = parseDefaultSigningOrder(tmplData.get('Default_Signing_Order__c'));
+            }
+            if (canWriteTemplateField(DocGen_Template__c.Default_Signed_Title__c, true)) {
+                tmpl.Default_Signed_Title__c = (String) tmplData.get('Default_Signed_Title__c');
+            }
+            if (canWriteTemplateField(DocGen_Template__c.Default_Signature_Expiry_Days__c, true)) {
+                tmpl.Default_Signature_Expiry_Days__c = parseDefaultSignatureExpiry(
+                    tmplData.get('Default_Signature_Expiry_Days__c')
+                );
+            }
+            // #719 — older bundles have no key and import with the org default.
+            if (canWriteTemplateField(DocGen_Template__c.Signer_Consent_Text__c, true)) {
+                tmpl.Signer_Consent_Text__c = normalizeConsentText(tmplData.get('Signer_Consent_Text__c'));
+            }
             tmpl.Form_Fields_Config__c = (String) tmplData.get('Form_Fields_Config__c');
             // API_Name__c is unique — keep it (the whole point is a stable key
             // across orgs) unless another template in this org already owns it.
@@ -7787,8 +8878,47 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     tmpl.API_Name__c = importedApiName;
                 }
             }
+            // Guard + SYSTEM_MODE, not raw USER_MODE: the package-build @TestSetup
+            // context doesn't propagate permset-granted FLS for a newly-added field
+            // within the same transaction, so USER_MODE strips it and the insert
+            // throws "fields being inaccessible" with no Test.isRunningTest() escape
+            // hatch (see DocGenFlsGuard's class doc for the same failure class).
+            DocGenFlsGuard.assertCreateable(
+                tmpl,
+                new Set<String>{
+                    'Name',
+                    'Base_Object_API__c',
+                    'Type__c',
+                    'Output_Format__c',
+                    'Category__c',
+                    'Description__c',
+                    'Query_Config__c',
+                    'Document_Title_Format__c',
+                    'Is_Default__c',
+                    'Is_Active__c',
+                    'Header_Html__c',
+                    'Footer_Html__c',
+                    'Test_Record_Id__c',
+                    'Sort_Order__c',
+                    'Lock_Output_Format__c',
+                    'Specific_Record_Ids__c',
+                    'Required_Permission_Sets__c',
+                    'Record_Filter__c',
+                    'Page_Orientation__c',
+                    'Page_Size__c',
+                    'Page_Margins__c',
+                    'Custom_Margins__c',
+                    'Signer_Verification__c',
+                    'Prefill_Signer_Email__c',
+                    'Hide_Signer_Decline__c',
+                    'Signature_Type_Only__c',
+                    'Default_Email_Message__c',
+                    'Form_Fields_Config__c',
+                    'API_Name__c'
+                }
+            );
             /* code-analyzer-suppress ApexFlsViolation */
-            Database.insert(tmpl, AccessLevel.USER_MODE);
+            Database.insert(tmpl, AccessLevel.SYSTEM_MODE);
 
             // 1.5. Re-upload inline-image / watermark assets and build the
             // source-org → target-org CV ID map. Done BEFORE the template body
@@ -7832,23 +8962,49 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 }
             }
 
-            // 1.6. If any asset URLs were referenced in Header_Html__c or
-            // Footer_Html__c, rewrite them to point at the newly-inserted CVs.
-            if (!cvIdMap.isEmpty()) {
-                String rewrittenHeader = rewriteShepherdCvIds(tmpl.Header_Html__c, cvIdMap);
-                String rewrittenFooter = rewriteShepherdCvIds(tmpl.Footer_Html__c, cvIdMap);
-                if (rewrittenHeader != tmpl.Header_Html__c || rewrittenFooter != tmpl.Footer_Html__c) {
-                    tmpl.Header_Html__c = rewrittenHeader;
-                    tmpl.Footer_Html__c = rewrittenFooter;
+            {
+                // 1.6. Rewrite the Header_Html__c / Footer_Html__c fields on the new
+                // template. Word templates carry HTML header/footer bands too, so this
+                // is NOT gated on isHtmlBacked:
+                //   1. re-key any exported shepherd asset URLs to the newly-inserted CVs
+                //   2. #377 — pull any `data:` URI images (a self-contained export
+                //      carries them in the bands too, not just the body) out into
+                //      ContentVersions so Blob.toPdf can render them. No-op on a band
+                //      with no inline image.
+                String h0 = tmpl.Header_Html__c;
+                String f0 = tmpl.Footer_Html__c;
+                String h1 = cvIdMap.isEmpty() ? h0 : rewriteShepherdCvIds(h0, cvIdMap);
+                String f1 = cvIdMap.isEmpty() ? f0 : rewriteShepherdCvIds(f0, cvIdMap);
+                h1 = DocGenService.materialiseInlineHtmlImages(tmpl.Id, h1);
+                f1 = DocGenService.materialiseInlineHtmlImages(tmpl.Id, f1);
+                if (h1 != h0 || f1 != f0) {
+                    tmpl.Header_Html__c = h1;
+                    tmpl.Footer_Html__c = f1;
+                    // Same USER_MODE-in-package-build issue as the insert above.
+                    DocGenFlsGuard.assertUpdateable(tmpl, new Set<String>{ 'Header_Html__c', 'Footer_Html__c' });
                     /* code-analyzer-suppress ApexFlsViolation */
-                    Database.update(tmpl, AccessLevel.USER_MODE);
+                    Database.update(tmpl, AccessLevel.SYSTEM_MODE);
                 }
             }
 
             // 2. Upload template file if present
             Map<String, Object> fileData = (Map<String, Object>) bundle.get('templateFile');
             String cvId = null;
-            if (fileData != null && String.isNotBlank((String) fileData.get('base64'))) {
+            if (stagedFile != null) {
+                if (DocGenService.isHtmlBacked(tmpl.Type__c)) {
+                    throw new DocGenException('HTML templates with inline image references use the JSON import path.');
+                }
+                Database.update(new ContentVersion(Id = stagedFile.Id, Title = tmpl.Name), AccessLevel.USER_MODE);
+                Database.insert(
+                    new ContentDocumentLink(
+                        ContentDocumentId = stagedFile.ContentDocumentId,
+                        LinkedEntityId = tmpl.Id,
+                        ShareType = 'V'
+                    ),
+                    AccessLevel.USER_MODE
+                );
+                cvId = stagedFile.Id;
+            } else if (fileData != null && String.isNotBlank((String) fileData.get('base64'))) {
                 ContentVersion cv = new ContentVersion();
                 // HTML bodies MUST keep the docgen_html_body_<templateId>_<ts> convention:
                 // getHtmlTemplateBody finds the body by that title prefix, so titling it
@@ -7860,14 +9016,21 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     : tmpl.Name;
                 cv.PathOnClient = tmpl.Name + '.' + (String) fileData.get('fileExtension');
                 Blob bodyBytes = EncodingUtil.base64Decode((String) fileData.get('base64'));
-                // For HTML templates, rewrite embedded shepherd URLs in the body
-                // bytes BEFORE upload (ContentVersion.VersionData is immutable
-                // post-insert). Word/Excel/PowerPoint templates carry their
-                // image references inside docx-internal relationships, not
-                // shepherd URLs, so they pass through untouched.
-                if (DocGenService.isHtmlBacked(tmpl.Type__c) && !cvIdMap.isEmpty()) {
+                // For HTML templates, rewrite the body bytes BEFORE upload
+                // (ContentVersion.VersionData is immutable post-insert):
+                //   1. re-key exported shepherd image URLs to the newly-inserted CVs
+                //   2. #377 — pull any `data:` URI images (a "self-contained" export)
+                //      out into ContentVersions and rewrite <img src> to /sfc/ URLs,
+                //      so Blob.toPdf can actually render them. Must happen here at
+                //      import time — a CV created during a render is invisible to
+                //      Blob.toPdf's fetch in that same transaction.
+                // Word/Excel/PowerPoint templates carry image references inside
+                // docx-internal relationships, not shepherd URLs, so they pass
+                // through untouched.
+                if (DocGenService.isHtmlBacked(tmpl.Type__c)) {
                     String htmlBody = bodyBytes.toString();
-                    String rewrittenBody = rewriteShepherdCvIds(htmlBody, cvIdMap);
+                    String rewrittenBody = cvIdMap.isEmpty() ? htmlBody : rewriteShepherdCvIds(htmlBody, cvIdMap);
+                    rewrittenBody = DocGenService.materialiseInlineHtmlImages(tmpl.Id, rewrittenBody);
                     if (rewrittenBody != htmlBody) {
                         bodyBytes = Blob.valueOf(rewrittenBody);
                     }
@@ -7944,6 +9107,24 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             /* code-analyzer-suppress ApexFlsViolation */
             Database.insert(ver, AccessLevel.SYSTEM_MODE);
 
+            // The watermark source (#313) was re-uploaded as an asset above, but
+            // under the SOURCE version's title. Re-title it to this version so
+            // getWatermarkSource / getWatermarkOpacity resolve it.
+            String watermarkSourceOriginalCvId = (String) bundle.get('watermarkSourceOriginalCvId');
+            if (String.isNotBlank(watermarkSourceOriginalCvId) && cvIdMap.containsKey(watermarkSourceOriginalCvId)) {
+                try {
+                    ContentVersion retitled = new ContentVersion(
+                        Id = (Id) cvIdMap.get(watermarkSourceOriginalCvId),
+                        Title = WATERMARK_SOURCE_PREFIX + ver.Id
+                    );
+                    /* code-analyzer-suppress ApexFlsViolation */
+                    Database.update(retitled, AccessLevel.SYSTEM_MODE);
+                } catch (Exception retitleFailed) {
+                    // Non-fatal — the baked watermark still imported; only the
+                    // adjustable-opacity affordance is lost.
+                }
+            }
+
             // 4. Extract images and pre-decompose — async (12 MB heap).
             DocGenService.enqueueTemplateImageExtraction(tmpl.Id, ver.Id);
 
@@ -7971,6 +9152,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
 
             return tmpl.Id;
         } catch (Exception e) {
+            if (migration)
+                throw e;
             throw DocGenService.ahe(e, 'Error importing template.');
         }
     }
@@ -8074,6 +9257,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     LIMIT 1
                 )
             FROM DocGen_Asset__c
+            WHERE Asset_Type__c = 'Image' OR Asset_Type__c = NULL
             WITH SYSTEM_MODE
             ORDER BY Name ASC
         ];
@@ -8082,6 +9266,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         // version number (VersionNumber) without an N+1 per asset.
         Set<Id> latestCvIds = new Set<Id>();
         for (DocGen_Asset__c a : assets) {
+            if (a.Asset_Type__c == 'Font') {
+                continue;
+            }
             if (a.ContentDocumentLinks != null && !a.ContentDocumentLinks.isEmpty()) {
                 Id cvId = a.ContentDocumentLinks[0].ContentDocument.LatestPublishedVersionId;
                 if (cvId != null) {
@@ -8105,6 +9292,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
 
         List<Map<String, Object>> result = new List<Map<String, Object>>();
         for (DocGen_Asset__c a : assets) {
+            if (a.Asset_Type__c == 'Font') {
+                continue;
+            }
             String latestCvId = null;
             Datetime lastModified = null;
             if (a.ContentDocumentLinks != null && !a.ContentDocumentLinks.isEmpty()) {
@@ -8269,6 +9459,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         if (assetId.getSObjectType() != DocGen_Asset__c.sObjectType) {
             throw DocGenService.ahe('Expected a Portwood Asset Id.');
         }
+        assertImageAsset(assetId);
+        DocGenFlsGuard.assertUpdateable(new DocGen_Asset__c(Id = assetId), new Set<String>());
         try {
             // Confirm the RUNNING USER can see this ContentVersion under their own
             // sharing BEFORE the SYSTEM_MODE plumbing publishes it AllUsers. Without
@@ -8479,7 +9671,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
     /**
      * Retires an asset by clearing Is_Active__c. The resolver skips inactive
      * assets, so any template still using the tag renders a placeholder + logs an
-     * error rather than the old image. Reversible (re-activate via the platform).
+     * error rather than the old image. Reversible via reactivateAsset.
      */
     @AuraEnabled
     public static void deactivateAsset(Id assetId) {
@@ -8497,6 +9689,44 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
     }
 
     /**
+     * Reactivates a previously deactivated asset by setting Is_Active__c back to
+     * TRUE — the exact reverse of deactivateAsset. The resolver immediately
+     * resumes serving the asset's latest version, so templates using
+     * {%asset:<key>} render the image again instead of the missing-asset
+     * placeholder. Deactivation touches only Is_Active__c and never changes the
+     * version pointer, so the same latest version is restored.
+     */
+    @AuraEnabled
+    public static void reactivateAsset(Id assetId) {
+        if (assetId == null) {
+            throw DocGenService.ahe('Asset Id is required.');
+        }
+        try {
+            DocGen_Asset__c asset = new DocGen_Asset__c(Id = assetId, Is_Active__c = true);
+            DocGenFlsGuard.assertUpdateable(asset, new Set<String>{ 'Is_Active__c' });
+            /* code-analyzer-suppress ApexFlsViolation */
+            Database.update(asset, AccessLevel.SYSTEM_MODE);
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error reactivating asset.');
+        }
+    }
+
+    /** Image uploads/public delivery and deletion must never consume font or private snippet sources. */
+    private static void assertImageAsset(Id assetId) {
+        DocGenFlsGuard.assertAccessible(DocGen_Asset__c.sObjectType, new Set<String>{ 'Asset_Type__c' });
+        /* code-analyzer-suppress ApexFlsViolation */
+        List<DocGen_Asset__c> assets = [
+            SELECT Id
+            FROM DocGen_Asset__c
+            WHERE Id = :assetId AND (Asset_Type__c = 'Image' OR Asset_Type__c = NULL)
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        if (assets.isEmpty())
+            throw DocGenService.ahe('Choose an image asset. Edit fonts and shared content in their own Assets tabs.');
+    }
+
+    /**
      * Permanently deletes a shared asset AND its linked image files. Any
      * template still referencing {%asset:<key>} renders the missing-asset
      * placeholder afterwards — the LWC confirms with the admin before calling.
@@ -8509,6 +9739,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         if (!Schema.sObjectType.DocGen_Asset__c.isDeletable()) {
             throw DocGenService.ahe('Insufficient access to delete assets.');
         }
+        assertImageAsset(assetId);
         try {
             Set<Id> docIds = new Set<Id>();
             /* code-analyzer-suppress ApexFlsViolation */
@@ -8530,5 +9761,32 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         } catch (Exception e) {
             throw DocGenService.ahe(e, 'Error deleting asset.');
         }
+    }
+    private static String parseDefaultSigningOrder(Object value) {
+        String order = (String) value;
+        if (String.isBlank(order)) {
+            return null;
+        }
+        if (order != 'Parallel' && order != 'Sequential') {
+            throw new DocGenException('Choose Parallel or Sequential for the default signing order.');
+        }
+        return order;
+    }
+
+    private static Integer parseDefaultSignatureExpiry(Object value) {
+        if (value == null || String.isBlank(String.valueOf(value))) {
+            return null;
+        }
+        String message = 'Set the default link expiration to a whole number from 1 to 365 days.';
+        Decimal days;
+        try {
+            days = Decimal.valueOf(String.valueOf(value));
+        } catch (Exception invalidNumber) {
+            throw new DocGenException(message);
+        }
+        if (days < 1 || days > 365 || days != days.intValue()) {
+            throw new DocGenException(message);
+        }
+        return days.intValue();
     }
 }

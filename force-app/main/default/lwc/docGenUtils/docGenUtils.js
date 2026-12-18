@@ -4,23 +4,10 @@
  */
 
 /**
- * Downloads a base64-encoded file via a temporary anchor element.
- *
- * @param {string} base64Data - The base64-encoded file content
- * @param {string} fileName   - The download filename (including extension)
- * @param {string} mimeType   - The MIME type (e.g. 'application/pdf')
- */
-/**
- * MIME types Lightning Web Security will accept through URL.createObjectURL.
- *
- * LWS sanitizes createObjectURL against an allowlist — PDF, images and plain
- * text pass, everything else is rejected with
- *
- *   Lightning Web Security: Cannot 'createObjectURL' using an unsecure [object Blob]
- *
- * Office formats (.docx/.pptx/.xlsx), JSON and HTML are all off it. This is the
- * single source of truth; docGenButton reads the same list so the two cannot
- * drift apart.
+ * Conservative MIME list used directly for Blob downloads. Some orgs have
+ * rejected other MIME types even though Salesforce's documented allowlist is
+ * broader. docGenButton also uses this to choose between a Blob and its existing
+ * Salesforce file download URL.
  */
 export function isBlobSafeMime(mimeType) {
     if (!mimeType) {
@@ -30,45 +17,136 @@ export function isBlobSafeMime(mimeType) {
 }
 
 /**
- * Downloads base64 content as a file.
- *
- * Two routes, because one is not enough in an LWS-enabled org:
- *
- *   - allowlisted MIME -> Blob + createObjectURL. Preferred: no size ceiling,
- *     and the browser streams it.
- *   - anything else -> a data: URI, which never calls createObjectURL and so
- *     cannot be refused. This is what makes .docx/.pptx/.xlsx downloads work
- *     with LWS on; previously they threw and the user got nothing.
- *
- * The createObjectURL branch is also wrapped, so if the allowlist changes under
- * us in a future release the download degrades to the data: URI instead of
- * failing outright.
+ * Download a Blob without data: URLs, which LWS can reject on anchor.href.
+ * A plain-text fallback preserves the bytes when an org rejects the original
+ * MIME type. The download attribute preserves the requested file extension.
+ */
+export function downloadBlob(blob, fileName) {
+    let objectUrl;
+    try {
+        objectUrl = URL.createObjectURL(blob);
+    } catch (error) {
+        if (blob.type === 'text/plain') {
+            throw error;
+        }
+        objectUrl = URL.createObjectURL(new Blob([blob], { type: 'text/plain' }));
+    }
+    const anchor = document.createElement('a');
+    try {
+        anchor.download = fileName;
+        anchor.href = objectUrl;
+        document.body.appendChild(anchor);
+        anchor.click();
+    } finally {
+        if (anchor.parentNode) {
+            anchor.parentNode.removeChild(anchor);
+        }
+        // Match docGenButton: let the browser start reading before releasing it.
+        // eslint-disable-next-line @lwc/lwc/no-async-operation
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 4000);
+    }
+}
+
+/**
+ * Download base64 bytes. Use Salesforce's documented binary MIME for Office
+ * and other types outside the conservative allowlist, without sanitizing HTML.
  */
 export function downloadBase64(base64Data, fileName, mimeType) {
-    const anchor = document.createElement('a');
-    anchor.download = fileName;
+    const binaryString = atob(base64Data);
+    const bytes = new Uint8Array(binaryString.length);
+    for (let i = 0; i < binaryString.length; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+    }
+    const blobType = isBlobSafeMime(mimeType) ? mimeType : 'application/octet-stream';
+    downloadBlob(new Blob([bytes], { type: blobType }), fileName);
+}
 
-    let objectUrl = null;
-    if (isBlobSafeMime(mimeType)) {
-        try {
-            const binaryString = atob(base64Data);
-            const bytes = new Uint8Array(binaryString.length);
-            for (let i = 0; i < binaryString.length; i++) {
-                bytes[i] = binaryString.charCodeAt(i);
+/** Decodes base64 holding UTF-8 text (e.g. a merged HTML document). */
+export function base64ToUtf8(base64Data) {
+    const binaryString = atob(base64Data || '');
+    const bytes = new Uint8Array(binaryString.length);
+    for (let i = 0; i < binaryString.length; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+    }
+    return new TextDecoder('utf-8').decode(bytes);
+}
+
+/** Encodes text as UTF-8 base64, in chunks so a large document never overflows the call stack. */
+export function utf8ToBase64(text) {
+    const bytes = new TextEncoder().encode(text || '');
+    const CHUNK = 0x8000;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += CHUNK) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+    }
+    return btoa(binary);
+}
+
+/**
+ * MIME type of a file from its first bytes. Covers the images and web fonts a
+ * Portwood HTML document references; anything else is application/octet-stream.
+ */
+export function mimeFromBase64(base64Data) {
+    let head = '';
+    try {
+        head = atob((base64Data || '').slice(0, 24));
+    } catch {
+        return 'application/octet-stream';
+    }
+    const starts = (sig) => head.startsWith(sig);
+    if (starts('\x89PNG')) return 'image/png';
+    if (starts('\xFF\xD8\xFF')) return 'image/jpeg';
+    if (starts('GIF8')) return 'image/gif';
+    if (starts('RIFF') && head.slice(8, 12) === 'WEBP') return 'image/webp';
+    if (starts('BM')) return 'image/bmp';
+    if (starts('wOFF')) return 'font/woff';
+    if (starts('wOF2')) return 'font/woff2';
+    if (starts('OTTO')) return 'font/otf';
+    if (starts('\x00\x01\x00\x00') || starts('true')) return 'font/ttf';
+    const text = head.replace(/^﻿|^\xEF\xBB\xBF/, '').trimStart();
+    if (text.startsWith('<svg') || text.startsWith('<?xml')) return 'image/svg+xml';
+    return 'application/octet-stream';
+}
+
+// A Salesforce file URL, relative or absolute: /sfc/servlet.shepherd/version/download/068…
+const SALESFORCE_FILE_URL =
+    /(?:https?:\/\/[^\s"'()<>]+)?\/sfc\/servlet\.shepherd\/version\/download\/(068[A-Za-z0-9]{12}(?:[A-Za-z0-9]{3})?)(?:\?[^\s"'()<>]*)?/g;
+
+/**
+ * #718 — makes a downloaded HTML document self-contained: every Salesforce file
+ * URL (pictures, a watermark, custom fonts) becomes an embedded data: URI, so the
+ * file shows its pictures offline, on another computer, or in a browser that
+ * blocks Salesforce's login cookie. The browser cannot fetch those URLs itself
+ * (cross-origin), so loadBase64 reads each file through Apex, one call per file.
+ * A file that cannot be read keeps its URL rather than failing the download.
+ *
+ * @param {string} html The merged HTML document
+ * @param {(contentVersionId: string) => Promise<string>} loadBase64 Returns the file's base64
+ * @returns {Promise<{html: string, embedded: number, failed: number}>}
+ */
+export async function embedSalesforceFiles(html, loadBase64) {
+    const ids = new Set();
+    for (const match of (html || '').matchAll(SALESFORCE_FILE_URL)) {
+        ids.add(match[1]);
+    }
+    if (ids.size === 0) {
+        return { html, embedded: 0, failed: 0 };
+    }
+    const dataUris = new Map();
+    await Promise.all(
+        Array.from(ids).map(async (id) => {
+            try {
+                const base64 = await loadBase64(id);
+                if (base64) {
+                    dataUris.set(id, `data:${mimeFromBase64(base64)};base64,${base64}`);
+                }
+            } catch {
+                // Left as a link; counted below.
             }
-            objectUrl = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
-        } catch (e) {
-            objectUrl = null; // fall through to the data: URI
-        }
-    }
-
-    anchor.href = objectUrl || 'data:' + (mimeType || 'application/octet-stream') + ';base64,' + base64Data;
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-    if (objectUrl) {
-        URL.revokeObjectURL(objectUrl);
-    }
+        })
+    );
+    const out = html.replace(SALESFORCE_FILE_URL, (url, id) => dataUris.get(id) || url);
+    return { html: out, embedded: dataUris.size, failed: ids.size - dataUris.size };
 }
 
 /**
@@ -530,4 +608,109 @@ export function rasterizeSvgToPng(svgString, width, height, scale = 4) {
         };
         img.src = url;
     });
+}
+
+// ---------------------------------------------------------------------------
+// Preview hardening
+// ---------------------------------------------------------------------------
+
+// Elements that can run code, load another document, or collect input. A preview never
+// needs any of them, so they are removed outright rather than neutralised.
+const PREVIEW_DROP_TAGS =
+    'script,iframe,frame,frameset,object,embed,applet,base,meta,link,form,input,button,textarea,select,' +
+    'option,noscript,template,svg,math,portal,dialog';
+
+// Attributes whose value is a URL. Anything that is not http(s), mailto, tel, a fragment or a
+// relative path is dropped; data: is kept only for raster images.
+const PREVIEW_URL_ATTRS = [
+    'href',
+    'src',
+    'xlink:href',
+    'poster',
+    'data',
+    'cite',
+    'action',
+    'formaction',
+    'background',
+    'ping',
+    'longdesc'
+];
+const PREVIEW_IMAGE_URL_ATTRS = ['src', 'poster', 'background'];
+const PREVIEW_BAD_CSS = /expression\s*\(|javascript:|vbscript:|behavior\s*:|-moz-binding|@import/i;
+
+function isSafePreviewUrl(value, attrName) {
+    // Browsers ignore whitespace and control characters inside a scheme ("java\tscript:"), so
+    // compare against the value with all of them removed.
+    // eslint-disable-next-line no-control-regex
+    const v = String(value || '')
+        .replace(/[\u0000- \u007f-\u009f]+/g, '')
+        .toLowerCase();
+    if (!v) {
+        return true;
+    }
+    if (v.startsWith('data:')) {
+        return PREVIEW_IMAGE_URL_ATTRS.includes(attrName) && /^data:image\/(?:png|jpe?g|gif|webp|bmp)[;,]/.test(v);
+    }
+    const scheme = v.match(/^([a-z][a-z0-9+.-]*):/);
+    if (scheme) {
+        return ['http', 'https', 'mailto', 'tel'].includes(scheme[1]);
+    }
+    return true;
+}
+
+function cleanPreviewCss(css) {
+    return String(css || '')
+        .replace(/@import\b[^;]*;?/gi, '')
+        .replace(/expression\s*\(/gi, '(')
+        .replace(/(?:javascript|vbscript):/gi, '')
+        .replace(/behavior\s*:[^;}]*/gi, '')
+        .replace(/-moz-binding\s*:[^;}]*/gi, '');
+}
+
+/**
+ * Harden merged-document HTML before it is written into a lwc:dom="manual" host.
+ *
+ * The preview HTML contains record data, and the merge does not HTML-escape it, so a field
+ * holding markup would otherwise become live markup in the page. This removes scripts, frames,
+ * forms, SVG and friends, every on* handler (quoted or not), srcdoc, unsafe URLs and dangerous
+ * CSS. It parses into an inert <template>, so nothing runs while it works. Fails closed: with
+ * no DOM available it returns an empty string.
+ *
+ * It does not scope CSS: pair it with scopeHtmlForInlinePreview (c/docGenAuthoringKit).
+ */
+export function sanitizePreviewHtml(html) {
+    if (!html) {
+        return '';
+    }
+    if (typeof document === 'undefined') {
+        return '';
+    }
+    const tpl = document.createElement('template');
+    // eslint-disable-next-line @lwc/lwc/no-inner-html -- inert <template> parse, the first step of sanitising; nothing here executes
+    tpl.innerHTML = String(html);
+    const root = tpl.content;
+
+    for (const el of Array.from(root.querySelectorAll(PREVIEW_DROP_TAGS))) {
+        el.remove();
+    }
+    for (const el of Array.from(root.querySelectorAll('*'))) {
+        for (const attr of Array.from(el.attributes)) {
+            const name = attr.name.toLowerCase();
+            if (name.startsWith('on') || name === 'srcdoc' || name === 'srcset' || name === 'ping') {
+                el.removeAttribute(attr.name);
+            } else if (PREVIEW_URL_ATTRS.includes(name) && !isSafePreviewUrl(attr.value, name)) {
+                el.removeAttribute(attr.name);
+            } else if (name === 'style' && PREVIEW_BAD_CSS.test(attr.value)) {
+                el.removeAttribute(attr.name);
+            }
+        }
+    }
+    for (const style of Array.from(root.querySelectorAll('style'))) {
+        style.textContent = cleanPreviewCss(style.textContent);
+    }
+
+    const box = document.createElement('div');
+    box.appendChild(root);
+    // eslint-disable-next-line @lwc/lwc/no-inner-html -- serialising the already-sanitised fragment
+    return box.innerHTML;
 }

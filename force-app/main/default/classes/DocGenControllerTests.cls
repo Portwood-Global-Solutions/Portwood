@@ -628,16 +628,48 @@ private class DocGenControllerTests {
                 Type__c = 'Word',
                 Base_Object_API__c = 'Account',
                 Category__c = 'General',
-                Description__c = 'Test version'
+                Description__c = 'Test version',
+                Page_Size__c = 'Letter',
+                Page_Orientation__c = 'Portrait',
+                Page_Margins__c = 'Custom',
+                Custom_Margins__c = '0.25,0.5,0.75,1.0'
             );
             insert v;
+            v.Page_Size__c = 'Legal';
+            v.Page_Orientation__c = 'Landscape';
+            v.Page_Margins__c = 'Custom';
+            v.Custom_Margins__c = '0.25,0.5,0.75,1.0';
+            update v;
 
             Test.startTest();
             List<DocGen_Template_Version__c> versions = DocGenController.getTemplateVersions(tpl.Id);
             Test.stopTest();
 
             System.assert(!versions.isEmpty(), 'Should return the created version');
-            System.assertEquals(v.Id, versions[0].Id, 'Should return the correct version');
+            DocGen_Template_Version__c returnedVersion;
+            for (DocGen_Template_Version__c candidate : versions) {
+                if (candidate.Id == v.Id) {
+                    returnedVersion = candidate;
+                    break;
+                }
+            }
+            System.assertNotEquals(null, returnedVersion, 'Should return the correct version');
+            System.assertEquals('Legal', returnedVersion.Page_Size__c, 'Version page size snapshot must be returned');
+            System.assertEquals(
+                'Landscape',
+                returnedVersion.Page_Orientation__c,
+                'Version orientation snapshot must be returned'
+            );
+            System.assertEquals(
+                'Custom',
+                returnedVersion.Page_Margins__c,
+                'Version page margins snapshot must be returned'
+            );
+            System.assertEquals(
+                '0.25,0.5,0.75,1.0',
+                returnedVersion.Custom_Margins__c,
+                'Version custom margins snapshot must be returned'
+            );
         }
     }
 
@@ -1281,6 +1313,49 @@ private class DocGenControllerTests {
         }
     }
 
+    @IsTest
+    static void testActivateVersionPreservesBaseObjectForHistoricalBlankSnapshot() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+            DocGen_Template_Version__c active = new DocGen_Template_Version__c(
+                Template__c = tpl.Id,
+                Is_Active__c = true,
+                Type__c = 'Canvas',
+                Base_Object_API__c = 'Account',
+                Query_Config__c = 'Name'
+            );
+            DocGen_Template_Version__c historical = new DocGen_Template_Version__c(
+                Template__c = tpl.Id,
+                Is_Active__c = false,
+                Type__c = 'Canvas',
+                Query_Config__c = 'Name'
+            );
+            insert new List<DocGen_Template_Version__c>{ active, historical };
+
+            Test.startTest();
+            DocGenController.activateVersion(historical.Id);
+            Test.stopTest();
+
+            DocGen_Template__c restored = [
+                SELECT Base_Object_API__c
+                FROM DocGen_Template__c
+                WHERE Id = :tpl.Id
+            ];
+            System.assertEquals(
+                'Account',
+                restored.Base_Object_API__c,
+                'Activating an old version with no base-object snapshot must preserve the template value'
+            );
+            DocGen_Template_Version__c restoredVersion = [
+                SELECT Is_Active__c
+                FROM DocGen_Template_Version__c
+                WHERE Id = :historical.Id
+            ];
+            System.assertEquals(true, restoredVersion.Is_Active__c, 'The historical version should be active');
+        }
+    }
+
     // -----------------------------------------------------------------------
     // saveTemplate — with Is_Default__c flag
     // -----------------------------------------------------------------------
@@ -1830,6 +1905,144 @@ private class DocGenControllerTests {
     // -----------------------------------------------------------------------
     // getAllTemplates — with ContentDocumentLink subquery
     // -----------------------------------------------------------------------
+    @IsTest
+    static void testSaveTemplateVersionInheritsPageSetupWhenFieldsOmitted() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            DocGen_Template__c tpl = new DocGen_Template__c(
+                Name = 'Template Page Setup Snapshot',
+                Type__c = 'Word',
+                Output_Format__c = 'PDF',
+                Base_Object_API__c = 'Account',
+                Query_Config__c = 'Name',
+                Page_Size__c = 'Legal',
+                Page_Orientation__c = 'Landscape',
+                Page_Margins__c = 'Custom',
+                Custom_Margins__c = '0.25,0.5,0.75,1.0'
+            );
+            insert tpl;
+            insert new DocGen_Template_Version__c(
+                Template__c = tpl.Id,
+                Is_Active__c = true,
+                Type__c = 'Word',
+                Base_Object_API__c = 'Account',
+                Page_Size__c = 'A4',
+                Page_Orientation__c = 'Portrait'
+            );
+
+            Map<String, Object> fields = new Map<String, Object>{
+                'Id' => tpl.Id,
+                'Name' => tpl.Name,
+                'Category__c' => null,
+                'Type__c' => 'Word',
+                'Output_Format__c' => 'PDF',
+                'Base_Object_API__c' => 'Account',
+                'Description__c' => null,
+                'Query_Config__c' => 'Name',
+                'Test_Record_Id__c' => null,
+                'Document_Title_Format__c' => null
+            };
+
+            Test.startTest();
+            Map<String, Object> result = DocGenController.saveTemplate(fields, true, null);
+            Test.stopTest();
+
+            DocGen_Template_Version__c created = [
+                SELECT Page_Size__c, Page_Orientation__c, Page_Margins__c, Custom_Margins__c
+                FROM DocGen_Template_Version__c
+                WHERE Id = :(Id) result.get('createdVersionId')
+                LIMIT 1
+            ];
+            System.assertEquals(
+                'A4',
+                created.Page_Size__c,
+                'Omitted page size must inherit the previous active version'
+            );
+            System.assertEquals('Portrait', created.Page_Orientation__c, 'Omitted orientation must inherit');
+            System.assertEquals('Custom', created.Page_Margins__c, 'Omitted margins mode must inherit');
+            System.assertEquals('0.25,0.5,0.75,1.0', created.Custom_Margins__c, 'Omitted custom margins must inherit');
+
+            DocGen_Template_Version__c previous = [
+                SELECT Page_Size__c, Page_Orientation__c, Is_Active__c
+                FROM DocGen_Template_Version__c
+                WHERE Template__c = :tpl.Id AND Page_Size__c = 'A4'
+                LIMIT 1
+            ];
+            System.assertEquals('A4', previous.Page_Size__c, 'Previous version keeps its original page size');
+            System.assertEquals(
+                'Portrait',
+                previous.Page_Orientation__c,
+                'Previous version keeps its original orientation'
+            );
+            System.assertEquals(false, previous.Is_Active__c, 'Previous version is deactivated but not rewritten');
+        }
+    }
+
+    @IsTest
+    static void testSaveTemplateVersionUsesExplicitPageSetupChange() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            DocGen_Template__c tpl = new DocGen_Template__c(
+                Name = 'Template Page Setup Manual Change',
+                Type__c = 'Word',
+                Output_Format__c = 'PDF',
+                Base_Object_API__c = 'Account',
+                Query_Config__c = 'Name',
+                Page_Size__c = 'A4',
+                Page_Orientation__c = 'Portrait',
+                Page_Margins__c = 'Default'
+            );
+            insert tpl;
+            insert new DocGen_Template_Version__c(
+                Template__c = tpl.Id,
+                Is_Active__c = true,
+                Type__c = 'Word',
+                Base_Object_API__c = 'Account',
+                Page_Size__c = 'A4',
+                Page_Orientation__c = 'Portrait',
+                Page_Margins__c = 'Default'
+            );
+
+            Map<String, Object> fields = new Map<String, Object>{
+                'Id' => tpl.Id,
+                'Name' => tpl.Name,
+                'Category__c' => null,
+                'Type__c' => 'Word',
+                'Output_Format__c' => 'PDF',
+                'Base_Object_API__c' => 'Account',
+                'Description__c' => null,
+                'Query_Config__c' => 'Name',
+                'Test_Record_Id__c' => null,
+                'Document_Title_Format__c' => null,
+                'Page_Size__c' => 'Legal',
+                'Page_Orientation__c' => 'Landscape',
+                'Page_Margins__c' => 'Default'
+            };
+
+            Test.startTest();
+            Map<String, Object> result = DocGenController.saveTemplate(fields, true, null);
+            Test.stopTest();
+
+            DocGen_Template_Version__c created = [
+                SELECT Page_Size__c, Page_Orientation__c, Page_Margins__c
+                FROM DocGen_Template_Version__c
+                WHERE Id = :(Id) result.get('createdVersionId')
+                LIMIT 1
+            ];
+            System.assertEquals('Legal', created.Page_Size__c, 'Manual page size change must become the new snapshot');
+            System.assertEquals(
+                'Landscape',
+                created.Page_Orientation__c,
+                'Manual orientation change must become the new snapshot'
+            );
+            System.assertEquals(
+                'Default',
+                created.Page_Margins__c,
+                'Manual margins value must become the new snapshot'
+            );
+        }
+    }
+
     @IsTest
     static void testGetAllTemplatesWithFile() {
         User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
@@ -4806,6 +5019,9 @@ private class DocGenControllerTests {
             tpl.API_Name__c = 'Clone_Source';
             tpl.Is_Active__c = true;
             tpl.Default_Email_Message__c = 'Please sign.';
+            tpl.Default_Signing_Order__c = 'Sequential';
+            tpl.Default_Signed_Title__c = '{Name} Agreement';
+            tpl.Default_Signature_Expiry_Days__c = 14;
             update tpl;
 
             ContentVersion cv = new ContentVersion(
@@ -4833,7 +5049,15 @@ private class DocGenControllerTests {
             System.assertNotEquals(null, cloneId, 'Clone should return the new template Id');
             System.assertNotEquals(tpl.Id, cloneId, 'Clone must be a new record');
             DocGen_Template__c copy = [
-                SELECT Name, Is_Active__c, Is_Default__c, API_Name__c, Default_Email_Message__c
+                SELECT
+                    Name,
+                    Is_Active__c,
+                    Is_Default__c,
+                    API_Name__c,
+                    Default_Email_Message__c,
+                    Default_Signing_Order__c,
+                    Default_Signed_Title__c,
+                    Default_Signature_Expiry_Days__c
                 FROM DocGen_Template__c
                 WHERE Id = :cloneId
             ];
@@ -4842,6 +5066,9 @@ private class DocGenControllerTests {
             System.assertEquals(false, copy.Is_Default__c, 'Clone must not steal the object default');
             System.assertNotEquals('Clone_Source', copy.API_Name__c, 'Clone must not reuse the unique API Name');
             System.assertEquals('Please sign.', copy.Default_Email_Message__c, 'Newer fields must survive the clone');
+            System.assertEquals('Sequential', copy.Default_Signing_Order__c);
+            System.assertEquals('{Name} Agreement', copy.Default_Signed_Title__c);
+            System.assertEquals(14, copy.Default_Signature_Expiry_Days__c);
             List<DocGen_Template_Version__c> cloneVers = [
                 SELECT Content_Version_Id__c, Is_Active__c
                 FROM DocGen_Template_Version__c
@@ -6583,6 +6810,125 @@ private class DocGenControllerTests {
             }
             Test.stopTest();
             System.assert(threw, 'Low-priv user must not be able to clear arbitrary watermark fields');
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // getWatermarkSource / getWatermarkOpacity — #313 read endpoints
+    // -----------------------------------------------------------------------
+
+    @IsTest
+    static void testGetWatermarkOpacity_readsBakedPercentFromFileName() {
+        User admin = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(admin) {
+            DocGen_Template_Version__c ver = TestDataFactory.getTestTemplateVersion();
+            String pngB64 = EncodingUtil.base64Encode(Blob.valueOf('PNG'));
+
+            Test.startTest();
+            DocGenController.saveWatermarkImage(ver.Id, 'watermark-p50.png', pngB64, pngB64);
+            Integer pct = DocGenController.getWatermarkOpacity(ver.Id);
+            Test.stopTest();
+
+            System.assertEquals(50, pct, 'Opacity must come back from the encoded file name');
+        }
+    }
+
+    @IsTest
+    static void testGetWatermarkOpacity_nullWhenNoPercentEncoded() {
+        User admin = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(admin) {
+            DocGen_Template_Version__c ver = TestDataFactory.getTestTemplateVersion();
+            String pngB64 = EncodingUtil.base64Encode(Blob.valueOf('PNG'));
+
+            Test.startTest();
+            DocGenController.saveWatermarkImage(ver.Id, 'legacy-logo.png', pngB64, null);
+            Integer pct = DocGenController.getWatermarkOpacity(ver.Id);
+            Test.stopTest();
+
+            System.assertEquals(null, pct, 'A watermark with no encoded percent reports null, not a guess');
+        }
+    }
+
+    @IsTest
+    static void testGetWatermarkSource_roundtripsTheOriginal() {
+        User admin = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(admin) {
+            DocGen_Template_Version__c ver = TestDataFactory.getTestTemplateVersion();
+            String washed = EncodingUtil.base64Encode(Blob.valueOf('WASHED'));
+            String original = EncodingUtil.base64Encode(Blob.valueOf('ORIGINAL'));
+
+            Test.startTest();
+            DocGenController.saveWatermarkImage(ver.Id, 'watermark-p30.png', washed, original);
+            String back = DocGenController.getWatermarkSource(ver.Id);
+            Test.stopTest();
+
+            System.assertEquals(original, back, 'getWatermarkSource must return the unbaked original, not the wash');
+        }
+    }
+
+    @IsTest
+    static void testGetWatermarkSource_unauthorizedAccessDenied() {
+        DocGen_Template_Version__c ver = TestDataFactory.getTestTemplateVersion();
+        Id targetId = ver.Id;
+
+        User low = buildLowPrivUser();
+        System.runAs(low) {
+            Test.startTest();
+            Boolean threw = false;
+            try {
+                DocGenController.getWatermarkSource(targetId);
+            } catch (AuraHandledException e) {
+                threw = true;
+            }
+            Test.stopTest();
+            System.assert(threw, 'Low-priv user must not read another template version watermark source by Id');
+        }
+    }
+
+    @IsTest
+    static void testGetWatermarkOpacity_unauthorizedAccessDenied() {
+        DocGen_Template_Version__c ver = TestDataFactory.getTestTemplateVersion();
+        Id targetId = ver.Id;
+
+        User low = buildLowPrivUser();
+        System.runAs(low) {
+            Test.startTest();
+            Boolean threw = false;
+            try {
+                DocGenController.getWatermarkOpacity(targetId);
+            } catch (AuraHandledException e) {
+                threw = true;
+            }
+            Test.stopTest();
+            System.assert(threw, 'Low-priv user must not probe another template version watermark opacity by Id');
+        }
+    }
+
+    @IsTest
+    static void testSaveWatermarkImage_purgesPriorSourceAndImage() {
+        User admin = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(admin) {
+            DocGen_Template_Version__c ver = TestDataFactory.getTestTemplateVersion();
+            String b64 = EncodingUtil.base64Encode(Blob.valueOf('PNG'));
+
+            Test.startTest();
+            DocGenController.saveWatermarkImage(ver.Id, 'watermark-p30.png', b64, b64);
+            DocGenController.saveWatermarkImage(ver.Id, 'watermark-p50.png', b64, b64);
+            DocGenController.saveWatermarkImage(ver.Id, 'watermark-p15.png', b64, b64);
+            Test.stopTest();
+
+            Integer washed = [
+                SELECT COUNT()
+                FROM ContentVersion
+                WHERE Title = :('docgen_watermark_' + ver.Id) AND IsLatest = TRUE
+            ];
+            Integer sources = [
+                SELECT COUNT()
+                FROM ContentVersion
+                WHERE Title = :('docgen_watermark_src_' + ver.Id) AND IsLatest = TRUE
+            ];
+            System.assertEquals(1, washed, 'Three opacity changes must leave exactly one baked image');
+            System.assertEquals(1, sources, 'Three opacity changes must leave exactly one retained source');
         }
     }
 

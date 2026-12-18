@@ -232,6 +232,67 @@
                     </div>
                 </div>
 
+                <!-- ===== DECLINE TO SIGN (#367) ===== -->
+                <div class="slds-section slds-is-open slds-m-top_medium">
+                    <h3 class="slds-section__title slds-theme_shade slds-p-around_x-small">
+                        <span class="slds-text-title_caps">Decline to Sign</span>
+                    </h3>
+                    <div class="slds-section__content slds-p-top_small">
+                        <lightning-input
+                            type="toggle"
+                            label="Hide Decline Button"
+                            checked={hideDecline}
+                            onchange={handleHideDeclineChange}
+                            message-toggle-active="Decline is hidden on every signing page"
+                            message-toggle-inactive="Signers can decline instead of signing"
+                            field-level-help="Off by default — the Decline button shows on every signing page. Turn this on to hide it everywhere, e.g. for formal or binding documents. An individual template can also hide Decline just for itself."
+                        >
+                        </lightning-input>
+                    </div>
+                </div>
+
+                <div class="slds-section slds-is-open slds-m-top_medium">
+                    <h3 class="slds-section__title slds-theme_shade slds-p-around_x-small">
+                        <span class="slds-text-title_caps">Signature Input Method</span>
+                    </h3>
+                    <div class="slds-section__content slds-p-top_small">
+                        <lightning-input
+                            type="toggle"
+                            label="Allow Typed Signatures Only"
+                            checked={typeOnly}
+                            onchange={handleTypeOnlyChange}
+                            message-toggle-active="Drawing is disabled"
+                            message-toggle-inactive="Draw or type by default"
+                            field-level-help="Require typed signatures and initials on every signing page and hide the drawing pad. When off, individual templates can still disable drawing."
+                        ></lightning-input>
+                    </div>
+                </div>
+
+                <!-- ===== CONSENT TEXT (#719) ===== -->
+                <div class="slds-section slds-is-open slds-m-top_medium">
+                    <h3 class="slds-section__title slds-theme_shade slds-p-around_x-small">
+                        <span class="slds-text-title_caps">Signer Consent Text</span>
+                    </h3>
+                    <div class="slds-section__content slds-p-top_small">
+                        <lightning-textarea
+                            label="Default Consent Text"
+                            value={consentText}
+                            onchange={handleConsentTextChange}
+                            max-length={consentMaxLength}
+                            placeholder={consentBuiltIn}
+                            disabled={consentReadOnly}
+                            field-level-help="The sentence signers agree to next to the consent checkbox, for every template that has no Signer Consent Text of its own. Shown as plain text. Leave blank to use Portwood's built-in sentence, shown here in grey."
+                        ></lightning-textarea>
+                        <template if:true={consentReadOnly}>
+                            <p class="slds-text-body_small slds-text-color_weak slds-m-top_x-small">
+                                Saving the consent text needs the Customize Application permission. An administrator can
+                                also edit it in Setup &gt; Custom Metadata Types &gt; Portwood Signature Consent &gt;
+                                Org_Default.
+                            </p>
+                        </template>
+                    </div>
+                </div>
+
                 <!-- Save feedback -->
                 <template if:true={saveMessage}>
                     <div class={saveMessageClass}>{saveMessage}</div>
