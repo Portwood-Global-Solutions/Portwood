@@ -1672,6 +1672,7 @@
             "summary": "Implement both interface methods and supply fields, parent maps, and repeated rows.",
             "sources": [
                 "force-app/main/default/classes/DocGenDataProvider.cls",
+                "force-app/main/default/classes/DocGenDataRetriever.cls",
                 "docs/knowledgebase/examples/apex/KBAccountProvider.cls"
             ],
             "related": ["custom-data", "apex-generation", "tag-loops"],
