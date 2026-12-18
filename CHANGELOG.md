@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Document generation, signatures and email templates no longer need Content Deliveries
+  and Public Links (#384).** Orgs that turn this setting off for security lose the
+  `ContentDistribution` object, and Portwood's Apex then failed to compile, so Flow reported
+  "No Apex action available" for **Generate Document**. These classes now check whether the
+  feature is available before using it. With it off, documents still generate, and public
+  preview and email logo links fall back to internal Salesforce file links or the stored
+  image URL.
+
 ## v3.67.0 — Signature request management, cancellable bulk jobs, and Excel accuracy
 
 Released 2026-12-18 · `04tVx000001HaOHIA0` (build 3.67.0-1) · ancestor 3.66.0-1 · 82% package coverage
