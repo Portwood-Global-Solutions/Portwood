@@ -58,6 +58,7 @@
         <members>DocGenChartRasterizerTest</members>
         <members>DocGenChartTagExpander</members>
         <members>DocGenChartTagExpanderTest</members>
+        <members>DocGenContentDistributionTest</members>
         <members>DocGenContentDocumentCleanupQueueable</members>
         <members>DocGenController</members>
         <members>DocGenControllerCoverageTest</members>
