@@ -448,7 +448,7 @@ private class DocGenSignatureServiceCoverageTest {
         System.assert(html.contains('electronically signed using Acme Signing.'), 'Company name from settings');
         System.assert(
             html.contains(
-                'Verify this document at: https://portwood-test.my.site.com/apex/DocGenVerify?token=' + reqToken
+                'Verify this document at: https://portwood-test.my.site.com' + verifyPagePath() + '?token=' + reqToken
             ),
             'Verify link must use the normalized site URL and the request secure token: ' + html
         );
@@ -618,13 +618,23 @@ private class DocGenSignatureServiceCoverageTest {
         System.assert(message.contains('Insufficient access to read'), 'CRUD guard message expected: ' + message);
     }
 
+    // The verify page carries the package namespace in an installed org
+    // (/apex/portwoodglobal__DocGenVerify) and none in an unnamespaced one. Read the
+    // prefix from an object's API name, independently of the code under test.
+    private static String verifyPagePath() {
+        String prefix = DocGen_Signature_Request__c.sObjectType.getDescribe()
+            .getName()
+            .removeEnd('DocGen_Signature_Request__c');
+        return '/apex/' + prefix + 'DocGenVerify';
+    }
+
     @IsTest
     static void buildVerifyUrlRejectsUnsafeInputs() {
         DocGen_Signature_Request__c req = insertRequest(null, null, 'Sent');
         String reqToken = [SELECT Secure_Token__c FROM DocGen_Signature_Request__c WHERE Id = :req.Id].Secure_Token__c;
 
         System.assertEquals(
-            'https://verify.example.test/apex/DocGenVerify?token=' + reqToken,
+            'https://verify.example.test' + verifyPagePath() + '?token=' + reqToken,
             DocGenSignatureService.buildVerifyUrl(req.Id, 'verify.example.test/'),
             'Scheme-less site URL is normalized to https and trailing slash removed'
         );
