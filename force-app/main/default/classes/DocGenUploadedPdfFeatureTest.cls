@@ -198,7 +198,10 @@ private class DocGenUploadedPdfFeatureTest {
         System.assertEquals(true, init.isValid);
         System.assertEquals('Prepared Agreement', init.documentTitle);
         System.assertEquals(null, init.documentUrl, 'Original PDF must not acquire a public file distribution');
-        System.assertEquals(0, [SELECT COUNT() FROM ContentDistribution]);
+        // #384: dynamic so this class compiles with Content Deliveries off.
+        if (DocGenService.isContentDistributionAvailable()) {
+            System.assertEquals(0, Database.countQuery('SELECT COUNT() FROM ContentDistribution'));
+        }
         System.assertEquals(false, DocGenSignatureController.validateToken(people[1].Secure_Token__c).isValid);
         System.assertEquals(
             'Prepared Agreement',

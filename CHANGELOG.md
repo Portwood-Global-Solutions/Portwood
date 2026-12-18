@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Portwood no longer needs Content Deliveries and Public Links (#384).** Orgs that turn
+  this setting off for security lose the `ContentDistribution` object, and Portwood's Apex
+  then failed to compile: installs and upgrades failed, and Flow reported "No Apex action
+  available" for **Generate Document**. Portwood now checks whether the feature is available
+  before using it, so it installs, upgrades and generates documents with the setting off.
+  Public preview and email logo links then fall back to internal Salesforce file links or
+  the stored image URL, and the font library lists fonts without browser previews.
+
 ## v3.67.0 — Signature request management, cancellable bulk jobs, and Excel accuracy
 
 Released 2026-12-18 · `04tVx000001HaOHIA0` (build 3.67.0-1) · ancestor 3.66.0-1 · 82% package coverage

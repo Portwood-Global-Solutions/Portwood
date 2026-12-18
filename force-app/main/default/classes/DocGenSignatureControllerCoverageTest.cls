@@ -259,13 +259,18 @@ private class DocGenSignatureControllerCoverageTest {
             first.templateBase64 != null && first.templateBase64.contains('Legacy Body Text'),
             'DOCX body should be converted to HTML: ' + first.templateBase64
         );
-        System.assertNotEquals(null, first.documentUrl, 'First validation creates a public preview link');
         System.assertEquals(first.documentUrl, second.documentUrl, 'Existing distribution must be reused');
-        System.assertEquals(
-            1,
-            [SELECT COUNT() FROM ContentDistribution WHERE ContentVersionId = :source.Id],
-            'No duplicate distribution created'
-        );
+        // #384: dynamic so this class compiles with Content Deliveries off, where no
+        // public preview link can be created.
+        if (DocGenService.isContentDistributionAvailable()) {
+            System.assertNotEquals(null, first.documentUrl, 'First validation creates a public preview link');
+            Id sourceId = source.Id;
+            System.assertEquals(
+                1,
+                Database.countQuery('SELECT COUNT() FROM ContentDistribution WHERE ContentVersionId = :sourceId'),
+                'No duplicate distribution created'
+            );
+        }
     }
 
     @IsTest

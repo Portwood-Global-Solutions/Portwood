@@ -332,15 +332,13 @@ global with sharing class DocGenEmailTemplateService {
             ]; // NOPMD ApexCRUDViolation - package-internal custom object; CRUD controlled by Portwood permission sets
         }
 
-        private List<ContentDistribution> readDistributionByCv(Id cvId) {
+        // #384: dynamic — a static ContentDistribution reference stops this class
+        // compiling in orgs with Content Deliveries and Public Links disabled.
+        private List<SObject> readDistributionByCv(Id cvId) {
             /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-            return [
-                SELECT ContentDownloadUrl
-                FROM ContentDistribution
-                WHERE ContentVersionId = :cvId
-                WITH SYSTEM_MODE
-                LIMIT 1
-            ];
+            return Database.query(
+                'SELECT ContentDownloadUrl FROM ContentDistribution WHERE ContentVersionId = :cvId WITH SYSTEM_MODE LIMIT 1'
+            );
         }
     }
 
@@ -681,12 +679,15 @@ global with sharing class DocGenEmailTemplateService {
             if (cvId == null) {
                 return null;
             }
+            if (!DocGenService.isContentDistributionAvailable()) {
+                return null; // #384: deliveries disabled — caller falls back to the stored URL
+            }
             DocGenFlsGuard.advisoryAssertAccessible(
-                ContentDistribution.sObjectType,
+                DocGenService.contentDistributionType(),
                 new Set<String>{ 'ContentDownloadUrl', 'ContentVersionId' }
             );
-            List<ContentDistribution> dists = new TemplateReader().readDistributionByCv(cvId);
-            return dists.isEmpty() ? null : dists[0].ContentDownloadUrl;
+            List<SObject> dists = new TemplateReader().readDistributionByCv(cvId);
+            return dists.isEmpty() ? null : (String) dists[0].get('ContentDownloadUrl');
         } catch (Exception e) {
             System.debug(LoggingLevel.WARN, 'Portwood: logo asset resolution fell back to URL: ' + e.getMessage());
             return null;
