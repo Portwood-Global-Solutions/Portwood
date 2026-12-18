@@ -4891,6 +4891,18 @@ Map<String, Object> data = new Map<String, Object>{
 
 Inside the loop, `Name` is the Contact's key. Include parent paths and list field paths in `getFieldNames()` so an author can discover them. Keep shape and casing stable as your provider evolves.
 
+#### Return dates as Date values
+
+Put calendar dates in the map as Apex `Date` values, at any level: root, nested map, or loop row. Portwood converts each one to a `yyyy-MM-dd` value as it reads the provider, the same form a Date field queried from a record takes. A tag such as `{ExpiryDate:MM/dd/yyyy}` then prints the provider's own day for every user, in any time zone.
+
+| Value in the map | Prints as                                                             |
+| ---------------- | --------------------------------------------------------------------- |
+| `Date`           | The same calendar day for everyone; a format suffix applies           |
+| `Datetime`       | A moment in time, shown in the running user's time zone               |
+| `String`         | As written. A `yyyy-MM-dd` string is treated as a date, like a `Date` |
+
+Return a `Datetime` only when the time of day matters. Midnight GMT is the evening before in the Americas, so a `Datetime` used for a date shows the wrong day there. In a fillable PDF template, a provider `Date` fills its field as `yyyy-MM-dd`, as a record Date field does.
+
 #### 3. Bind the template
 
 Choose **Apex Class (Data Provider)** as its data source and enter `KBAccountProvider`, or set the equivalent Query Config:
