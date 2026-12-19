@@ -1929,12 +1929,16 @@ public without sharing class DocGenSignatureService {
                 );
                 /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
                 Database.insert(new List<DocGen_Signature_Audit__c>{ errAudit }, false, AccessLevel.SYSTEM_MODE);
+                // Reset the status on a fresh record. `req` may already carry the completion
+                // fields (Signed, protected document, cleared snapshot) from an update that was
+                // rejected; writing them again with Viewed was rejected too and left the
+                // request stuck In Progress.
                 // CxSAST: FLS enforced by Portwood permission sets; package-internal custom objects
-                req.Status__c = 'Viewed';
+                DocGen_Signature_Request__c reset = new DocGen_Signature_Request__c(Id = req.Id, Status__c = 'Viewed');
                 // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Update").
-                DocGenFlsGuard.assertUpdateable(req, new Set<String>{ 'Status__c' });
+                DocGenFlsGuard.assertUpdateable(reset, new Set<String>{ 'Status__c' });
                 /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-                Database.update(req, false, AccessLevel.SYSTEM_MODE);
+                Database.update(reset, false, AccessLevel.SYSTEM_MODE);
             } finally {
                 // resolveFormFields is process-static — always reset so a later
                 // send-time merge in this transaction never resolves {?key} early.
