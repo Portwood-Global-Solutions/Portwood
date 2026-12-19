@@ -5677,19 +5677,32 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                                 ? dateTrimmed.substring(dateTrimmed.indexOf(':') + 1).trim()
                                 : UserInfo.getLocale();
                             String pattern = getLocaleDatePattern(dateLocale);
-                            DateTime dt = val instanceof DateTime
-                                ? (DateTime) val
-                                : DateTime.newInstance((Date) val, Time.newInstance(0, 0, 0, 0));
-                            strVal = dateOnlyGmt ? dt.formatGmt(pattern) : dt.format(pattern);
+                            // #670: In Apex, Date instanceof DateTime is true, but DateTime instanceof
+                            // Date is false. Test instanceof Date first to catch a plain Date value
+                            // before the DateTime branch grabs it.
+                            DateTime dt;
+                            Boolean isDateOnly;
+                            if (val instanceof Date) {
+                                Date dv = (Date) val;
+                                dt = DateTime.newInstanceGmt(dv.year(), dv.month(), dv.day(), 0, 0, 0);
+                                isDateOnly = true;
+                            } else {
+                                dt = (DateTime) val;
+                                isDateOnly = dateOnlyGmt;
+                            }
+                            strVal = isDateOnly ? dt.formatGmt(pattern) : dt.format(pattern);
                         } else if (dateFormat != null && dateFormat.toLowerCase().trim() == 'label') {
                             strVal = resolvePicklistLabel(data, fieldName, val);
+                        } else if (dateFormat != null && val instanceof Date) {
+                            // #670: plain Date — format in GMT so the day never shifts by user timezone.
+                            // (In Apex, Date instanceof DateTime is true; test Date before DateTime.)
+                            Date dv = (Date) val;
+                            DateTime dt = DateTime.newInstanceGmt(dv.year(), dv.month(), dv.day(), 0, 0, 0);
+                            strVal = dt.formatGmt(dateFormat);
                         } else if (dateFormat != null && val instanceof DateTime) {
                             strVal = dateOnlyGmt
                                 ? ((DateTime) val).formatGmt(dateFormat)
                                 : ((DateTime) val).format(dateFormat);
-                        } else if (dateFormat != null && val instanceof Date) {
-                            DateTime dt = DateTime.newInstance((Date) val, Time.newInstance(0, 0, 0, 0));
-                            strVal = dt.format(dateFormat);
                         } else if (dateFormat != null && dateFormat.toLowerCase().trim() == 'checkbox') {
                             // {IsActive:checkbox} → [X] or [ ]
                             // Uses ASCII representation for universal font compatibility in PDF/DOCX
@@ -13332,15 +13345,26 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 } else if (dateFormat != null && dateFormat.toLowerCase().trim() == 'label') {
                     strVal = resolvePicklistLabel(data, fieldName, val);
                 } else if (dateFormat != null && (val instanceof DateTime || val instanceof Date)) {
-                    DateTime dt = val instanceof DateTime
-                        ? (DateTime) val
-                        : DateTime.newInstance((Date) val, Time.newInstance(0, 0, 0, 0));
+                    // #670: In Apex, Date instanceof DateTime is true, but DateTime instanceof
+                    // Date is false. Test instanceof Date first to identify a plain Date value.
+                    DateTime dt;
+                    Boolean isDateOnly;
+                    if (val instanceof Date) {
+                        Date dv = (Date) val;
+                        dt = DateTime.newInstanceGmt(dv.year(), dv.month(), dv.day(), 0, 0, 0);
+                        isDateOnly = true;
+                    } else {
+                        dt = (DateTime) val;
+                        isDateOnly = false;
+                    }
                     if (dateFormat.toLowerCase().startsWith('date')) {
                         // {Field:date} or {Field:date:locale}
                         String dateLocale = dateFormat.contains(':')
                             ? dateFormat.substring(dateFormat.indexOf(':') + 1).trim()
                             : UserInfo.getLocale();
-                        strVal = dt.format(getLocaleDatePattern(dateLocale));
+                        strVal = isDateOnly
+                            ? dt.formatGmt(getLocaleDatePattern(dateLocale))
+                            : dt.format(getLocaleDatePattern(dateLocale));
                     } else {
                         // Forgive the common US-date convention: in Java SimpleDateFormat
                         // uppercase D = day-of-YEAR and uppercase Y = week-YEAR, so an
@@ -13351,7 +13375,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                             .replace('YY', 'yy')
                             .replace('DD', 'dd')
                             .replace('D', 'd');
-                        strVal = dt.format(fmt);
+                        strVal = isDateOnly ? dt.formatGmt(fmt) : dt.format(fmt);
                     }
                 } else if (dateFormat != null && isNumericFormat(dateFormat)) {
                     strVal = formatNumber(val, dateFormat, data);
