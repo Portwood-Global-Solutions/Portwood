@@ -1,15 +1,15 @@
 {
   "packageDirectories": [
     {
-      "versionName": "v3.67.0 — Signature request management, cancellable bulk jobs, Excel accuracy",
-      "versionNumber": "3.67.0.NEXT",
+      "versionName": "v3.68.0 — Large-document reliability and typed-name signing",
+      "versionNumber": "3.68.0.NEXT",
       "path": "force-app",
       "default": true,
       "definitionFile": "config/build-def.json",
       "postInstallScript": "DocGenEmailTemplateInstall",
       "package": "Portwood",
-      "ancestorId": "04tVx000001GPRhIAO",
-      "versionDescription": "See and manage signature requests on the record, correct a signer's email without starting over, cancel bulk jobs, keep each record's file when merging in the browser, and generate larger Excel and PowerPoint files with real dates, checkboxes and totals."
+      "ancestorId": "04tVx000001HaOHIA0",
+      "versionDescription": "Large PDFs, Word documents converted to PDF, and documents sent for signature now generate reliably at a megabyte of content and more. Typed-name signatures complete again, and a dollar sign or backslash in a signed value prints exactly as typed."
     },
     {
       "versionName": "v1.1.0 — No installation key",
