@@ -3523,15 +3523,69 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     /**
      * Prefixes root-relative URLs (src="/…", href="/…", url(/…)) with baseUrl.
      * Protocol-relative (//host), absolute, data: and fragment URLs are left alone.
+     *
+     * #760 — scans with indexOf rather than replaceAll: this runs over the whole merged
+     * document, and a regex over about a megabyte of input stops with an uncatchable
+     * "Regex too complicated". Matches what the two patterns
+     * `(?i)\b(?:src|href)\s*=\s*["']/(?!/)` and `(?i)url\(\s*["']?/(?!/)` matched.
      */
     @TestVisible
     private static String absolutizeSalesforceUrls(String html, String baseUrl) {
         if (String.isBlank(html) || String.isBlank(baseUrl)) {
             return html;
         }
-        String base = Matcher.quoteReplacement(baseUrl.removeEnd('/'));
-        String result = html.replaceAll('(?i)(\\b(?:src|href)\\s*=\\s*["\'])/(?!/)', '$1' + base + '/');
-        return result.replaceAll('(?i)(url\\(\\s*["\']?)/(?!/)', '$1' + base + '/');
+        String base = baseUrl.removeEnd('/');
+        List<String> parts = new List<String>();
+        Integer last = 0;
+        Integer slash = html.indexOf('/');
+        while (slash >= 0) {
+            Boolean doubled = slash + 1 < html.length() && html.charAt(slash + 1) == 47;
+            if (!doubled && startsRootRelativeUrl(html, slash)) {
+                parts.add(html.substring(last, slash));
+                parts.add(base);
+                last = slash;
+            }
+            slash = html.indexOf('/', doubled ? slash + 2 : slash + 1);
+        }
+        if (parts.isEmpty()) {
+            return html;
+        }
+        parts.add(html.substring(last));
+        return String.join(parts, '');
+    }
+
+    /** True when the slash at `slash` opens a src="/…", href='/…' or url(/…) value. */
+    private static Boolean startsRootRelativeUrl(String html, Integer slash) {
+        Integer before = slash - 1;
+        if (before < 0) {
+            return false;
+        }
+        Integer c = html.charAt(before);
+        Boolean quoted = c == 34 || c == 39;
+        // url(  ["']?  /
+        Integer paren = skipRegexWhitespaceBack(html, quoted ? before - 1 : before);
+        if (paren >= 3 && html.charAt(paren) == 40 && html.substring(paren - 3, paren).equalsIgnoreCase('url')) {
+            return true;
+        }
+        if (!quoted) {
+            return false;
+        }
+        // \b(src|href)  =  ["']  /
+        Integer equalsAt = skipRegexWhitespaceBack(html, before - 1);
+        if (equalsAt < 0 || html.charAt(equalsAt) != 61) {
+            return false;
+        }
+        Integer nameEnd = skipRegexWhitespaceBack(html, equalsAt - 1);
+        return endsWithWord(html, nameEnd, 'src') || endsWithWord(html, nameEnd, 'href');
+    }
+
+    /** True when `word` (any case) ends at lastIndex and starts at a regex word boundary. */
+    private static Boolean endsWithWord(String text, Integer lastIndex, String word) {
+        Integer start = lastIndex - word.length() + 1;
+        if (start < 0 || !text.substring(start, lastIndex + 1).equalsIgnoreCase(word)) {
+            return false;
+        }
+        return start == 0 || !isRegexWordChar(text.charAt(start - 1));
     }
 
     /**
@@ -14932,7 +14986,11 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         if (!needsWrap)
             return s;
 
-        String out = '';
+        // #760 — markup and plain text are copied in ranges and joined once. Appending one
+        // character at a time recopied the whole output on every step, so one non-Latin
+        // letter in a 500 KB statement cost more CPU than a synchronous request has.
+        List<String> parts = new List<String>();
+        Integer plainStart = 0; // start of the text not yet copied, when no run is open
         Integer i = 0;
         Integer runStart = -1;
         List<PdfGlyphStyle> styleStack = new List<PdfGlyphStyle>{ new PdfGlyphStyle('11pt', false) };
@@ -14941,58 +14999,46 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             if (cp == 60) {
                 // '<' — entering markup; close any open run first
                 if (runStart >= 0) {
-                    out +=
-                        '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' +
-                        s.substring(runStart, i) +
-                        '</span>';
+                    parts.add(unicodeFontRun(s.substring(runStart, i)));
                     runStart = -1;
+                    plainStart = i;
                 }
                 Integer tagEnd = s.indexOf('>', i);
                 if (tagEnd < 0) {
-                    out += s.substring(i, i + 1);
                     i++;
                     continue;
                 }
-                String tag = s.substring(i, tagEnd + 1);
-                updatePdfGlyphStyleStack(styleStack, tag);
-                out += tag;
+                updatePdfGlyphStyleStack(styleStack, s.substring(i, tagEnd + 1));
                 i = tagEnd + 1;
                 continue;
             }
             if (codepointNeedsPdfGlyphImage(cp)) {
                 if (runStart >= 0) {
-                    out +=
-                        '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' +
-                        s.substring(runStart, i) +
-                        '</span>';
+                    parts.add(unicodeFontRun(s.substring(runStart, i)));
                     runStart = -1;
+                } else {
+                    parts.add(s.substring(plainStart, i));
                 }
-                out += pdfGlyphImageHtml(cp, styleStack[styleStack.size() - 1]);
-            } else if (codepointNeedsUnicodeFont(cp)) {
-                if (runStart < 0)
+                parts.add(pdfGlyphImageHtml(cp, styleStack[styleStack.size() - 1]));
+                plainStart = i + 1;
+            } else if (codepointNeedsUnicodeFont(cp) || nextCodepointIsCombiningMark(s, i, len)) {
+                if (runStart < 0) {
+                    parts.add(s.substring(plainStart, i));
                     runStart = i;
-            } else if (nextCodepointIsCombiningMark(s, i, len)) {
-                if (runStart < 0)
-                    runStart = i;
-            } else {
-                if (runStart >= 0) {
-                    out +=
-                        '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' +
-                        s.substring(runStart, i) +
-                        '</span>';
-                    runStart = -1;
                 }
-                out += s.substring(i, i + 1);
+            } else if (runStart >= 0) {
+                parts.add(unicodeFontRun(s.substring(runStart, i)));
+                runStart = -1;
+                plainStart = i;
             }
             i++;
         }
-        if (runStart >= 0) {
-            out +=
-                '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' +
-                s.substring(runStart, len) +
-                '</span>';
-        }
-        return out;
+        parts.add(runStart >= 0 ? unicodeFontRun(s.substring(runStart, len)) : s.substring(plainStart, len));
+        return String.join(parts, '');
+    }
+
+    private static String unicodeFontRun(String text) {
+        return '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' + text + '</span>';
     }
 
     private static Boolean nextCodepointIsCombiningMark(String s, Integer i, Integer len) {
@@ -15435,20 +15481,51 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 s = s.replace(token, String.fromCharArray(new List<Integer>{ entityMap.get(name) }));
             }
         }
-        Matcher numeric = Pattern.compile('&#(x[0-9a-fA-F]+|[0-9]+);').matcher(s);
-        String out = '';
+        // #760 — this runs over the whole merged body, so it scans with indexOf rather
+        // than a regex: Apex stops a regex that reads about a megabyte of input with an
+        // uncatchable "Regex too complicated", and any `&amp;` in a large statement got
+        // here. Matches exactly what `&#(x[0-9a-fA-F]+|[0-9]+);` matched.
+        Integer at = s.indexOf('&#');
+        if (at == -1) {
+            return s;
+        }
+        Integer len = s.length();
+        List<String> parts = new List<String>();
         Integer last = 0;
-        while (numeric.find()) {
-            Integer cp = parseHtmlEntityCodepoint(numeric.group(1));
-            if (cp != null && codepointNeedsUnicodeFont(cp)) {
-                out += s.substring(last, numeric.start()) + String.fromCharArray(new List<Integer>{ cp });
-                last = numeric.end();
+        while (at != -1) {
+            Integer digitsStart = at + 2;
+            Boolean hex = digitsStart < len && s.charAt(digitsStart) == 120; // 'x'
+            Integer j = hex ? digitsStart + 1 : digitsStart;
+            while (j < len && (hex ? isHexDigit(s.charAt(j)) : isDecimalDigit(s.charAt(j)))) {
+                j++;
+            }
+            Integer firstDigit = hex ? digitsStart + 1 : digitsStart;
+            if (j > firstDigit && j < len && s.charAt(j) == 59) {
+                // ';'
+                Integer cp = parseHtmlEntityCodepoint(s.substring(digitsStart, j));
+                if (cp != null && codepointNeedsUnicodeFont(cp)) {
+                    parts.add(s.substring(last, at));
+                    parts.add(String.fromCharArray(new List<Integer>{ cp }));
+                    last = j + 1;
+                }
+                at = s.indexOf('&#', j + 1);
+            } else {
+                at = s.indexOf('&#', at + 1);
             }
         }
-        if (last > 0) {
-            s = out + s.substring(last);
+        if (last == 0) {
+            return s;
         }
-        return s;
+        parts.add(s.substring(last));
+        return String.join(parts, '');
+    }
+
+    private static Boolean isDecimalDigit(Integer c) {
+        return c >= 48 && c <= 57;
+    }
+
+    private static Boolean isHexDigit(Integer c) {
+        return isDecimalDigit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
     }
 
     private static Integer parseHtmlEntityCodepoint(String raw) {
@@ -15483,9 +15560,13 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     // alias of {TotalPages} because the designer's toolbar key suggested that name.
     // Only real braces match: an author who writes &#123;PageNumber&#125; in the body
     // is asking for the literal text (header/footer entities are decoded before merge).
-    private static final Pattern PAGE_COUNTER_TOKEN = Pattern.compile(
-        '(?i)\\{\\s*(PageNumber|TotalPages|PageTotal)\\s*\\}'
-    );
+    //
+    // #760 — found with indexOf, never a Pattern. These scans run over the whole merged
+    // body of every HTML and Canvas PDF, and Apex stops any regex that has to read about
+    // a megabyte of input with "Regex too complicated", a LimitException nothing can
+    // catch. A statement with a few thousand rows is that big.
+    // Index 0 is the page number; every other name is the page total.
+    private static final List<String> PAGE_COUNTER_NAMES = new List<String>{ 'PageNumber', 'TotalPages', 'PageTotal' };
     @TestVisible
     private static final String PAGE_NUMBER_CLASS = 'docgen-page-number';
     @TestVisible
@@ -15500,7 +15581,73 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     );
 
     private static Boolean hasPageCounterTokens(String html) {
-        return String.isNotBlank(html) && PAGE_COUNTER_TOKEN.matcher(html).find();
+        return String.isNotBlank(html) && mentionsPageCounter(html) && nextPageCounterToken(html, 0) != null;
+    }
+
+    /** Cheap first pass: most bodies never name a counter, so they skip the brace scan. */
+    private static Boolean mentionsPageCounter(String html) {
+        for (String name : PAGE_COUNTER_NAMES) {
+            if (html.containsIgnoreCase(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The next `{ name }` page-counter token at or after fromIndex, as
+     * {start, end (exclusive), index into PAGE_COUNTER_NAMES}, or null. Matches what
+     * the #683 pattern `(?i)\{\s*(PageNumber|TotalPages|PageTotal)\s*\}` matched.
+     */
+    private static List<Integer> nextPageCounterToken(String html, Integer fromIndex) {
+        Integer open = html.indexOf('{', fromIndex);
+        while (open >= 0) {
+            Integer nameStart = skipRegexWhitespace(html, open + 1);
+            for (Integer kind = 0; kind < PAGE_COUNTER_NAMES.size(); kind++) {
+                String name = PAGE_COUNTER_NAMES[kind];
+                Integer nameEnd = nameStart + name.length();
+                if (nameEnd <= html.length() && html.substring(nameStart, nameEnd).equalsIgnoreCase(name)) {
+                    Integer close = skipRegexWhitespace(html, nameEnd);
+                    if (close < html.length() && html.charAt(close) == 125) {
+                        return new List<Integer>{ open, close + 1, kind };
+                    }
+                }
+            }
+            open = html.indexOf('{', open + 1);
+        }
+        return null;
+    }
+
+    /** First index at or after i that is not regex `\s` whitespace (space, tab, LF, VT, FF, CR). */
+    @TestVisible
+    private static Integer skipRegexWhitespace(String text, Integer i) {
+        while (i < text.length()) {
+            Integer c = text.charAt(i);
+            if (c != 32 && (c < 9 || c > 13)) {
+                break;
+            }
+            i++;
+        }
+        return i;
+    }
+
+    /** Last index at or before i that is not regex `\s` whitespace; -1 when there is none. */
+    @TestVisible
+    private static Integer skipRegexWhitespaceBack(String text, Integer i) {
+        while (i >= 0) {
+            Integer c = text.charAt(i);
+            if (c != 32 && (c < 9 || c > 13)) {
+                break;
+            }
+            i--;
+        }
+        return i;
+    }
+
+    /** Regex `\w`: ASCII letters, digits and underscore. */
+    @TestVisible
+    private static Boolean isRegexWordChar(Integer c) {
+        return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
     }
 
     /** True when a counter band is plain text in simple wrappers — no images, tables or styling. */
@@ -15511,18 +15658,24 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     /** Replaces every page-counter token with the span its `:before` counter rule fills. */
     @TestVisible
     private static String toPageCounterSpans(String html) {
-        if (!hasPageCounterTokens(html)) {
+        if (String.isBlank(html) || !mentionsPageCounter(html)) {
             return html;
         }
-        Matcher m = PAGE_COUNTER_TOKEN.matcher(html);
-        String out = '';
+        List<String> parts = new List<String>();
         Integer last = 0;
-        while (m.find()) {
-            String cls = 'PageNumber'.equalsIgnoreCase(m.group(1)) ? PAGE_NUMBER_CLASS : TOTAL_PAGES_CLASS;
-            out += html.substring(last, m.start()) + '<span class="' + cls + '"></span>';
-            last = m.end();
+        List<Integer> token = nextPageCounterToken(html, 0);
+        while (token != null) {
+            String cls = token[2] == 0 ? PAGE_NUMBER_CLASS : TOTAL_PAGES_CLASS;
+            parts.add(html.substring(last, token[0]));
+            parts.add('<span class="' + cls + '"></span>');
+            last = token[1];
+            token = nextPageCounterToken(html, last);
         }
-        return out + html.substring(last);
+        if (parts.isEmpty()) {
+            return html;
+        }
+        parts.add(html.substring(last));
+        return String.join(parts, '');
     }
 
     // v1.90 — detect an author-declared @page rule in concatenated <style> blocks.
