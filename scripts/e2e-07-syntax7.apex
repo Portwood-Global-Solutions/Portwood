@@ -67,6 +67,48 @@ try {
     fail++;
     System.debug('SNIPPETS FAIL: ' + e.getMessage() + ' ' + e.getStackTraceString());
 }
+// #768 — a nested snippet expanding to ~1M characters becomes Word paragraphs. Before the fix the
+// paragraph regexes threw the uncatchable "Regex too complicated", so this script printed no summary.
+try {
+    String para = '<p>' + 'The Insured shall maintain liability coverage as scheduled. '.repeat(7) + '</p>';
+    Integer perClause = 245000 / para.length();
+    String sfx = String.valueOf(DateTime.now().getTime());
+    DocGenSnippetController.saveSnippet(
+        null,
+        'E2E 768 clause',
+        'e2e-768-c-' + sfx,
+        'QA',
+        para.repeat(perClause),
+        null,
+        true
+    );
+    Map<String, Object> bundle = DocGenSnippetController.saveSnippet(
+        null,
+        'E2E 768 bundle',
+        'e2e-768-b-' + sfx,
+        'QA',
+        '<h2>Terms</h2>' + ('{%snippet:e2e-768-c-' + sfx + '}').repeat(4),
+        null,
+        true
+    );
+    String bigTag = (String) bundle.get('mergeTag');
+    DocGenSnippetService.clearCache();
+    System.assert(DocGenSnippetService.expand(bigTag).length() > 950000, 'fixture must reach the old regex limit');
+    String word = DocGenService.processXmlForTest(
+        '<w:p><w:r><w:t>' + bigTag + '</w:t></w:r></w:p>',
+        new Map<String, Object>()
+    );
+    System.assertEquals(perClause * 4, word.countMatches('</w:p><w:p>'), 'one Word paragraph per clause paragraph');
+    System.assert(word.contains('Terms') && word.contains('The Insured shall maintain'), 'text converted');
+    System.assert(
+        !word.contains('{%snippet:') && !word.contains('<p>') && !word.contains('__PARA__'),
+        'nothing leaked'
+    );
+    pass++;
+} catch (Exception e) {
+    fail++;
+    System.debug('LARGE SNIPPET (#768) FAIL: ' + e.getMessage() + ' ' + e.getStackTraceString());
+}
 // #530 — Time-field formatting and :tz= time-zone selection (processXml + giant parent path).
 try {
     DateTime evt = DateTime.newInstanceGmt(2026, 12, 15, 14, 30, 0);
