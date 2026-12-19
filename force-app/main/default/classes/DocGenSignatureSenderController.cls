@@ -196,19 +196,29 @@ public with sharing class DocGenSignatureSenderController {
         // Role-scoped tags first ({@Signature_Role[:order:type]}), in document order — this is
         // the placement set createGuidedPdfSignatureRequest sentinel-indexes. Only when none
         // exist does the bare {@Signature} fallback apply (mirrors parseSignaturePlacements).
+        // #763 — found with indexOf rather than a regex: this runs over a whole merged
+        // document, and Apex stops a regex that reads about a megabyte with an uncatchable
+        // "Regex too complicated". Matches what `\{@Signature_[^}]*\}` and `\{@Signature\}`
+        // matched.
         List<String> tagsInOrder = new List<String>();
-        Matcher roleMatch = Pattern.compile('\\{@Signature_[^}]*\\}').matcher(body);
-        while (roleMatch.find()) {
-            tagsInOrder.add(roleMatch.group());
+        Integer at = body.indexOf('{@Signature_');
+        while (at != -1) {
+            Integer close = body.indexOf('}', at + 12);
+            if (close == -1) {
+                break;
+            }
+            tagsInOrder.add(body.substring(at, close + 1));
+            at = body.indexOf('{@Signature_', close + 1);
         }
         if (tagsInOrder.isEmpty()) {
-            Matcher bareMatch = Pattern.compile('\\{@Signature\\}').matcher(body);
-            while (bareMatch.find()) {
-                tagsInOrder.add(bareMatch.group());
+            Integer bare = body.indexOf('{@Signature}');
+            while (bare != -1) {
+                tagsInOrder.add('{@Signature}');
+                bare = body.indexOf('{@Signature}', bare + 12);
             }
         }
         for (Integer i = 0; i < tagsInOrder.size(); i++) {
-            body = body.replaceFirst(Pattern.quote(tagsInOrder[i]), '@@SIG-' + i + '@@');
+            body = DocGenSignatureService.replaceFirstLiteral(body, tagsInOrder[i], '@@SIG-' + i + '@@');
         }
         return body;
     }
@@ -1383,22 +1393,57 @@ public with sharing class DocGenSignatureSenderController {
         // behind the answer whenever the PDF text was selected or searched). An
         // empty inline-block keeps the horizontal room the full-size sentinel used to
         // take, so a stamped answer still does not run into the text that follows.
-        Matcher m = Pattern.compile('\\{\\?([A-Za-z0-9_]+)(?:\\|[^}]*)?\\}').matcher(viewingHtml);
-        String out = '';
+        //
+        // #763 — scanned with indexOf, not a regex: the viewing html is the whole merged
+        // document, and Apex stops a regex that reads about a megabyte with an uncatchable
+        // "Regex too complicated". Matches what `\{\?([A-Za-z0-9_]+)(?:\|[^}]*)?\}` matched.
+        Integer len = viewingHtml.length();
+        List<String> parts = new List<String>();
         Integer last = 0;
-        while (m.find()) {
-            String key = m.group(1);
+        Integer open = viewingHtml.indexOf('{?');
+        while (open != -1) {
+            Integer keyEnd = open + 2;
+            while (keyEnd < len && isFormFieldKeyChar(viewingHtml.charAt(keyEnd))) {
+                keyEnd++;
+            }
+            Integer close = -1;
+            if (keyEnd > open + 2 && keyEnd < len) {
+                Integer c = viewingHtml.charAt(keyEnd);
+                if (c == 125) {
+                    // '}'
+                    close = keyEnd;
+                } else if (c == 124) {
+                    // '|' fallback text runs to the next '}'
+                    close = viewingHtml.indexOf('}', keyEnd + 1);
+                    if (close == -1) {
+                        break; // no '}' left, so no later tag can close either
+                    }
+                }
+            }
+            if (close == -1) {
+                open = viewingHtml.indexOf('{?', open + 1);
+                continue;
+            }
+            String key = viewingHtml.substring(open + 2, keyEnd);
             Decimal roomEm = Math.max(6.0, (key.length() + 7) * 0.55).setScale(1);
-            out +=
-                viewingHtml.substring(last, m.start()) +
+            parts.add(viewingHtml.substring(last, open));
+            parts.add(
                 '<span style="color:#ffffff;font-size:1px">@@FF-' +
-                key +
-                '@@</span><span style="display:inline-block;width:' +
-                roomEm +
-                'em;height:1em"></span>';
-            last = m.end();
+                    key +
+                    '@@</span><span style="display:inline-block;width:' +
+                    roomEm +
+                    'em;height:1em"></span>'
+            );
+            last = close + 1;
+            open = viewingHtml.indexOf('{?', last);
         }
-        return out + viewingHtml.substring(last);
+        parts.add(viewingHtml.substring(last));
+        return String.join(parts, '');
+    }
+
+    /** Form-field key characters: `[A-Za-z0-9_]`, the grammar of DocGenFieldWritebackService. */
+    private static Boolean isFormFieldKeyChar(Integer c) {
+        return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
     }
 
     // 5-arg overload — existing Apex/test/script callers. No send-time message/subject
@@ -1670,7 +1715,8 @@ public with sharing class DocGenSignatureSenderController {
         for (Integer i = 0; i < placements.size(); i++) {
             String sentinel = '@@SIG-' + i + '@@';
             sentinels.add(sentinel);
-            frozenBody = frozenBody.replaceFirst(Pattern.quote(placements[i].tagText), sentinel);
+            // #763 — literal, not a regex over the whole merged body (see replaceFirstLiteral).
+            frozenBody = DocGenSignatureService.replaceFirstLiteral(frozenBody, placements[i].tagText, sentinel);
         }
 
         // Freeze the sentinel body so completion re-renders + stamps it (per type).
@@ -1942,7 +1988,7 @@ public with sharing class DocGenSignatureSenderController {
                 allSentinels.add(sentinel);
                 allPlacementInfos.add(placements[i]);
                 placementDocIdx.add(docIdx);
-                frozenBody = frozenBody.replaceFirst(Pattern.quote(placements[i].tagText), sentinel);
+                frozenBody = DocGenSignatureService.replaceFirstLiteral(frozenBody, placements[i].tagText, sentinel);
             }
 
             Map<String, Object> frozenMerge = new Map<String, Object>(mergeData);
