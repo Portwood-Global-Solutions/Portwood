@@ -9808,44 +9808,42 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             .replace('&quot;', '"');
         html = DocGenHtmlRenderer.decodeNumericEntities(html);
 
-        // Split into paragraphs by <p>, <div>, and <br> tags
-        // First, normalize paragraph boundaries: replace </p><p>, </div><div>, <br>, <br/> with a delimiter
-        String delim = '\n__PARA__\n';
-        String normalized = html;
-        normalized = normalized.replaceAll('(?i)</p>\\s*<p[^>]*>', delim);
-        normalized = normalized.replaceAll('(?i)</div>\\s*<div[^>]*>', delim);
-        normalized = normalized.replaceAll('(?i)<br\\s*/?>', delim);
-        normalized = normalized.replaceAll('(?i)</?p[^>]*>', delim);
-        normalized = normalized.replaceAll('(?i)</?div[^>]*>', delim);
-        for (String heading : new List<String>{ 'h1', 'h2', 'h3', 'h4', 'h5', 'h6' }) {
-            normalized = normalized.replaceAll('(?i)<' + heading, delim + '<' + heading);
-            normalized = normalized.replaceAll('(?i)</' + heading + '>', '</' + heading + '>' + delim);
-        }
+        // Split into paragraphs at <p>, <div>, <br> and heading boundaries.
+        String normalized = normalizeRichTextParagraphBoundaries(html);
+        Integer delimLen = RICH_TEXT_PARA_DELIM.length();
 
-        List<String> paragraphs = normalized.split(delim);
-
-        // Build DOCX XML: close current context, emit paragraphs, reopen context
-        String result = '</w:t></w:r>'; // close current run
+        // Build DOCX XML: close current context, emit paragraphs, reopen context.
+        // Collected in a list and joined once: a shared snippet can expand to about
+        // a million characters, and `result +=` per paragraph re-copies everything
+        // built so far, so its cost grows with the square of the document.
+        List<String> parts = new List<String>{ '</w:t></w:r>' }; // close current run
 
         Boolean firstPara = true;
-        for (String para : paragraphs) {
+        Integer cursor = 0;
+        Integer len = normalized.length();
+        while (cursor <= len) {
+            // indexOf, not String.split: split is a regex over the whole body.
+            Integer next = normalized.indexOf(RICH_TEXT_PARA_DELIM, cursor);
+            Integer paraEnd = next == -1 ? len : next;
             // Do not trim pasted paragraph text.  The rich-text editor stores
             // leading/trailing spaces and non-breaking spaces as content.
-            if (para == null || para.length() == 0) {
-                continue;
-            }
+            if (paraEnd > cursor) {
+                if (!firstPara) {
+                    // Let the source/template paragraph styling control spacing;
+                    // adding a fixed 6pt gap changes the pasted layout.
+                    parts.add('</w:p><w:p>'); // new paragraph
+                } else {
+                    // Continue in the same paragraph as the merge tag
+                    firstPara = false;
+                }
 
-            if (!firstPara) {
-                // Let the source/template paragraph styling control spacing;
-                // adding a fixed 6pt gap changes the pasted layout.
-                result += '</w:p><w:p>'; // new paragraph
-            } else {
-                // Continue in the same paragraph as the merge tag
-                firstPara = false;
+                // Process inline content within this paragraph
+                parts.add(processInlineHtml(normalized.substring(cursor, paraEnd), inheritedRunProperties));
             }
-
-            // Process inline content within this paragraph
-            result += processInlineHtml(para, inheritedRunProperties);
+            if (next == -1) {
+                break;
+            }
+            cursor = next + delimLen;
         }
 
         // If we never output anything, just return empty text
@@ -9854,8 +9852,205 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         }
 
         // Reopen run/text context for any content after the merge tag
-        result += '<w:r>' + inheritedRunProperties + '<w:t xml:space="preserve">';
-        return result;
+        parts.add('<w:r>' + inheritedRunProperties + '<w:t xml:space="preserve">');
+        return String.join(parts, '');
+    }
+
+    private static final String RICH_TEXT_PARA_DELIM = '\n__PARA__\n';
+
+    /**
+     * Marks paragraph boundaries in rich-text HTML with RICH_TEXT_PARA_DELIM.
+     *
+     * This replaces a chain of whole-body regexes, and it is a LINEAR SCAN on purpose:
+     *   (?i)</p>\s*<p[^>]*>     -> delim      (?i)</?p[^>]*>    -> delim
+     *   (?i)</div>\s*<div[^>]*> -> delim      (?i)</?div[^>]*>  -> delim
+     *   (?i)<br\s*\/?>          -> delim      (?i)<hN -> delim + '<hN', (?i)</hN> -> '</hN>' + delim
+     * A shared snippet can expand to 1,000,000 characters (DocGenSnippetService.MAX_EXPANDED),
+     * and a Matcher that reads about a megabyte of input throws the uncatchable
+     * `System.LimitException: Regex too complicated`, so every Word template whose snippet
+     * expanded that far failed to generate. The passes run in the same order as the regexes
+     * did, because an earlier pass can consume a '>' that a later `[^>]*>` would otherwise
+     * reach (e.g. an unclosed "<pp" before a <br>). Matching follows Java's (?i) without
+     * UNICODE_CASE, so only ASCII letters fold, and \s is [ \t\n\x0B\f\r].
+     */
+    @TestVisible
+    private static String normalizeRichTextParagraphBoundaries(String html) {
+        String normalized = richTextReplaceClosePairOpen(html, 'p');
+        normalized = richTextReplaceClosePairOpen(normalized, 'div');
+        normalized = richTextReplaceBreaks(normalized);
+        normalized = richTextReplaceOpenOrClose(normalized, 'p');
+        normalized = richTextReplaceOpenOrClose(normalized, 'div');
+        return richTextDelimitHeadings(normalized);
+    }
+
+    /** `(?i)</name>\s*<name[^>]*>` -> delim, by scan. */
+    private static String richTextReplaceClosePairOpen(String s, String name) {
+        String closeTag = '</' + name + '>';
+        String openTag = '<' + name;
+        List<String> parts = new List<String>();
+        Integer copied = 0;
+        Integer i = s.indexOf('<');
+        while (i != -1) {
+            Integer matchEnd = -1;
+            if (richTextStartsWithAscii(s, i, closeTag)) {
+                Integer j = richTextSkipSpace(s, i + closeTag.length());
+                if (richTextStartsWithAscii(s, j, openTag)) {
+                    Integer gt = s.indexOf('>', j + openTag.length());
+                    if (gt != -1) {
+                        matchEnd = gt + 1;
+                    }
+                }
+            }
+            if (matchEnd == -1) {
+                i = s.indexOf('<', i + 1);
+                continue;
+            }
+            parts.add(s.substring(copied, i));
+            parts.add(RICH_TEXT_PARA_DELIM);
+            copied = matchEnd;
+            i = s.indexOf('<', matchEnd);
+        }
+        return richTextFinish(s, parts, copied);
+    }
+
+    /** `(?i)<br\s*\/?>` -> delim, by scan. */
+    private static String richTextReplaceBreaks(String s) {
+        List<String> parts = new List<String>();
+        Integer copied = 0;
+        Integer len = s.length();
+        Integer i = s.indexOf('<');
+        while (i != -1) {
+            Integer matchEnd = -1;
+            if (richTextStartsWithAscii(s, i, '<br')) {
+                Integer j = richTextSkipSpace(s, i + 3);
+                if (j < len && s.charAt(j) == 47) {
+                    j++; // optional '/'
+                }
+                if (j < len && s.charAt(j) == 62) {
+                    matchEnd = j + 1; // '>'
+                }
+            }
+            if (matchEnd == -1) {
+                i = s.indexOf('<', i + 1);
+                continue;
+            }
+            parts.add(s.substring(copied, i));
+            parts.add(RICH_TEXT_PARA_DELIM);
+            copied = matchEnd;
+            i = s.indexOf('<', matchEnd);
+        }
+        return richTextFinish(s, parts, copied);
+    }
+
+    /** `(?i)</?name[^>]*>` -> delim, by scan. Like the regex, "<p" also matches "<pre>". */
+    private static String richTextReplaceOpenOrClose(String s, String name) {
+        List<String> parts = new List<String>();
+        Integer copied = 0;
+        Integer len = s.length();
+        Integer i = s.indexOf('<');
+        while (i != -1) {
+            Integer nameAt = i + 1;
+            if (nameAt < len && s.charAt(nameAt) == 47) {
+                nameAt++; // optional '/'
+            }
+            Integer matchEnd = -1;
+            if (richTextStartsWithAscii(s, nameAt, name)) {
+                Integer gt = s.indexOf('>', nameAt + name.length());
+                if (gt != -1) {
+                    matchEnd = gt + 1;
+                }
+            }
+            if (matchEnd == -1) {
+                i = s.indexOf('<', i + 1);
+                continue;
+            }
+            parts.add(s.substring(copied, i));
+            parts.add(RICH_TEXT_PARA_DELIM);
+            copied = matchEnd;
+            i = s.indexOf('<', matchEnd);
+        }
+        return richTextFinish(s, parts, copied);
+    }
+
+    /**
+     * `(?i)<hN` -> delim + '<hN' and `(?i)</hN>` -> '</hN>' + delim for N = 1..6, in one scan.
+     * The twelve regex passes this replaces matched disjoint text and never re-matched their
+     * own output, so a single pass gives the same result, including the lowercased tag name.
+     */
+    private static String richTextDelimitHeadings(String s) {
+        List<String> parts = new List<String>();
+        Integer copied = 0;
+        Integer len = s.length();
+        Integer i = s.indexOf('<');
+        while (i != -1) {
+            if (i + 2 < len && richTextStartsWithAscii(s, i + 1, 'h') && richTextIsHeadingDigit(s.charAt(i + 2))) {
+                parts.add(s.substring(copied, i));
+                parts.add(RICH_TEXT_PARA_DELIM + '<h' + String.fromCharArray(new List<Integer>{ s.charAt(i + 2) }));
+                copied = i + 3;
+                i = s.indexOf('<', copied);
+                continue;
+            }
+            if (
+                i + 4 < len &&
+                s.charAt(i + 1) == 47 &&
+                richTextStartsWithAscii(s, i + 2, 'h') &&
+                richTextIsHeadingDigit(s.charAt(i + 3)) &&
+                s.charAt(i + 4) == 62
+            ) {
+                parts.add(s.substring(copied, i));
+                parts.add(
+                    '</h' + String.fromCharArray(new List<Integer>{ s.charAt(i + 3) }) + '>' + RICH_TEXT_PARA_DELIM
+                );
+                copied = i + 5;
+                i = s.indexOf('<', copied);
+                continue;
+            }
+            i = s.indexOf('<', i + 1);
+        }
+        return richTextFinish(s, parts, copied);
+    }
+
+    private static String richTextFinish(String s, List<String> parts, Integer copied) {
+        if (parts.isEmpty()) {
+            return s;
+        }
+        parts.add(s.substring(copied));
+        return String.join(parts, '');
+    }
+
+    /** True when `s` has `lowerText` at `pos`, folding only ASCII A-Z (Java's (?i) default). */
+    private static Boolean richTextStartsWithAscii(String s, Integer pos, String lowerText) {
+        Integer n = lowerText.length();
+        if (pos < 0 || pos + n > s.length()) {
+            return false;
+        }
+        for (Integer k = 0; k < n; k++) {
+            Integer c = s.charAt(pos + k);
+            if (c >= 65 && c <= 90) {
+                c += 32;
+            }
+            if (c != lowerText.charAt(k)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Skips regex `\s` ([ \t\n\x0B\f\r]) from `i`. */
+    private static Integer richTextSkipSpace(String s, Integer i) {
+        Integer len = s.length();
+        while (i < len) {
+            Integer c = s.charAt(i);
+            if (c != 32 && (c < 9 || c > 13)) {
+                break;
+            }
+            i++;
+        }
+        return i;
+    }
+
+    private static Boolean richTextIsHeadingDigit(Integer c) {
+        return c >= 49 && c <= 54; // '1'..'6'
     }
 
     /**

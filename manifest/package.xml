@@ -137,6 +137,7 @@
         <members>DocGenPdfPreparedBodyQueueableTest</members>
         <members>DocGenPdfSaveQueueable</members>
         <members>DocGenPngEncoder</members>
+        <members>DocGenRichTextBoundaryTest</members>
         <members>DocGenSarahFixesTest</members>
         <members>DocGenService</members>
         <members>DocGenSetupController</members>
