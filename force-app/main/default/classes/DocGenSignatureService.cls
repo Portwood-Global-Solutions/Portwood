@@ -91,9 +91,52 @@ public without sharing class DocGenSignatureService {
      */
     @TestVisible
     private static void assertNoUnresolvedSignatureSentinels(String outputHtml) {
-        if (String.isNotBlank(outputHtml) && Pattern.compile('@@SIG-\\d+@@').matcher(outputHtml).find()) {
+        if (String.isNotBlank(outputHtml) && containsSignatureSentinel(outputHtml)) {
             throw new SignatureException('Signed document still contains an unresolved signature field.');
         }
+    }
+
+    /**
+     * True when the text holds a `@@SIG-<digits>@@` sentinel. #763 — found with indexOf, not
+     * a regex: after stamping there is usually no sentinel left, so a regex reads the whole
+     * signed document, and Apex stops one that reads about a megabyte with an uncatchable
+     * "Regex too complicated". Matches what `@@SIG-\d+@@` matched.
+     */
+    @TestVisible
+    private static Boolean containsSignatureSentinel(String text) {
+        Integer at = text.indexOf('@@SIG-');
+        while (at != -1) {
+            Integer j = at + 6;
+            while (j < text.length() && text.charAt(j) >= 48 && text.charAt(j) <= 57) {
+                j++;
+            }
+            if (j > at + 6 && j + 1 < text.length() && text.charAt(j) == 64 && text.charAt(j + 1) == 64) {
+                return true;
+            }
+            at = text.indexOf('@@SIG-', at + 1);
+        }
+        return false;
+    }
+
+    /**
+     * Replaces the first occurrence of `target` in `text` with `replacement`, both taken as
+     * plain text. Returns `text` unchanged when `target` is empty or absent.
+     *
+     * #763 — every signature tag and sentinel swap goes through here instead of
+     * `replaceFirst(Pattern.quote(target), replacement)`. That form ran a regex over the
+     * whole document, which Apex stops at about a megabyte with an uncatchable "Regex too
+     * complicated", and it read the replacement as regex syntax: a `$` in a signed value
+     * threw "Illegal group reference" and a `\` was silently dropped from the signed PDF.
+     */
+    public static String replaceFirstLiteral(String text, String target, String replacement) {
+        if (text == null || String.isEmpty(target)) {
+            return text;
+        }
+        Integer at = text.indexOf(target);
+        if (at == -1) {
+            return text;
+        }
+        return text.substring(0, at) + (replacement == null ? '' : replacement) + text.substring(at + target.length());
     }
 
     /**
@@ -1091,7 +1134,7 @@ public without sharing class DocGenSignatureService {
                 String replacement = buildPlacementText(plc);
                 if (documentXml.contains(plc.Tag_Text__c)) {
                     // Replace only the FIRST occurrence of this exact tag
-                    documentXml = documentXml.replaceFirst(Pattern.quote(plc.Tag_Text__c), escapeXml(replacement));
+                    documentXml = replaceFirstLiteral(documentXml, plc.Tag_Text__c, escapeXml(replacement));
                 }
             }
         }
@@ -1110,7 +1153,7 @@ public without sharing class DocGenSignatureService {
                 continue;
 
             if (html.contains(plc.Tag_Text__c)) {
-                html = html.replaceFirst(Pattern.quote(plc.Tag_Text__c), buildPlacementText(plc).escapeHtml4());
+                html = replaceFirstLiteral(html, plc.Tag_Text__c, buildPlacementText(plc).escapeHtml4());
             }
         }
         return html;
