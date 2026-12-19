@@ -1154,66 +1154,60 @@ public with sharing class DocGenHtmlRenderer {
         if (!needsWrap)
             return s;
 
-        String out = '';
+        // #762 — markup and plain text are copied in ranges and joined once. Appending one
+        // character at a time recopied the whole output on every step, so one non-Latin
+        // letter in a 450 KB Word document cost more CPU than a synchronous request has.
+        // Same change as DocGenService.wrapNonLatinGlyphs (#760).
+        List<String> parts = new List<String>();
+        Integer plainStart = 0; // start of the text not yet copied, when no run is open
         Integer i = 0;
         Integer runStart = -1;
         List<PdfGlyphStyle> styleStack = new List<PdfGlyphStyle>{ new PdfGlyphStyle('11pt', false) };
         while (i < len) {
             Integer cp = s.charAt(i);
             if (cp == 60) {
+                // '<' — entering markup; close any open run first
                 if (runStart >= 0) {
-                    out +=
-                        '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' +
-                        s.substring(runStart, i) +
-                        '</span>';
+                    parts.add(unicodeFontRun(s.substring(runStart, i)));
                     runStart = -1;
+                    plainStart = i;
                 }
                 Integer tagEnd = s.indexOf('>', i);
                 if (tagEnd < 0) {
-                    out += s.substring(i, i + 1);
                     i++;
                     continue;
                 }
-                String tag = s.substring(i, tagEnd + 1);
-                updatePdfGlyphStyleStack(styleStack, tag);
-                out += tag;
+                updatePdfGlyphStyleStack(styleStack, s.substring(i, tagEnd + 1));
                 i = tagEnd + 1;
                 continue;
             }
             if (codepointNeedsPdfGlyphImage(cp)) {
                 if (runStart >= 0) {
-                    out +=
-                        '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' +
-                        s.substring(runStart, i) +
-                        '</span>';
+                    parts.add(unicodeFontRun(s.substring(runStart, i)));
                     runStart = -1;
+                } else {
+                    parts.add(s.substring(plainStart, i));
                 }
-                out += pdfGlyphImageHtml(cp, styleStack[styleStack.size() - 1]);
-            } else if (codepointNeedsUnicodeFont(cp)) {
-                if (runStart < 0)
+                parts.add(pdfGlyphImageHtml(cp, styleStack[styleStack.size() - 1]));
+                plainStart = i + 1;
+            } else if (codepointNeedsUnicodeFont(cp) || nextCodepointIsCombiningMark(s, i, len)) {
+                if (runStart < 0) {
+                    parts.add(s.substring(plainStart, i));
                     runStart = i;
-            } else if (nextCodepointIsCombiningMark(s, i, len)) {
-                if (runStart < 0)
-                    runStart = i;
-            } else {
-                if (runStart >= 0) {
-                    out +=
-                        '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' +
-                        s.substring(runStart, i) +
-                        '</span>';
-                    runStart = -1;
                 }
-                out += s.substring(i, i + 1);
+            } else if (runStart >= 0) {
+                parts.add(unicodeFontRun(s.substring(runStart, i)));
+                runStart = -1;
+                plainStart = i;
             }
             i++;
         }
-        if (runStart >= 0) {
-            out +=
-                '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' +
-                s.substring(runStart, len) +
-                '</span>';
-        }
-        return out;
+        parts.add(runStart >= 0 ? unicodeFontRun(s.substring(runStart, len)) : s.substring(plainStart, len));
+        return String.join(parts, '');
+    }
+
+    private static String unicodeFontRun(String text) {
+        return '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' + text + '</span>';
     }
 
     private static Boolean nextCodepointIsCombiningMark(String s, Integer i, Integer len) {
@@ -1669,20 +1663,52 @@ public with sharing class DocGenHtmlRenderer {
                 s = s.replace(token, String.fromCharArray(new List<Integer>{ entityMap.get(name) }));
             }
         }
-        Matcher numeric = Pattern.compile('&#(x[0-9a-fA-F]+|[0-9]+);').matcher(s);
-        String out = '';
+        // #762 — this runs over the whole converted Word body, so it scans with indexOf
+        // rather than a regex: Apex stops a regex that reads about a megabyte of input with
+        // an uncatchable "Regex too complicated", and any `&amp;` in a large document got
+        // here. Matches exactly what `&#(x[0-9a-fA-F]+|[0-9]+);` matched. Same change as
+        // DocGenService.decodeHighCodepointEntities (#760).
+        Integer at = s.indexOf('&#');
+        if (at == -1) {
+            return s;
+        }
+        Integer len = s.length();
+        List<String> parts = new List<String>();
         Integer last = 0;
-        while (numeric.find()) {
-            Integer cp = parseHtmlEntityCodepoint(numeric.group(1));
-            if (cp != null && codepointNeedsUnicodeFont(cp)) {
-                out += s.substring(last, numeric.start()) + String.fromCharArray(new List<Integer>{ cp });
-                last = numeric.end();
+        while (at != -1) {
+            Integer digitsStart = at + 2;
+            Boolean hex = digitsStart < len && s.charAt(digitsStart) == 120; // 'x'
+            Integer firstDigit = hex ? digitsStart + 1 : digitsStart;
+            Integer j = firstDigit;
+            while (j < len && (hex ? isHexDigit(s.charAt(j)) : isDecimalDigit(s.charAt(j)))) {
+                j++;
+            }
+            if (j > firstDigit && j < len && s.charAt(j) == 59) {
+                // ';'
+                Integer cp = parseHtmlEntityCodepoint(s.substring(digitsStart, j));
+                if (cp != null && codepointNeedsUnicodeFont(cp)) {
+                    parts.add(s.substring(last, at));
+                    parts.add(String.fromCharArray(new List<Integer>{ cp }));
+                    last = j + 1;
+                }
+                at = s.indexOf('&#', j + 1);
+            } else {
+                at = s.indexOf('&#', at + 1);
             }
         }
-        if (last > 0) {
-            s = out + s.substring(last);
+        if (last == 0) {
+            return s;
         }
-        return s;
+        parts.add(s.substring(last));
+        return String.join(parts, '');
+    }
+
+    private static Boolean isDecimalDigit(Integer c) {
+        return c >= 48 && c <= 57;
+    }
+
+    private static Boolean isHexDigit(Integer c) {
+        return isDecimalDigit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
     }
 
     private static Integer parseHtmlEntityCodepoint(String raw) {
