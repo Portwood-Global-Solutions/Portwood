@@ -2942,6 +2942,18 @@ Example inputs for the downloadable Account Brief template:
 
 Use your own filter for real work. **Sort Order** contains field names and direction, without the words `ORDER BY`.
 
+#### Choose which files to create
+
+For server-side output, leave **Merge in Browser** off if your version has that option. The two output inputs work together:
+
+| Output                                 | Combined PDF Only | Also Keep Individual Files |
+| -------------------------------------- | ----------------- | -------------------------- |
+| One merged PDF                         | True or unset     | False or unset             |
+| One merged PDF and one file per record | Any value         | True                       |
+| One file per record, no merged PDF     | False             | False or unset             |
+
+Turning off **Combined PDF Only** does not turn off merging if **Also Keep Individual Files** is still on. To create individual files without a merged PDF, set both inputs to **False**.
+
 #### Use a saved report as the record source
 
 Set **Report ID** to the ID of a saved tabular report, the same report you would choose under **Salesforce Report** in Bulk Generation. The report must include the record ID column of the template's object, for example **Account ID** for an Account template. Add a **WHERE Condition** to filter the report's records further. **Report ID** cannot be combined with **Record IDs**.
