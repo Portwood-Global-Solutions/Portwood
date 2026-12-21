@@ -122,6 +122,10 @@ So `:3inx` → `:288x`, `:x25mm` → `:x95`.
 
 Print Code 128 (the default), Code 39 (`code39`), or a QR code (`qr`). Use Code 39 for uppercase inventory labels compatible with that scanner format. We generated `KIT-123` in both one-dimensional formats and decoded both from the finished PDF. Print the identifier beneath the code as a fallback. [Try a scannable work order](#service-sheet)
 
+**Every Code 128 barcode scans.** In Portwood 3.68 and earlier, about 1 in every 15 Code 128 values printed a barcode that looked complete but could not be scanned. `PWG-6005` scanned, while `PWG-6006` and `PWG-9004` did not. Nothing reported an error. The last symbol of the barcode, a check symbol that the scanner uses to confirm it read the code correctly, was left out for those values. Every value now gets its check symbol. To fix a document printed with an affected barcode, generate it again.
+
+**You are done when:** each barcode in the generated PDF scans to exactly the value printed beside it.
+
 QR codes are generated natively in Salesforce with Level Q error correction and support values up to 600 characters. For printed or mailed documents, short URLs or tokens under 120 characters are recommended for 1 inch square QR codes.
 
 #### Rich text fields

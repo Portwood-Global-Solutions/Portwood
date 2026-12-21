@@ -258,4 +258,49 @@ private class BarcodeGeneratorTest {
     static void testUnknownTypeReturnsNull() {
         System.assertEquals(null, BarcodeGenerator.getPattern('X', 'ean13'), 'Unknown symbology rejected');
     }
+
+    // #638 — a check value of 96-102 had no pattern, so the check symbol was dropped and
+    // the barcode looked complete but could not be scanned.
+    private static final String CODE128_STOP = '1100011101011';
+
+    @IsTest
+    static void code128AlwaysAppendsTheCheckSymbol() {
+        // Start (11) + 8 data symbols (88) + check (11) + stop (13) = 123 modules for every
+        // 8-character value. PWG-6005 has check value 93; PWG-6006 101; PWG-9004 100.
+        for (String sku : new List<String>{ 'PWG-6005', 'PWG-6006', 'PWG-9004' }) {
+            String pattern = BarcodeGenerator.getPattern(sku, 'code128');
+            System.assertEquals(123, pattern.length(), sku + ' must include its check symbol');
+            System.assert(pattern.endsWith(CODE128_STOP), sku + ' still ends with the stop pattern');
+        }
+    }
+
+    @IsTest
+    static void code128UsesTheStandardCheckPatternFor96To102() {
+        // ISO/IEC 15417 symbol values 96-102.
+        List<String> expected = new List<String>{
+            '10111100010',
+            '11110101000',
+            '11110100010',
+            '10111011110',
+            '10111101110',
+            '11101011110',
+            '11110101110'
+        };
+        for (Integer v = 96; v <= 102; v++) {
+            System.assertEquals(expected[v - 96], BarcodeGenerator.code128CheckSymbol(v), 'check value ' + v);
+        }
+        System.assertEquals('10111101000', BarcodeGenerator.code128CheckSymbol(95), 'values below 96 are unchanged');
+    }
+
+    @IsTest
+    static void code128CheckSymbolSitsBeforeStop() {
+        // PWG-9004: 104 + sum(value * position) = 100 (mod 103), so the 11 modules before
+        // the stop pattern are symbol 100.
+        String pattern = BarcodeGenerator.getPattern('PWG-9004', 'code128');
+        String check = pattern.substring(
+            pattern.length() - CODE128_STOP.length() - 11,
+            pattern.length() - CODE128_STOP.length()
+        );
+        System.assertEquals('10111101110', check, 'PWG-9004 ends with check symbol 100');
+    }
 }
