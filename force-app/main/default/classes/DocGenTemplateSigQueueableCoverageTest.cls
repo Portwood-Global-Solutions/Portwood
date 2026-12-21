@@ -109,6 +109,83 @@ private class DocGenTemplateSigQueueableCoverageTest {
     // ---------------------------------------------------------------------
 
     @IsTest
+    static void finalizeClearsAndPurgesTheFrozenSnapshot() {
+        // Every guided send stores a frozen snapshot (#156). Completion marks the request
+        // Signed and clears that reference in one update, which the immutability guard
+        // rejected: the signer saw "complete" while the request stayed In Progress with no
+        // signed PDF.
+        Account acc = account();
+        Id frozenCvId = DocGenSignatureService.saveFrozenSnapshotCv('{"docs":[]}');
+        DocGen_Signature_Request__c req = createRequest(acc.Id, null);
+        Database.update(
+            new DocGen_Signature_Request__c(Id = req.Id, Frozen_Document_CV_Id__c = frozenCvId),
+            AccessLevel.SYSTEM_MODE
+        );
+        DocGen_Signer__c signer = createSignedSigner(
+            req.Id,
+            'aa11000000000000000000000000000000000000000000000000000000000007'
+        );
+        createPlacement(req.Id, signer.Id, 'Signed');
+
+        Test.startTest();
+        new DocGenSignatureService.TemplateSignaturePdfQueueable(req.Id).execute(null);
+        Test.stopTest();
+
+        DocGen_Signature_Request__c after = reload(req.Id);
+        System.assertEquals(
+            'Signed',
+            after.Status__c,
+            'A request with a frozen snapshot completes: ' + systemErrorAudits(req.Id)
+        );
+        System.assertEquals(null, after.Frozen_Document_CV_Id__c, 'The snapshot reference is cleared');
+        System.assert(String.isNotBlank(after.Protected_Signed_Content_Document_Id__c), 'The signed PDF is recorded');
+        System.assertEquals(
+            0,
+            [SELECT COUNT() FROM ContentVersion WHERE Id = :frozenCvId],
+            'The snapshot file is deleted once the signed PDF exists'
+        );
+        System.assertEquals(0, systemErrorAudits(req.Id).size(), 'No completion error is recorded');
+    }
+
+    @IsTest
+    static void rejectedCompletionUpdateRevertsToViewed() {
+        // Force the final update to be rejected: a request that already holds a protected
+        // document counts as finalized, so its snapshot reference can't be cleared. The
+        // catch used to write Viewed together with the rejected completion fields, which
+        // was rejected too and left the request In Progress.
+        Account acc = account();
+        Id frozenCvId = DocGenSignatureService.saveFrozenSnapshotCv('{"docs":[]}');
+        DocGen_Signature_Request__c req = createRequest(acc.Id, null);
+        Database.update(
+            new DocGen_Signature_Request__c(Id = req.Id, Frozen_Document_CV_Id__c = frozenCvId),
+            AccessLevel.SYSTEM_MODE
+        );
+        Database.update(
+            new DocGen_Signature_Request__c(
+                Id = req.Id,
+                Protected_Signed_Content_Document_Id__c = '069000000000001AAA'
+            ),
+            AccessLevel.SYSTEM_MODE
+        );
+        DocGen_Signer__c signer = createSignedSigner(
+            req.Id,
+            'aa11000000000000000000000000000000000000000000000000000000000008'
+        );
+        createPlacement(req.Id, signer.Id, 'Signed');
+
+        Test.startTest();
+        new DocGenSignatureService.TemplateSignaturePdfQueueable(req.Id).execute(null);
+        Test.stopTest();
+
+        DocGen_Signature_Request__c after = reload(req.Id);
+        System.assertEquals('Viewed', after.Status__c, 'A failed completion returns the request to Viewed');
+        System.assertEquals(frozenCvId, after.Frozen_Document_CV_Id__c, 'The rejected completion changed nothing else');
+        List<DocGen_Signature_Audit__c> errors = systemErrorAudits(req.Id);
+        System.assertEquals(1, errors.size(), 'The failure is recorded');
+        System.assert(errors[0].Error_Message__c.contains('Frozen Document CV Id'), errors[0].Error_Message__c);
+    }
+
+    @IsTest
     static void finalizeAttachesSignedPdfStampsAuditHashAndMarksSigned() {
         Account acc = account();
         DocGen_Signature_Request__c req = createRequest(acc.Id, null);
