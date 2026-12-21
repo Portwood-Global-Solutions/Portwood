@@ -1633,12 +1633,8 @@ public with sharing class DocGenBulkController {
             actions.isBrowserMerge = job.Browser_Merge__c == true;
             actions.canCancel = DocGenJobCancel.canCancel(job);
             Boolean owner = actions.isBrowserMerge && job.OwnerId == userId;
-            actions.downloadReady =
-                owner &&
-                job.Status__c == 'Completed' &&
-                total > 0 &&
-                success == total &&
-                errors == 0;
+            // #759: a Completed with Errors job downloads its saved PDFs without the failed ones.
+            actions.downloadReady = owner && DocGenBrowserPdf.isDownloadable(job.Status__c, total, success, errors);
             actions.retryReady =
                 owner &&
                 job.CreatedById == userId &&

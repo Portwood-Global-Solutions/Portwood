@@ -1,5 +1,17 @@
-/** Renders the frozen selection in bounded scopes and commits each group with its exact File versions. */
-public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SObject>, Database.Stateful {
+/**
+ * Renders the frozen selection in bounded scopes and commits each group with its exact File versions.
+ *
+ * #759: Database.RaisesPlatformEvents — a block stopped by an error Apex can't catch (a CPU or
+ * heap LimitException) rolls back everything it wrote, so the block itself can't log why.
+ * The platform publishes a BatchApexErrorEvent carrying the block Id instead, and
+ * DocGenBatchFailureLog writes the real error and the block's record Ids to its log.
+ */
+public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SObject>, Database.Stateful, Database.RaisesPlatformEvents {
+    // Test-only: stop execute() with an exception no source handler catches, the way a
+    // heap LimitException does, so tests can drive the BatchApexErrorEvent path (#759).
+    @TestVisible
+    private static Boolean failBlockForTest = false;
+
     private final Id jobId;
     private Id templateId;
     private String baseObject;
@@ -78,6 +90,9 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
             DocGenJobCleanup.start(jobId);
             return;
         }
+        if (Test.isRunningTest() && failBlockForTest) {
+            throw new DocGenException('Test: block stopped before any source was logged');
+        }
         for (SObject row : scope) {
             renderBlock(row.Id);
         }
@@ -133,19 +148,18 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
             }
             Id source = sources[index];
             if (!readableIds.contains(source)) {
-                errors.add('Source ' + (firstOrdinal + index) + ': record access is unavailable.');
+                errors.add(sourceLabel(firstOrdinal + index, source) + ': record access is unavailable.');
                 continue;
             }
             if (!renderHeadroom()) {
-                errors.add('Source ' + (firstOrdinal + index) + ': transaction capacity was reached.');
+                errors.add(sourceLabel(firstOrdinal + index, source) + ': transaction capacity was reached.');
                 continue;
             }
             try {
                 ContentVersion file = renderFile(source, firstOrdinal + index, prefetched.get(source));
                 if (file.VersionData.size() > DocGenBrowserPdf.MAX_SOURCE_BYTES) {
                     errors.add(
-                        'Source ' +
-                            (firstOrdinal + index) +
+                        sourceLabel(firstOrdinal + index, source) +
                             ': ' +
                             (outputFormat == 'Word' ? 'DOCX' : 'PDF') +
                             ' exceeds the 5.5 MiB per-source limit for browser downloads.'
@@ -156,20 +170,19 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
                 indexes.add(index);
                 stagedBytes += file.VersionData.size();
                 if (stagedBytes >= MAX_STAGED_BYTES) {
-                    saveFiles(files, indexes, pins, firstOrdinal, errors);
+                    saveFiles(files, indexes, pins, sources, firstOrdinal, errors);
                     stagedBytes = 0;
                 }
             } catch (Exception e) {
                 errors.add(
-                    'Source ' +
-                        (firstOrdinal + index) +
+                    sourceLabel(firstOrdinal + index, source) +
                         ': ' +
                         (outputFormat == 'Word' ? 'Word' : 'PDF') +
                         ' rendering failed.'
                 );
             }
         }
-        saveFiles(files, indexes, pins, firstOrdinal, errors);
+        saveFiles(files, indexes, pins, sources, firstOrdinal, errors);
 
         Integer completed = 0;
         for (Id pin : pins) {
@@ -293,6 +306,7 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
         List<ContentVersion> files,
         List<Integer> indexes,
         List<Id> pins,
+        List<Id> sources,
         Integer firstOrdinal,
         List<String> errors
     ) {
@@ -340,8 +354,7 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
                 savedRecordByVersion.put(result.getId(), unpublishedRecords.get(index));
             } else {
                 errors.add(
-                    'Source ' +
-                        (firstOrdinal + sourceIndex) +
+                    sourceLabel(firstOrdinal + sourceIndex, sources[sourceIndex]) +
                         ': File save failed (' +
                         result.getErrors()[0].getStatusCode() +
                         ').'
@@ -417,6 +430,10 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
             DocGenJobCleanup.start(jobId);
             return;
         }
+        // #759: DocGenBatchFailureLog locks this row before it records a stopped block, so
+        // the block logs read below and the job log written here can't miss its line.
+        /* code-analyzer-suppress ApexFlsViolation */
+        List<DocGen_Job__c> locked = [SELECT Id FROM DocGen_Job__c WHERE Id = :jobId WITH SYSTEM_MODE FOR UPDATE];
         Integer saved = countSaved();
         Integer failed = total - saved;
         String status = saved > 0 && failed == 0 ? 'Completed' : (saved == 0 ? 'Failed' : 'Completed with Errors');
@@ -469,20 +486,64 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
         };
         /* code-analyzer-suppress ApexFlsViolation */
         for (DocGen_Browser_Pdf_Block__c row : [
-            SELECT First_Ordinal__c, Last_Ordinal__c, Error_Log__c
+            SELECT First_Ordinal__c, Last_Ordinal__c, Source_Ids__c, Version_Ids__c, Error_Log__c
             FROM DocGen_Browser_Pdf_Block__c
             WHERE Job__c = :jobId AND Complete__c = FALSE
             WITH SYSTEM_MODE
             ORDER BY First_Ordinal__c
             LIMIT 20
         ]) {
-            lines.add(
-                String.isBlank(row.Error_Log__c)
-                    ? 'Sources ' + row.First_Ordinal__c + '–' + row.Last_Ordinal__c + ': batch transaction failed.'
-                    : row.Error_Log__c
-            );
+            lines.add(String.isBlank(row.Error_Log__c) ? transactionFailedLine(row) : row.Error_Log__c);
         }
         return String.join(lines, '\n').left(32768);
+    }
+
+    /** #759: names a source by its position in the job and its record Id. */
+    private static String sourceLabel(Integer ordinal, Id recordId) {
+        return 'Source ' + ordinal + (recordId == null ? '' : ' (' + idText(recordId) + ')');
+    }
+
+    // An Id read back from Source_Ids__c JSON prints in its 15-character form; re-parsing
+    // gives the 18-character Id that the rest of Portwood's logs and reports use.
+    private static String idText(Id recordId) {
+        return String.valueOf(Id.valueOf(String.valueOf(recordId)));
+    }
+
+    /**
+     * #759: "Sources 6–6 (001…)" — a block's positions and the record Ids still without a
+     * saved file, the sources an error that stopped the whole block applies to.
+     */
+    public static String blockLabel(DocGen_Browser_Pdf_Block__c block) {
+        String label = 'Sources ' + block.First_Ordinal__c.intValue() + '–' + block.Last_Ordinal__c.intValue();
+        List<String> unsaved = new List<String>();
+        for (Id recordId : unsavedSourceIds(block)) {
+            unsaved.add(idText(recordId));
+        }
+        return unsaved.isEmpty() ? label : label + ' (' + String.join(unsaved, ', ') + ')';
+    }
+
+    /** #759: the line for a block whose transaction was rolled back with no logged reason. */
+    public static String transactionFailedLine(DocGen_Browser_Pdf_Block__c block) {
+        return blockLabel(block) + ': batch transaction failed.';
+    }
+
+    private static List<Id> unsavedSourceIds(DocGen_Browser_Pdf_Block__c block) {
+        List<Id> unsaved = new List<Id>();
+        try {
+            List<Id> sources = (List<Id>) JSON.deserialize(block.Source_Ids__c, List<Id>.class);
+            List<Id> pins = String.isBlank(block.Version_Ids__c)
+                ? new List<Id>()
+                : (List<Id>) JSON.deserialize(block.Version_Ids__c, List<Id>.class);
+            for (Integer index = 0; index < sources.size(); index++) {
+                if (pins.size() != sources.size() || pins[index] == null) {
+                    unsaved.add(sources[index]);
+                }
+            }
+        } catch (Exception e) {
+            // A log line must never fail the job: fall back to the positions alone.
+            unsaved.clear();
+        }
+        return unsaved;
     }
 
     private static void updateJob(DocGen_Job__c updateJob) {

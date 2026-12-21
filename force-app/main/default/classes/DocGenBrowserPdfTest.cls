@@ -601,4 +601,237 @@ private class DocGenBrowserPdfTest {
             'The existing browser merge entry point is unchanged.'
         );
     }
+
+    // #759 — a block stopped by an error Apex can't catch (a CPU or heap LimitException)
+    // rolls back its own writes. The job log used to say only "Sources 6–6: batch
+    // transaction failed." Now the BatchApexErrorEvent names the record and the reason.
+
+    // BatchApexErrorEvent fields are read-only; JSON builds one the way the platform delivers it.
+    private static BatchApexErrorEvent stoppedBlock(Id blockId, String message) {
+        return (BatchApexErrorEvent) JSON.deserialize(
+            JSON.serialize(
+                new Map<String, Object>{
+                    'AsyncApexJobId' => String.valueOf(Id.valueOf('707000000000001')),
+                    'JobScope' => String.valueOf(blockId),
+                    'ExceptionType' => 'System.LimitException',
+                    'Message' => message,
+                    'Phase' => 'EXECUTE'
+                }
+            ),
+            BatchApexErrorEvent.class
+        );
+    }
+
+    @IsTest
+    static void stoppedBlockIsNamedWithRecordAndReasonThroughTheBatchErrorEvent() {
+        DocGen_Job__c job = makeJob('Processing', 1, 0);
+        Account account = [SELECT Id FROM Account LIMIT 1];
+        DocGen_Browser_Pdf_Block__c stopped = block(job.Id, 1, new List<Id>{ account.Id }, new List<Id>{ null }, 0);
+        insert stopped;
+        DocGenBrowserPdfBatch.failBlockForTest = true;
+
+        Test.startTest();
+        Id batchId = Database.executeBatch(new DocGenBrowserPdfBatch(job.Id), 1);
+        update new DocGen_Job__c(Id = job.Id, Browser_Batch_Id__c = String.valueOf(batchId));
+        try {
+            Test.stopTest();
+        } catch (Exception e) {
+            System.debug(LoggingLevel.INFO, 'Block stopped as intended: ' + e.getMessage());
+        }
+        Test.getEventBus().deliver();
+
+        // In a test the platform does not run finish() after execute() throws; finish()
+        // copies this block log into the job log, and the next test covers the other order.
+        String blockLog = [SELECT Error_Log__c FROM DocGen_Browser_Pdf_Block__c WHERE Id = :stopped.Id].Error_Log__c;
+        System.assert(
+            blockLog != null &&
+                blockLog.startsWith('Sources 1–1 (' + account.Id + ')' + DocGenBatchFailureLog.BLOCK_MARKER) &&
+                blockLog.contains('block stopped before any source was logged'),
+            'The block names the record and the real error: ' + blockLog
+        );
+        System.assertEquals(false, DocGenBrowserPdf.describe(job.Id).ready, 'Download stays all-or-nothing.');
+    }
+
+    @IsTest
+    static void stoppedBlockEventAfterFinishReplacesTheReasonlessJobLine() {
+        DocGen_Job__c job = makeJob('Failed', 1, 0);
+        Account account = [SELECT Id FROM Account LIMIT 1];
+        DocGen_Browser_Pdf_Block__c stopped = block(job.Id, 6, new List<Id>{ account.Id }, new List<Id>{ null }, 0);
+        insert stopped;
+        String header = '1 PDF source(s) could not be saved. Retry to render only the missing sources.';
+        String fallback = DocGenBrowserPdfBatch.transactionFailedLine(stopped);
+        System.assertEquals('Sources 6–6 (' + account.Id + '): batch transaction failed.', fallback);
+        update new DocGen_Job__c(Id = job.Id, Error_Log__c = header + '\n' + fallback);
+
+        DocGenBatchFailureLog.record(
+            new List<BatchApexErrorEvent>{ stoppedBlock(stopped.Id, 'Apex heap size too large: 30040639') }
+        );
+
+        System.assertEquals(
+            header +
+                '\nSources 6–6 (' +
+                account.Id +
+                ')' +
+                DocGenBatchFailureLog.BLOCK_MARKER +
+                'System.LimitException: Apex heap size too large: 30040639',
+            [SELECT Error_Log__c FROM DocGen_Job__c WHERE Id = :job.Id].Error_Log__c,
+            'The finished job log now names the record and the real error.'
+        );
+    }
+
+    @IsTest
+    static void stoppedBlockEventBeforeFinishLogsTheBlockOnceAndSkipsCompleteBlocks() {
+        DocGen_Job__c job = makeJob('Processing', 3, 1);
+        List<Account> accounts = [SELECT Id FROM Account ORDER BY Name];
+        ContentVersion saved = makePdf('Saved', 'kept');
+        insert saved;
+        DocGen_Browser_Pdf_Block__c stopped = block(
+            job.Id,
+            1,
+            new List<Id>{ accounts[0].Id, accounts[1].Id },
+            new List<Id>{ saved.Id, null },
+            1
+        );
+        DocGen_Browser_Pdf_Block__c complete = block(
+            job.Id,
+            3,
+            new List<Id>{ accounts[0].Id },
+            new List<Id>{ saved.Id },
+            1
+        );
+        insert new List<DocGen_Browser_Pdf_Block__c>{ stopped, complete };
+
+        BatchApexErrorEvent evt = stoppedBlock(stopped.Id, 'Apex heap size too large: 30040639');
+        // Redelivery, and an event for a block that has since completed.
+        DocGenBatchFailureLog.record(
+            new List<BatchApexErrorEvent>{ evt, evt, stoppedBlock(complete.Id, 'Apex CPU time limit exceeded') }
+        );
+
+        String blockLog = [SELECT Error_Log__c FROM DocGen_Browser_Pdf_Block__c WHERE Id = :stopped.Id].Error_Log__c;
+        System.assertEquals(
+            'Sources 1–2 (' +
+                accounts[1].Id +
+                ')' +
+                DocGenBatchFailureLog.BLOCK_MARKER +
+                'System.LimitException: Apex heap size too large: 30040639',
+            blockLog,
+            'Names only the unsaved record, once, with the platform error.'
+        );
+        System.assertEquals(
+            null,
+            [SELECT Error_Log__c FROM DocGen_Browser_Pdf_Block__c WHERE Id = :complete.Id].Error_Log__c,
+            'A completed block is untouched.'
+        );
+        System.assertEquals(
+            null,
+            [SELECT Error_Log__c FROM DocGen_Job__c WHERE Id = :job.Id].Error_Log__c,
+            'Before finish() the job log is left for finish() to build from the block.'
+        );
+    }
+
+    // #759 — like a Print-Ready Packet, a Completed with Errors job merges its saved
+    // sources and leaves the failed ones out, numbered 1..saved without gaps.
+    @IsTest
+    static void completedWithErrorsDownloadsSavedSourcesWithoutTheFailedOnes() {
+        DocGen_Job__c job = makeJob('Completed with Errors', 4, 3);
+        List<Account> accounts = [SELECT Id FROM Account ORDER BY Name];
+        List<ContentVersion> files = new List<ContentVersion>{
+            makePdf('One', 'one'),
+            makePdf('Three', 'three'),
+            makePdf('Four', 'four')
+        };
+        insert files;
+        insert new List<DocGen_Browser_Pdf_Block__c>{
+            // Ordinals 1–2: one saved, one failed in the same block.
+            block(job.Id, 1, new List<Id>{ accounts[0].Id, accounts[1].Id }, new List<Id>{ files[0].Id, null }, 1),
+            block(job.Id, 3, new List<Id>{ accounts[0].Id }, new List<Id>{ files[1].Id }, 1),
+            block(job.Id, 4, new List<Id>{ accounts[1].Id }, new List<Id>{ files[2].Id }, 1)
+        };
+
+        DocGenBrowserPdf.JobDescription description = DocGenBrowserPdf.describe(job.Id);
+        System.assertEquals(true, description.ready, 'The saved PDFs can be downloaded.');
+        System.assertEquals(3, description.totalSources, 'Only the saved PDFs are merged.');
+        System.assert(DocGenBrowserPdf.downloadUrl(job.Id).contains('jobId=' + job.Id));
+
+        DocGenBrowserPdf.ManifestPage page = DocGenBrowserPdf.getManifestPage(job.Id, REVISION, 0);
+        System.assertEquals(3, page.sources.size());
+        System.assertEquals(true, page.done);
+        System.assertEquals(3, page.nextAfterOrdinal);
+        for (Integer i = 0; i < 3; i++) {
+            System.assertEquals(i + 1, page.sources[i].ordinal, 'Positions have no gap.');
+            System.assertEquals(files[i].Id, page.sources[i].versionId, 'The failed source is skipped.');
+        }
+        System.assertEquals(
+            new List<String>{
+                EncodingUtil.base64Encode(Blob.valueOf('%PDF-1.4 three')),
+                EncodingUtil.base64Encode(Blob.valueOf('%PDF-1.4 one')),
+                EncodingUtil.base64Encode(Blob.valueOf('%PDF-1.4 four'))
+            },
+            DocGenBrowserPdf.getSources(job.Id, REVISION, new List<Integer>{ 2, 1, 3 }),
+            'Positions map to the saved files in order.'
+        );
+        Boolean rejectedPastSaved = false;
+        try {
+            DocGenBrowserPdf.getSources(job.Id, REVISION, new List<Integer>{ 4 });
+        } catch (DocGenException e) {
+            rejectedPastSaved = true;
+        }
+        System.assert(rejectedPastSaved, 'There is no position for the failed source.');
+    }
+
+    @IsTest
+    static void partialDownloadRefusesWhenTheFailuresDoNotAddUp() {
+        DocGen_Job__c job = makeJob('Completed with Errors', 2, 1);
+        List<Account> accounts = [SELECT Id FROM Account ORDER BY Name];
+        ContentVersion saved = makePdf('Saved', 'saved');
+        insert saved;
+        // The job says one failed, but no block is missing a file.
+        insert new List<DocGen_Browser_Pdf_Block__c>{
+            block(job.Id, 1, new List<Id>{ accounts[0].Id }, new List<Id>{ saved.Id }, 1),
+            block(job.Id, 2, new List<Id>{ accounts[1].Id }, new List<Id>{ saved.Id }, 1)
+        };
+        Boolean refused = false;
+        try {
+            DocGenBrowserPdf.getManifestPage(job.Id, REVISION, 0);
+        } catch (DocGenException e) {
+            refused = e.getMessage().contains('unavailable');
+        }
+        System.assert(refused, 'An inconsistent job never silently drops or repeats a page.');
+    }
+
+    @IsTest
+    static void downloadReadinessRules() {
+        System.assert(DocGenBrowserPdf.isDownloadable('Completed', 3, 3, 0));
+        System.assert(!DocGenBrowserPdf.isDownloadable('Completed', 3, 2, 1));
+        System.assert(DocGenBrowserPdf.isDownloadable('Completed with Errors', 3, 2, 1));
+        System.assert(!DocGenBrowserPdf.isDownloadable('Completed with Errors', 3, 0, 3), 'Nothing saved.');
+        System.assert(!DocGenBrowserPdf.isDownloadable('Completed with Errors', 3, 1, 1), 'Counts must add up.');
+        System.assert(!DocGenBrowserPdf.isDownloadable('Failed', 3, 0, 3));
+        System.assert(!DocGenBrowserPdf.isDownloadable('Processing', 3, 2, 0));
+        Integer over = DocGenBrowserPdf.MAX_SKIPPED_SOURCES + 1;
+        System.assert(
+            !DocGenBrowserPdf.isDownloadable('Completed with Errors', over + 1, 1, over),
+            'Too many to skip.'
+        );
+    }
+
+    @IsTest
+    static void caughtSourceFailureNamesTheRecord() {
+        DocGen_Job__c job = makeJob('Processing', 1, 0);
+        Account gone = new Account(Name = 'Deleted before render');
+        insert gone;
+        delete gone;
+        insert block(job.Id, 1, new List<Id>{ gone.Id }, new List<Id>{ null }, 0);
+
+        Test.startTest();
+        Id batchId = Database.executeBatch(new DocGenBrowserPdfBatch(job.Id), 1);
+        update new DocGen_Job__c(Id = job.Id, Browser_Batch_Id__c = String.valueOf(batchId));
+        Test.stopTest();
+
+        String log = [SELECT Error_Log__c FROM DocGen_Job__c WHERE Id = :job.Id].Error_Log__c;
+        System.assert(
+            log.contains('Source 1 (' + gone.Id + '): record access is unavailable.'),
+            'A caught failure names the record, not only its position: ' + log
+        );
+    }
 }

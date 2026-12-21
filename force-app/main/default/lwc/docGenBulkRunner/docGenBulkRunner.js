@@ -42,6 +42,8 @@ import JOB_PARENT_RECORD_FIELD from '@salesforce/schema/DocGen_Job__c.Parent_Rec
 
 const POLL_INTERVAL_MS = 5000;
 const TERMINAL_STATUSES = ['Completed', 'Failed', 'Completed with Errors', 'Cancelled'];
+// #759: DocGenBrowserPdf.MAX_SKIPPED_SOURCES — above this, a partial browser download is not offered.
+const MAX_SKIPPED_BROWSER_SOURCES = 2000;
 // Statuses a bulk job can still be cancelled from (mirrors DocGenJobCancel.CANCELLABLE_STATUSES).
 const CANCELLABLE_STATUSES = ['Queued', 'Processing', 'Recovering'];
 const BROWSER_MERGE_MODE = 'browserMerge';
@@ -540,10 +542,17 @@ export default class DocGenBulkRunner extends NavigationMixin(LightningElement) 
         const status = job[JOB_STATUS_FIELD.fieldApiName];
         const success = job[JOB_SUCCESS_FIELD.fieldApiName] || 0;
         const total = job[JOB_TOTAL_FIELD.fieldApiName] || 0;
+        const errors = job[JOB_ERROR_FIELD.fieldApiName] || 0;
         const isWord = this._isWordNativeTemplate(job.Template__r);
         return {
+            // #759: like a Print-Ready Packet, a job with failures merges its saved documents
+            // without the failed ones. Mirrors DocGenBrowserPdf.isDownloadable.
             downloadReady:
-                status === 'Completed' && success > 0 && success === total && !job[JOB_ERROR_FIELD.fieldApiName],
+                (status === 'Completed' && success > 0 && success === total && !errors) ||
+                (status === 'Completed with Errors' &&
+                    success > 0 &&
+                    errors <= MAX_SKIPPED_BROWSER_SOURCES &&
+                    success + errors === total),
             retryReady:
                 total > 0 &&
                 job.CreatedById === CURRENT_USER_ID &&

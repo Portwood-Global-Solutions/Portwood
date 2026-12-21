@@ -261,7 +261,11 @@ private class DocGenJobCancelTest {
         partial.Error_Count__c = 1;
         update partial;
         DocGenBulkController.JobActions incomplete = DocGenBulkController.getJobActions(partial.Id);
-        System.assertEquals(false, incomplete.downloadReady);
+        System.assertEquals(
+            true,
+            incomplete.downloadReady,
+            '#759: the saved PDFs download without the failed one, like a Print-Ready Packet.'
+        );
         System.assertEquals(true, incomplete.retryReady, 'Missing PDFs can be retried.');
 
         DocGenJobCancel.cancel(running.Id);
