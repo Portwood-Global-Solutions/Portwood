@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Send Email** now opens with the subject and message already filled in, from the template being sent or from an organization default, with merge tags filled from the record. The sender can still edit both before sending. [Issue #605](https://github.com/Portwood-Global-Solutions/Portwood/issues/605)
+
+### Added
+
+- **Send Email text on a template (#605).** The template editor's Settings tab has a new **Send Email Defaults** section with an email subject and body. Merge tags such as `{Name}`, `{Account.Name}`, `{CloseDate:MM/dd/yyyy}` and `{Today}` are filled from the record when the Send Email action opens. A field the sender can't read comes out blank, and a tag that isn't a field, such as a typo, is left as written so the sender can spot it.
+- **Organization default email (#605).** Command Hub → Send Email Buttons has a new **Default email** box. Its subject and message are used for any template that has no Send Email text of its own, decided separately for the subject and the body. Tick **Use this for every template** to use the default even when a template has its own text.
+- Text the sender types is never replaced by the prefill, including after going back and choosing a different template. When nothing is set up, the compose step stays blank as before.
+- New end-to-end script `scripts/e2e-13-send-email-draft.apex` in the QA sequence.
+- **After upgrading:** nothing to set up. The change adds new fields only, with no new picklist values, and senders don't need access to the new fields for the prefill to work.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
