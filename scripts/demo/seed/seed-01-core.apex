@@ -21,6 +21,8 @@ if (!oldAccts.isEmpty()) {
     delete [SELECT Id FROM Contact WHERE AccountId IN :acctIds];
     delete oldAccts;
 }
+// Individual donors have no Account, so they are found by their demo email domain (#642).
+delete [SELECT Id FROM Contact WHERE Email LIKE '%@donors.example.org'];
 delete [SELECT Id FROM PricebookEntry WHERE Product2.ProductCode LIKE 'PWG-%' AND Pricebook2.IsStandard = FALSE];
 delete [SELECT Id FROM Pricebook2 WHERE Name = 'Portwood 2026 Wholesale Catalog'];
 delete [SELECT Id FROM PricebookEntry WHERE Product2.ProductCode LIKE 'PWG-%'];
@@ -493,7 +495,50 @@ List<Opportunity> opps = new List<Opportunity>{
         Description = MARK
     )
 };
-// Nonprofit donations (modeled as Opportunities) for impact report + receipt
+// Nonprofit donations (modeled as Opportunities) for impact report + receipt.
+// Each donation's Account is Rivers Alliance Foundation, the nonprofit RECEIVING the
+// gift (the impact report loops that Account's Opportunities). The person who GAVE it
+// is Donor__c: individual donors with their own addresses, so a receipt never thanks
+// the foundation for supporting itself (#642).
+List<Contact> donors = new List<Contact>{
+    new Contact(
+        FirstName = 'Helen',
+        LastName = 'Okafor',
+        Email = 'helen.okafor@donors.example.org',
+        MailingStreet = '1420 NE Alberta St',
+        MailingCity = 'Portland',
+        MailingState = 'OR',
+        MailingPostalCode = '97211'
+    ),
+    new Contact(
+        FirstName = 'Tomas',
+        LastName = 'Lindqvist',
+        Email = 'tomas.lindqvist@donors.example.org',
+        MailingStreet = '77 Cedar Hills Blvd',
+        MailingCity = 'Beaverton',
+        MailingState = 'OR',
+        MailingPostalCode = '97005'
+    ),
+    new Contact(
+        FirstName = 'Grace',
+        LastName = 'Nakamura',
+        Email = 'grace.nakamura@donors.example.org',
+        MailingStreet = '318 Main St',
+        MailingCity = 'Vancouver',
+        MailingState = 'WA',
+        MailingPostalCode = '98660'
+    ),
+    new Contact(
+        FirstName = 'Samuel',
+        LastName = 'Ortega',
+        Email = 'samuel.ortega@donors.example.org',
+        MailingStreet = '905 Willamette St',
+        MailingCity = 'Eugene',
+        MailingState = 'OR',
+        MailingPostalCode = '97401'
+    )
+};
+insert donors;
 String[] funds = new List<String>{
     'River Restoration Fund',
     'Clean Water Program',
@@ -513,6 +558,7 @@ for (Integer i = 0; i < funds.size(); i++) {
             CloseDate = today.addDays(-(5 + i * 7)),
             Type = 'Donation',
             Designation__c = funds[i],
+            Donor__c = donors[Math.mod(i, donors.size())].Id,
             Description = MARK + ' ' + funds[i]
         )
     );

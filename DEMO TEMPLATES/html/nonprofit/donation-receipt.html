@@ -1,6 +1,8 @@
 <!--
   Portwood DocGen DEMO — Tax-Deductible Donation Receipt (HTML -> PDF)
-  Base object: Opportunity (Type='Donation')   Parent: Account
+  Base object: Opportunity (Type='Donation')   Parents: Donor__r (the donor), Account (the nonprofit)
+  The donation's Account is the nonprofit receiving the gift, so the donor comes from
+  Donor__r, never from Account (#642).
   Flying Saucer CSS 2.1 safe (tables, solid colors, fixed units).
 -->
 <html>
@@ -41,7 +43,7 @@
     <table><tr><td style="text-align:center;"><span class="lbl">Receipt No. {Name} &nbsp;·&nbsp; Issued {Today:MMMM d, yyyy}</span></td></tr></table>
 
     <p class="thanks">
-      Dear {Account.Name},<br/><br/>
+      Dear {Donor__r.FirstName},<br/><br/>
       Thank you for your generous support of Rivers Alliance Foundation. Your contribution
       directly funds clean-water programs, river restoration, and community education.
       Please retain this letter as your official receipt for tax purposes.
@@ -52,9 +54,9 @@
         <td style="width:50%; vertical-align:top;">
           <div class="lbl">Donor</div>
           <table class="donor">
-            <tr><td><strong>{Account.Name}</strong></td></tr>
-            <tr><td>{Account.BillingStreet}</td></tr>
-            <tr><td>{Account.BillingCity}, {Account.BillingState} {Account.BillingPostalCode}</td></tr>
+            <tr><td><strong>{Donor__r.Name}</strong></td></tr>
+            <tr><td>{Donor__r.MailingStreet}</td></tr>
+            <tr><td>{Donor__r.MailingCity}, {Donor__r.MailingState} {Donor__r.MailingPostalCode}</td></tr>
           </table>
         </td>
         <td style="width:50%; vertical-align:top; text-align:right;">

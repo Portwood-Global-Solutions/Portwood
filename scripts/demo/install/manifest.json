@@ -617,7 +617,7 @@
             "orientation": "Portrait",
             "footerHtml": "<div style=\"text-align:center;font-size:8.5pt;color:#8795a3;\">Page {PageNumber} of {TotalPages}</div>",
             "testRecordSoql": "SELECT Id FROM Opportunity WHERE Type = 'Donation' AND Designation__c = 'River Restoration Fund' ORDER BY Amount DESC LIMIT 1",
-            "queryConfig": "Name, Amount, CloseDate, Type, Designation__c, Account.Name, Account.BillingStreet, Account.BillingCity, Account.BillingState, Account.BillingPostalCode"
+            "queryConfig": "Name, Amount, CloseDate, Type, Designation__c, Account.Name, Donor__r.Name, Donor__r.FirstName, Donor__r.MailingStreet, Donor__r.MailingCity, Donor__r.MailingState, Donor__r.MailingPostalCode"
         },
         {
             "key": "np-impact-report",
