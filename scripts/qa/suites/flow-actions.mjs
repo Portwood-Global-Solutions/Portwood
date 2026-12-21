@@ -1137,6 +1137,7 @@ System.debug('B=' + rr[1].success + '~' + rr[1].signatureRequestId + '~' + rr[1]
 System.debug('DISTINCT=' + (rr[0].signatureRequestId != rr[1].signatureRequestId));
 System.debug('URL=' + (rr[0].signerUrls != null && !rr[0].signerUrls.isEmpty() ? rr[0].signerUrls[0] : 'NONE'));
 System.debug('ECHO=' + rr[0].signerNames[0] + '~' + rr[0].signerEmails[0] + '~' + rr[0].signerRoles[0]);
+System.debug('LINKS=' + rr[0].publicLinksReady + '~' + String.isNotBlank(rr[0].setupMessage));
 List<DocGen_Signer__c> made = [SELECT Secure_Token__c FROM DocGen_Signer__c WHERE Signature_Request__c = :rr[0].signatureRequestId];
 System.debug('SIGNERS=' + made.size());
 if (!made.isEmpty()) { System.debug('TOKEN=' + made[0].Secure_Token__c); }
@@ -1203,6 +1204,20 @@ if (!made.isEmpty()) { System.debug('TOKEN=' + made[0].Secure_Token__c); }
             happy,
             'ECHO',
             ([n, e, role]) => n === `${P} Signer One` && e === 'qaflow.one@example.com' && role === 'Signer',
+            '',
+            SEVERITY.MAJOR
+        )
+    );
+    // #631 — the result must say when the links cannot reach an external signer.
+    out.push(
+        fromKey(
+            `${A}: Public Signing Links Ready and Setup Message match the signing site`,
+            happy,
+            'LINKS',
+            ([ready, hasMessage]) => {
+                const placeholder = /CONFIGURE_SITE_URL_IN_SETUP/.test(unesc(happy.map.URL || ''));
+                return ready === String(!placeholder) && hasMessage === String(placeholder);
+            },
             '',
             SEVERITY.MAJOR
         )

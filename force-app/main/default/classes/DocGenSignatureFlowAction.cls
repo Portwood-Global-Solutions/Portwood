@@ -216,7 +216,29 @@ global with sharing class DocGenSignatureFlowAction { // NOPMD AvoidGlobalModifi
             description='Error details if Success is FALSE. Common: template not found, missing signer data, or permission issues.'
         )
         global String errorMessage;
+
+        @InvocableVariable(
+            label='Public Signing Links Ready'
+            description='TRUE when the Signer URLs point at your public signing site. FALSE when no Signature Site URL is set up: the request is still created and a Portwood signer component in a Screen Flow can still use the Signer URLs, but the links will not open for an external signer. Check Setup Message.'
+        )
+        global Boolean publicLinksReady;
+
+        @InvocableVariable(
+            label='Setup Message'
+            description='When Public Signing Links Ready is FALSE, says what to set up so the Signer URLs open for external signers. Blank otherwise.'
+        )
+        global String setupMessage;
     }
+
+    /** #631 — shown when the Signer URLs were built without a public signing site. */
+    @TestVisible
+    private static final String NO_SITE_MESSAGE =
+        'No public signing site is set up, so these Signer URLs will not open for an external signer. ' +
+        'In Portwood → Signatures, set Signature Site URL to your public Salesforce Site or Experience Cloud site. ' +
+        'The request was created, and a Portwood signer component in a Screen Flow can still use these URLs.';
+
+    @TestVisible
+    private static final String NO_SITE_EMAIL_NOTE = ' Any invitation emails Portwood sent for this request contain the same link.';
 
     @InvocableMethod(
         label='Portwood: Create Signature Request'
@@ -360,11 +382,22 @@ global with sharing class DocGenSignatureFlowAction { // NOPMD AvoidGlobalModifi
             }
 
             // Populate result
+            Boolean linksReady = true;
             for (DocGenSignatureSenderController.SignerResult sr : signerResults) {
                 r.signerUrls.add(sr.signerUrl);
                 r.signerNames.add(sr.signerName);
                 r.signerEmails.add(sr.signerEmail);
                 r.signerRoles.add(sr.roleName);
+                if (DocGenSignatureSenderController.isSiteUrlPlaceholder(sr.signerUrl)) {
+                    linksReady = false;
+                }
+            }
+            // #631 — the URLs are kept as they are: the embedded signer reads its token
+            // from them. Success stays TRUE because the request exists; these two outputs
+            // tell the Flow the links cannot be sent to an external signer yet.
+            r.publicLinksReady = linksReady;
+            if (!linksReady) {
+                r.setupMessage = NO_SITE_MESSAGE + (req.sendEmails == false ? '' : NO_SITE_EMAIL_NOTE);
             }
 
             // Read email status

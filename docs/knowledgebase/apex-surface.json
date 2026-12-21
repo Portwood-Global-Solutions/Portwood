@@ -269,6 +269,8 @@
             "global String emailStatus",
             "global Boolean success",
             "global String errorMessage",
+            "global Boolean publicLinksReady",
+            "global String setupMessage",
             "global static List<Result> generate(List<Request> requests)"
         ]
     },

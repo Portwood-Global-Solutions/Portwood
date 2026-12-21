@@ -3017,7 +3017,9 @@ Select **+**, search for **Create Signature Request**, and choose the Portwood a
 
 Set expiration, message, and verification overrides only when your process needs them.
 
-Store **Signature Request Id**, **Signer URLs**, **Email Status**, **Success**, and **Error Message**. Connect the **fault path**: invalid signature inputs can fault the interview before outputs are returned.
+Store **Signature Request Id**, **Signer URLs**, **Email Status**, **Success**, **Error Message**, **Public Signing Links Ready**, and **Setup Message**. Connect the **fault path**: invalid signature inputs can fault the interview before outputs are returned.
+
+Before you send a **Signer URL** to an external signer, check **Public Signing Links Ready**. It is false when no **Signature Site URL** is set up. The request is still created and **Success** is still true, but the links will not open outside Salesforce, and **Setup Message** says what to set up. The **Portwood: Sign in Flow** component still works with those links.
 
 #### 3. Let the request finish the document
 
@@ -7028,6 +7030,8 @@ global List<String> signerRoles
 global String emailStatus
 global Boolean success
 global String errorMessage
+global Boolean publicLinksReady
+global String setupMessage
 global static List<Result> generate(List<Request> requests)
 ```
 

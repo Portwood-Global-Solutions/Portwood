@@ -3449,6 +3449,18 @@ public with sharing class DocGenSignatureSenderController {
         return '/apex/DocGenSignaturePdf';
     }
 
+    /**
+     * #631 — the stand-in base getSiteBaseUrl() returns when no Signature Site URL is set
+     * and no Site is active. Links built on it never open, so callers that hand links to a
+     * Flow or a person check isSiteUrlPlaceholder() and say what to set up.
+     */
+    public static final String SITE_URL_PLACEHOLDER = 'https://<CONFIGURE_SITE_URL_IN_SETUP>';
+
+    /** True when url was built on SITE_URL_PLACEHOLDER rather than a real signing site. */
+    public static Boolean isSiteUrlPlaceholder(String url) {
+        return url != null && url.startsWith(SITE_URL_PLACEHOLDER);
+    }
+
     public static String getSiteBaseUrl() {
         DocGen_Settings__c settings = DocGen_Settings__c.getOrgDefaults();
         String siteUrl = settings.Experience_Site_Url__c;
@@ -3468,7 +3480,7 @@ public with sharing class DocGenSignatureSenderController {
         }
 
         if (String.isBlank(siteUrl)) {
-            siteUrl = 'https://<CONFIGURE_SITE_URL_IN_SETUP>';
+            siteUrl = SITE_URL_PLACEHOLDER;
         }
 
         return normalizeSiteBaseUrl(siteUrl);
