@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Closing the template editor right after **Save as New Version** no longer asks whether to discard unsaved changes. [Issue #627](https://github.com/Portwood-Global-Solutions/Portwood/issues/627)
+
+### Fixed
+
+- **No false "discard changes?" after Save as New Version (#627).** When a saved value had a leading or trailing space or line break, such as a description ending with Enter, Salesforce stored it trimmed. Template Manager then reloaded the trimmed value into the form after it had recorded the form as saved, so **Close** warned "You have unsaved changes to this template" about work that was already saved. The editor now waits for that reload before recording the saved state. Close still warns when there really are unsaved edits.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
