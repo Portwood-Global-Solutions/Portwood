@@ -139,6 +139,8 @@
         <members>DocGenPngEncoder</members>
         <members>DocGenRichTextBoundaryTest</members>
         <members>DocGenSarahFixesTest</members>
+        <members>DocGenSendEmailComposer</members>
+        <members>DocGenSendEmailComposerTest</members>
         <members>DocGenService</members>
         <members>DocGenSetupController</members>
         <members>DocGenSetupControllerTest</members>
@@ -339,6 +341,9 @@
         <members>DocGen_Settings__c.AI_Provider_Class__c</members>
         <members>DocGen_Settings__c.Company_Name__c</members>
         <members>DocGen_Settings__c.Experience_Site_Url__c</members>
+        <members>DocGen_Settings__c.Send_Email_Default_Body__c</members>
+        <members>DocGen_Settings__c.Send_Email_Default_Override__c</members>
+        <members>DocGen_Settings__c.Send_Email_Default_Subject__c</members>
         <members>DocGen_Settings__c.Signature_Email_Brand_Color__c</members>
         <members>DocGen_Settings__c.Signature_Email_Footer_Text__c</members>
         <members>DocGen_Settings__c.Signature_Email_Logo_Url__c</members>
@@ -485,6 +490,8 @@
         <members>DocGen_Template__c.Query_Config__c</members>
         <members>DocGen_Template__c.Record_Filter__c</members>
         <members>DocGen_Template__c.Required_Permission_Sets__c</members>
+        <members>DocGen_Template__c.Send_Email_Body__c</members>
+        <members>DocGen_Template__c.Send_Email_Subject__c</members>
         <members>DocGen_Template__c.Signature_Type_Only__c</members>
         <members>DocGen_Template__c.Signer_Consent_Text__c</members>
         <members>DocGen_Template__c.Signer_Verification__c</members>
