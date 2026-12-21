@@ -578,8 +578,8 @@
             "related": ["custom-fonts", "fix-document"],
             "aliases": [],
             "review": {
-                "version": "3.60.0",
-                "date": "2026-10-24",
+                "version": "3.68.0",
+                "date": "2026-12-21",
                 "method": "source"
             }
         },

@@ -4931,6 +4931,15 @@ public with sharing class DocGenHtmlRenderer {
                 break;
             }
             String tag = pXml.substring(fldStart, tagEnd + 1).toUpperCase();
+            // #629 — a field with no cached display value is written self-closing:
+            // <w:fldSimple w:instr="PAGE"/>. It has no </w:fldSimple>, so searching for one
+            // either found nothing (the number vanished) or found a LATER field's close and
+            // swallowed the text between them ("Page 1 of 3" printed as "Page 1").
+            if (pXml.substring(tagEnd - 1, tagEnd) == '/') {
+                result += fldSimpleCounterRun(tag, '');
+                cursor = tagEnd + 1;
+                continue;
+            }
             Integer closeTag = pXml.indexOf('</w:fldSimple>', tagEnd);
             if (closeTag == -1) {
                 closeTag = pXml.indexOf('</w:fldSimple>', tagEnd);
@@ -4951,15 +4960,27 @@ public with sharing class DocGenHtmlRenderer {
                 }
             }
 
-            if (tag.contains('NUMPAGES')) {
-                result += '<w:r>' + fldRpr + '<w:t><span class="docgen-page-total"></span></w:t></w:r>';
-            } else if (tag.contains('PAGE')) {
-                result += '<w:r>' + fldRpr + '<w:t><span class="docgen-page-num"></span></w:t></w:r>';
-            }
-            // Skip other fldSimple types
+            result += fldSimpleCounterRun(tag, fldRpr);
             cursor = closeTag + '</w:fldSimple>'.length();
         }
         return result;
+    }
+
+    /**
+     * The run that replaces a PAGE / NUMPAGES <w:fldSimple>: a CSS counter span that
+     * Flying Saucer fills at render time. Other field types render nothing, as before.
+     * @param upperTag the field's opening tag, upper-cased
+     * @param fldRpr   the field's run properties, or '' when it has none
+     */
+    private static String fldSimpleCounterRun(String upperTag, String fldRpr) {
+        if (upperTag.contains('NUMPAGES')) {
+            return '<w:r>' + fldRpr + '<w:t><span class="docgen-page-total"></span></w:t></w:r>';
+        }
+        if (upperTag.contains('PAGE')) {
+            return '<w:r>' + fldRpr + '<w:t><span class="docgen-page-num"></span></w:t></w:r>';
+        }
+        // Skip other fldSimple types
+        return '';
     }
 
     /**

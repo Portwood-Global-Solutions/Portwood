@@ -1432,6 +1432,12 @@ Page {PageNumber} of {TotalPages}
 
 Keep page-number tags in the Header/Footer HTML fields, where page numbering is supported. They are different from a field such as `{AccountNumber}`.
 
+**In a Word template**, use Word's own page number instead: in the footer, choose **Insert → Page Number** (or **Insert → Quick Parts → Field → Page**, and **NumPages** for the total). Portwood prints the live page number in the PDF.
+
+A footer made in another program, such as LibreOffice or a generated `.docx`, can store the page number without a sample number inside it. In Portwood 3.68 and earlier, that footer printed only `Page`, or `Page 1` where it should have said `Page 1 of 3`, with no error. Portwood now prints those page numbers too. To fix a document printed by an older version, generate it again.
+
+**You are done when:** every page of the PDF shows its own number, and the total when your footer has one.
+
 #### Add a watermark or background
 
 1. Save the template at least once.
