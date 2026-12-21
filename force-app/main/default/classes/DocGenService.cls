@@ -3523,15 +3523,69 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     /**
      * Prefixes root-relative URLs (src="/…", href="/…", url(/…)) with baseUrl.
      * Protocol-relative (//host), absolute, data: and fragment URLs are left alone.
+     *
+     * #760 — scans with indexOf rather than replaceAll: this runs over the whole merged
+     * document, and a regex over about a megabyte of input stops with an uncatchable
+     * "Regex too complicated". Matches what the two patterns
+     * `(?i)\b(?:src|href)\s*=\s*["']/(?!/)` and `(?i)url\(\s*["']?/(?!/)` matched.
      */
     @TestVisible
     private static String absolutizeSalesforceUrls(String html, String baseUrl) {
         if (String.isBlank(html) || String.isBlank(baseUrl)) {
             return html;
         }
-        String base = Matcher.quoteReplacement(baseUrl.removeEnd('/'));
-        String result = html.replaceAll('(?i)(\\b(?:src|href)\\s*=\\s*["\'])/(?!/)', '$1' + base + '/');
-        return result.replaceAll('(?i)(url\\(\\s*["\']?)/(?!/)', '$1' + base + '/');
+        String base = baseUrl.removeEnd('/');
+        List<String> parts = new List<String>();
+        Integer last = 0;
+        Integer slash = html.indexOf('/');
+        while (slash >= 0) {
+            Boolean doubled = slash + 1 < html.length() && html.charAt(slash + 1) == 47;
+            if (!doubled && startsRootRelativeUrl(html, slash)) {
+                parts.add(html.substring(last, slash));
+                parts.add(base);
+                last = slash;
+            }
+            slash = html.indexOf('/', doubled ? slash + 2 : slash + 1);
+        }
+        if (parts.isEmpty()) {
+            return html;
+        }
+        parts.add(html.substring(last));
+        return String.join(parts, '');
+    }
+
+    /** True when the slash at `slash` opens a src="/…", href='/…' or url(/…) value. */
+    private static Boolean startsRootRelativeUrl(String html, Integer slash) {
+        Integer before = slash - 1;
+        if (before < 0) {
+            return false;
+        }
+        Integer c = html.charAt(before);
+        Boolean quoted = c == 34 || c == 39;
+        // url(  ["']?  /
+        Integer paren = skipRegexWhitespaceBack(html, quoted ? before - 1 : before);
+        if (paren >= 3 && html.charAt(paren) == 40 && html.substring(paren - 3, paren).equalsIgnoreCase('url')) {
+            return true;
+        }
+        if (!quoted) {
+            return false;
+        }
+        // \b(src|href)  =  ["']  /
+        Integer equalsAt = skipRegexWhitespaceBack(html, before - 1);
+        if (equalsAt < 0 || html.charAt(equalsAt) != 61) {
+            return false;
+        }
+        Integer nameEnd = skipRegexWhitespaceBack(html, equalsAt - 1);
+        return endsWithWord(html, nameEnd, 'src') || endsWithWord(html, nameEnd, 'href');
+    }
+
+    /** True when `word` (any case) ends at lastIndex and starts at a regex word boundary. */
+    private static Boolean endsWithWord(String text, Integer lastIndex, String word) {
+        Integer start = lastIndex - word.length() + 1;
+        if (start < 0 || !text.substring(start, lastIndex + 1).equalsIgnoreCase(word)) {
+            return false;
+        }
+        return start == 0 || !isRegexWordChar(text.charAt(start - 1));
     }
 
     /**
@@ -9754,44 +9808,42 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             .replace('&quot;', '"');
         html = DocGenHtmlRenderer.decodeNumericEntities(html);
 
-        // Split into paragraphs by <p>, <div>, and <br> tags
-        // First, normalize paragraph boundaries: replace </p><p>, </div><div>, <br>, <br/> with a delimiter
-        String delim = '\n__PARA__\n';
-        String normalized = html;
-        normalized = normalized.replaceAll('(?i)</p>\\s*<p[^>]*>', delim);
-        normalized = normalized.replaceAll('(?i)</div>\\s*<div[^>]*>', delim);
-        normalized = normalized.replaceAll('(?i)<br\\s*/?>', delim);
-        normalized = normalized.replaceAll('(?i)</?p[^>]*>', delim);
-        normalized = normalized.replaceAll('(?i)</?div[^>]*>', delim);
-        for (String heading : new List<String>{ 'h1', 'h2', 'h3', 'h4', 'h5', 'h6' }) {
-            normalized = normalized.replaceAll('(?i)<' + heading, delim + '<' + heading);
-            normalized = normalized.replaceAll('(?i)</' + heading + '>', '</' + heading + '>' + delim);
-        }
+        // Split into paragraphs at <p>, <div>, <br> and heading boundaries.
+        String normalized = normalizeRichTextParagraphBoundaries(html);
+        Integer delimLen = RICH_TEXT_PARA_DELIM.length();
 
-        List<String> paragraphs = normalized.split(delim);
-
-        // Build DOCX XML: close current context, emit paragraphs, reopen context
-        String result = '</w:t></w:r>'; // close current run
+        // Build DOCX XML: close current context, emit paragraphs, reopen context.
+        // Collected in a list and joined once: a shared snippet can expand to about
+        // a million characters, and `result +=` per paragraph re-copies everything
+        // built so far, so its cost grows with the square of the document.
+        List<String> parts = new List<String>{ '</w:t></w:r>' }; // close current run
 
         Boolean firstPara = true;
-        for (String para : paragraphs) {
+        Integer cursor = 0;
+        Integer len = normalized.length();
+        while (cursor <= len) {
+            // indexOf, not String.split: split is a regex over the whole body.
+            Integer next = normalized.indexOf(RICH_TEXT_PARA_DELIM, cursor);
+            Integer paraEnd = next == -1 ? len : next;
             // Do not trim pasted paragraph text.  The rich-text editor stores
             // leading/trailing spaces and non-breaking spaces as content.
-            if (para == null || para.length() == 0) {
-                continue;
-            }
+            if (paraEnd > cursor) {
+                if (!firstPara) {
+                    // Let the source/template paragraph styling control spacing;
+                    // adding a fixed 6pt gap changes the pasted layout.
+                    parts.add('</w:p><w:p>'); // new paragraph
+                } else {
+                    // Continue in the same paragraph as the merge tag
+                    firstPara = false;
+                }
 
-            if (!firstPara) {
-                // Let the source/template paragraph styling control spacing;
-                // adding a fixed 6pt gap changes the pasted layout.
-                result += '</w:p><w:p>'; // new paragraph
-            } else {
-                // Continue in the same paragraph as the merge tag
-                firstPara = false;
+                // Process inline content within this paragraph
+                parts.add(processInlineHtml(normalized.substring(cursor, paraEnd), inheritedRunProperties));
             }
-
-            // Process inline content within this paragraph
-            result += processInlineHtml(para, inheritedRunProperties);
+            if (next == -1) {
+                break;
+            }
+            cursor = next + delimLen;
         }
 
         // If we never output anything, just return empty text
@@ -9800,8 +9852,205 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         }
 
         // Reopen run/text context for any content after the merge tag
-        result += '<w:r>' + inheritedRunProperties + '<w:t xml:space="preserve">';
-        return result;
+        parts.add('<w:r>' + inheritedRunProperties + '<w:t xml:space="preserve">');
+        return String.join(parts, '');
+    }
+
+    private static final String RICH_TEXT_PARA_DELIM = '\n__PARA__\n';
+
+    /**
+     * Marks paragraph boundaries in rich-text HTML with RICH_TEXT_PARA_DELIM.
+     *
+     * This replaces a chain of whole-body regexes, and it is a LINEAR SCAN on purpose:
+     *   (?i)</p>\s*<p[^>]*>     -> delim      (?i)</?p[^>]*>    -> delim
+     *   (?i)</div>\s*<div[^>]*> -> delim      (?i)</?div[^>]*>  -> delim
+     *   (?i)<br\s*\/?>          -> delim      (?i)<hN -> delim + '<hN', (?i)</hN> -> '</hN>' + delim
+     * A shared snippet can expand to 1,000,000 characters (DocGenSnippetService.MAX_EXPANDED),
+     * and a Matcher that reads about a megabyte of input throws the uncatchable
+     * `System.LimitException: Regex too complicated`, so every Word template whose snippet
+     * expanded that far failed to generate. The passes run in the same order as the regexes
+     * did, because an earlier pass can consume a '>' that a later `[^>]*>` would otherwise
+     * reach (e.g. an unclosed "<pp" before a <br>). Matching follows Java's (?i) without
+     * UNICODE_CASE, so only ASCII letters fold, and \s is [ \t\n\x0B\f\r].
+     */
+    @TestVisible
+    private static String normalizeRichTextParagraphBoundaries(String html) {
+        String normalized = richTextReplaceClosePairOpen(html, 'p');
+        normalized = richTextReplaceClosePairOpen(normalized, 'div');
+        normalized = richTextReplaceBreaks(normalized);
+        normalized = richTextReplaceOpenOrClose(normalized, 'p');
+        normalized = richTextReplaceOpenOrClose(normalized, 'div');
+        return richTextDelimitHeadings(normalized);
+    }
+
+    /** `(?i)</name>\s*<name[^>]*>` -> delim, by scan. */
+    private static String richTextReplaceClosePairOpen(String s, String name) {
+        String closeTag = '</' + name + '>';
+        String openTag = '<' + name;
+        List<String> parts = new List<String>();
+        Integer copied = 0;
+        Integer i = s.indexOf('<');
+        while (i != -1) {
+            Integer matchEnd = -1;
+            if (richTextStartsWithAscii(s, i, closeTag)) {
+                Integer j = richTextSkipSpace(s, i + closeTag.length());
+                if (richTextStartsWithAscii(s, j, openTag)) {
+                    Integer gt = s.indexOf('>', j + openTag.length());
+                    if (gt != -1) {
+                        matchEnd = gt + 1;
+                    }
+                }
+            }
+            if (matchEnd == -1) {
+                i = s.indexOf('<', i + 1);
+                continue;
+            }
+            parts.add(s.substring(copied, i));
+            parts.add(RICH_TEXT_PARA_DELIM);
+            copied = matchEnd;
+            i = s.indexOf('<', matchEnd);
+        }
+        return richTextFinish(s, parts, copied);
+    }
+
+    /** `(?i)<br\s*\/?>` -> delim, by scan. */
+    private static String richTextReplaceBreaks(String s) {
+        List<String> parts = new List<String>();
+        Integer copied = 0;
+        Integer len = s.length();
+        Integer i = s.indexOf('<');
+        while (i != -1) {
+            Integer matchEnd = -1;
+            if (richTextStartsWithAscii(s, i, '<br')) {
+                Integer j = richTextSkipSpace(s, i + 3);
+                if (j < len && s.charAt(j) == 47) {
+                    j++; // optional '/'
+                }
+                if (j < len && s.charAt(j) == 62) {
+                    matchEnd = j + 1; // '>'
+                }
+            }
+            if (matchEnd == -1) {
+                i = s.indexOf('<', i + 1);
+                continue;
+            }
+            parts.add(s.substring(copied, i));
+            parts.add(RICH_TEXT_PARA_DELIM);
+            copied = matchEnd;
+            i = s.indexOf('<', matchEnd);
+        }
+        return richTextFinish(s, parts, copied);
+    }
+
+    /** `(?i)</?name[^>]*>` -> delim, by scan. Like the regex, "<p" also matches "<pre>". */
+    private static String richTextReplaceOpenOrClose(String s, String name) {
+        List<String> parts = new List<String>();
+        Integer copied = 0;
+        Integer len = s.length();
+        Integer i = s.indexOf('<');
+        while (i != -1) {
+            Integer nameAt = i + 1;
+            if (nameAt < len && s.charAt(nameAt) == 47) {
+                nameAt++; // optional '/'
+            }
+            Integer matchEnd = -1;
+            if (richTextStartsWithAscii(s, nameAt, name)) {
+                Integer gt = s.indexOf('>', nameAt + name.length());
+                if (gt != -1) {
+                    matchEnd = gt + 1;
+                }
+            }
+            if (matchEnd == -1) {
+                i = s.indexOf('<', i + 1);
+                continue;
+            }
+            parts.add(s.substring(copied, i));
+            parts.add(RICH_TEXT_PARA_DELIM);
+            copied = matchEnd;
+            i = s.indexOf('<', matchEnd);
+        }
+        return richTextFinish(s, parts, copied);
+    }
+
+    /**
+     * `(?i)<hN` -> delim + '<hN' and `(?i)</hN>` -> '</hN>' + delim for N = 1..6, in one scan.
+     * The twelve regex passes this replaces matched disjoint text and never re-matched their
+     * own output, so a single pass gives the same result, including the lowercased tag name.
+     */
+    private static String richTextDelimitHeadings(String s) {
+        List<String> parts = new List<String>();
+        Integer copied = 0;
+        Integer len = s.length();
+        Integer i = s.indexOf('<');
+        while (i != -1) {
+            if (i + 2 < len && richTextStartsWithAscii(s, i + 1, 'h') && richTextIsHeadingDigit(s.charAt(i + 2))) {
+                parts.add(s.substring(copied, i));
+                parts.add(RICH_TEXT_PARA_DELIM + '<h' + String.fromCharArray(new List<Integer>{ s.charAt(i + 2) }));
+                copied = i + 3;
+                i = s.indexOf('<', copied);
+                continue;
+            }
+            if (
+                i + 4 < len &&
+                s.charAt(i + 1) == 47 &&
+                richTextStartsWithAscii(s, i + 2, 'h') &&
+                richTextIsHeadingDigit(s.charAt(i + 3)) &&
+                s.charAt(i + 4) == 62
+            ) {
+                parts.add(s.substring(copied, i));
+                parts.add(
+                    '</h' + String.fromCharArray(new List<Integer>{ s.charAt(i + 3) }) + '>' + RICH_TEXT_PARA_DELIM
+                );
+                copied = i + 5;
+                i = s.indexOf('<', copied);
+                continue;
+            }
+            i = s.indexOf('<', i + 1);
+        }
+        return richTextFinish(s, parts, copied);
+    }
+
+    private static String richTextFinish(String s, List<String> parts, Integer copied) {
+        if (parts.isEmpty()) {
+            return s;
+        }
+        parts.add(s.substring(copied));
+        return String.join(parts, '');
+    }
+
+    /** True when `s` has `lowerText` at `pos`, folding only ASCII A-Z (Java's (?i) default). */
+    private static Boolean richTextStartsWithAscii(String s, Integer pos, String lowerText) {
+        Integer n = lowerText.length();
+        if (pos < 0 || pos + n > s.length()) {
+            return false;
+        }
+        for (Integer k = 0; k < n; k++) {
+            Integer c = s.charAt(pos + k);
+            if (c >= 65 && c <= 90) {
+                c += 32;
+            }
+            if (c != lowerText.charAt(k)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Skips regex `\s` ([ \t\n\x0B\f\r]) from `i`. */
+    private static Integer richTextSkipSpace(String s, Integer i) {
+        Integer len = s.length();
+        while (i < len) {
+            Integer c = s.charAt(i);
+            if (c != 32 && (c < 9 || c > 13)) {
+                break;
+            }
+            i++;
+        }
+        return i;
+    }
+
+    private static Boolean richTextIsHeadingDigit(Integer c) {
+        return c >= 49 && c <= 54; // '1'..'6'
     }
 
     /**
@@ -14967,7 +15216,11 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         if (!needsWrap)
             return s;
 
-        String out = '';
+        // #760 — markup and plain text are copied in ranges and joined once. Appending one
+        // character at a time recopied the whole output on every step, so one non-Latin
+        // letter in a 500 KB statement cost more CPU than a synchronous request has.
+        List<String> parts = new List<String>();
+        Integer plainStart = 0; // start of the text not yet copied, when no run is open
         Integer i = 0;
         Integer runStart = -1;
         List<PdfGlyphStyle> styleStack = new List<PdfGlyphStyle>{ new PdfGlyphStyle('11pt', false) };
@@ -14976,58 +15229,46 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             if (cp == 60) {
                 // '<' — entering markup; close any open run first
                 if (runStart >= 0) {
-                    out +=
-                        '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' +
-                        s.substring(runStart, i) +
-                        '</span>';
+                    parts.add(unicodeFontRun(s.substring(runStart, i)));
                     runStart = -1;
+                    plainStart = i;
                 }
                 Integer tagEnd = s.indexOf('>', i);
                 if (tagEnd < 0) {
-                    out += s.substring(i, i + 1);
                     i++;
                     continue;
                 }
-                String tag = s.substring(i, tagEnd + 1);
-                updatePdfGlyphStyleStack(styleStack, tag);
-                out += tag;
+                updatePdfGlyphStyleStack(styleStack, s.substring(i, tagEnd + 1));
                 i = tagEnd + 1;
                 continue;
             }
             if (codepointNeedsPdfGlyphImage(cp)) {
                 if (runStart >= 0) {
-                    out +=
-                        '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' +
-                        s.substring(runStart, i) +
-                        '</span>';
+                    parts.add(unicodeFontRun(s.substring(runStart, i)));
                     runStart = -1;
+                } else {
+                    parts.add(s.substring(plainStart, i));
                 }
-                out += pdfGlyphImageHtml(cp, styleStack[styleStack.size() - 1]);
-            } else if (codepointNeedsUnicodeFont(cp)) {
-                if (runStart < 0)
+                parts.add(pdfGlyphImageHtml(cp, styleStack[styleStack.size() - 1]));
+                plainStart = i + 1;
+            } else if (codepointNeedsUnicodeFont(cp) || nextCodepointIsCombiningMark(s, i, len)) {
+                if (runStart < 0) {
+                    parts.add(s.substring(plainStart, i));
                     runStart = i;
-            } else if (nextCodepointIsCombiningMark(s, i, len)) {
-                if (runStart < 0)
-                    runStart = i;
-            } else {
-                if (runStart >= 0) {
-                    out +=
-                        '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' +
-                        s.substring(runStart, i) +
-                        '</span>';
-                    runStart = -1;
                 }
-                out += s.substring(i, i + 1);
+            } else if (runStart >= 0) {
+                parts.add(unicodeFontRun(s.substring(runStart, i)));
+                runStart = -1;
+                plainStart = i;
             }
             i++;
         }
-        if (runStart >= 0) {
-            out +=
-                '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' +
-                s.substring(runStart, len) +
-                '</span>';
-        }
-        return out;
+        parts.add(runStart >= 0 ? unicodeFontRun(s.substring(runStart, len)) : s.substring(plainStart, len));
+        return String.join(parts, '');
+    }
+
+    private static String unicodeFontRun(String text) {
+        return '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' + text + '</span>';
     }
 
     private static Boolean nextCodepointIsCombiningMark(String s, Integer i, Integer len) {
@@ -15470,20 +15711,51 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 s = s.replace(token, String.fromCharArray(new List<Integer>{ entityMap.get(name) }));
             }
         }
-        Matcher numeric = Pattern.compile('&#(x[0-9a-fA-F]+|[0-9]+);').matcher(s);
-        String out = '';
+        // #760 — this runs over the whole merged body, so it scans with indexOf rather
+        // than a regex: Apex stops a regex that reads about a megabyte of input with an
+        // uncatchable "Regex too complicated", and any `&amp;` in a large statement got
+        // here. Matches exactly what `&#(x[0-9a-fA-F]+|[0-9]+);` matched.
+        Integer at = s.indexOf('&#');
+        if (at == -1) {
+            return s;
+        }
+        Integer len = s.length();
+        List<String> parts = new List<String>();
         Integer last = 0;
-        while (numeric.find()) {
-            Integer cp = parseHtmlEntityCodepoint(numeric.group(1));
-            if (cp != null && codepointNeedsUnicodeFont(cp)) {
-                out += s.substring(last, numeric.start()) + String.fromCharArray(new List<Integer>{ cp });
-                last = numeric.end();
+        while (at != -1) {
+            Integer digitsStart = at + 2;
+            Boolean hex = digitsStart < len && s.charAt(digitsStart) == 120; // 'x'
+            Integer j = hex ? digitsStart + 1 : digitsStart;
+            while (j < len && (hex ? isHexDigit(s.charAt(j)) : isDecimalDigit(s.charAt(j)))) {
+                j++;
+            }
+            Integer firstDigit = hex ? digitsStart + 1 : digitsStart;
+            if (j > firstDigit && j < len && s.charAt(j) == 59) {
+                // ';'
+                Integer cp = parseHtmlEntityCodepoint(s.substring(digitsStart, j));
+                if (cp != null && codepointNeedsUnicodeFont(cp)) {
+                    parts.add(s.substring(last, at));
+                    parts.add(String.fromCharArray(new List<Integer>{ cp }));
+                    last = j + 1;
+                }
+                at = s.indexOf('&#', j + 1);
+            } else {
+                at = s.indexOf('&#', at + 1);
             }
         }
-        if (last > 0) {
-            s = out + s.substring(last);
+        if (last == 0) {
+            return s;
         }
-        return s;
+        parts.add(s.substring(last));
+        return String.join(parts, '');
+    }
+
+    private static Boolean isDecimalDigit(Integer c) {
+        return c >= 48 && c <= 57;
+    }
+
+    private static Boolean isHexDigit(Integer c) {
+        return isDecimalDigit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
     }
 
     private static Integer parseHtmlEntityCodepoint(String raw) {
@@ -15518,9 +15790,13 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     // alias of {TotalPages} because the designer's toolbar key suggested that name.
     // Only real braces match: an author who writes &#123;PageNumber&#125; in the body
     // is asking for the literal text (header/footer entities are decoded before merge).
-    private static final Pattern PAGE_COUNTER_TOKEN = Pattern.compile(
-        '(?i)\\{\\s*(PageNumber|TotalPages|PageTotal)\\s*\\}'
-    );
+    //
+    // #760 — found with indexOf, never a Pattern. These scans run over the whole merged
+    // body of every HTML and Canvas PDF, and Apex stops any regex that has to read about
+    // a megabyte of input with "Regex too complicated", a LimitException nothing can
+    // catch. A statement with a few thousand rows is that big.
+    // Index 0 is the page number; every other name is the page total.
+    private static final List<String> PAGE_COUNTER_NAMES = new List<String>{ 'PageNumber', 'TotalPages', 'PageTotal' };
     @TestVisible
     private static final String PAGE_NUMBER_CLASS = 'docgen-page-number';
     @TestVisible
@@ -15535,7 +15811,73 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     );
 
     private static Boolean hasPageCounterTokens(String html) {
-        return String.isNotBlank(html) && PAGE_COUNTER_TOKEN.matcher(html).find();
+        return String.isNotBlank(html) && mentionsPageCounter(html) && nextPageCounterToken(html, 0) != null;
+    }
+
+    /** Cheap first pass: most bodies never name a counter, so they skip the brace scan. */
+    private static Boolean mentionsPageCounter(String html) {
+        for (String name : PAGE_COUNTER_NAMES) {
+            if (html.containsIgnoreCase(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The next `{ name }` page-counter token at or after fromIndex, as
+     * {start, end (exclusive), index into PAGE_COUNTER_NAMES}, or null. Matches what
+     * the #683 pattern `(?i)\{\s*(PageNumber|TotalPages|PageTotal)\s*\}` matched.
+     */
+    private static List<Integer> nextPageCounterToken(String html, Integer fromIndex) {
+        Integer open = html.indexOf('{', fromIndex);
+        while (open >= 0) {
+            Integer nameStart = skipRegexWhitespace(html, open + 1);
+            for (Integer kind = 0; kind < PAGE_COUNTER_NAMES.size(); kind++) {
+                String name = PAGE_COUNTER_NAMES[kind];
+                Integer nameEnd = nameStart + name.length();
+                if (nameEnd <= html.length() && html.substring(nameStart, nameEnd).equalsIgnoreCase(name)) {
+                    Integer close = skipRegexWhitespace(html, nameEnd);
+                    if (close < html.length() && html.charAt(close) == 125) {
+                        return new List<Integer>{ open, close + 1, kind };
+                    }
+                }
+            }
+            open = html.indexOf('{', open + 1);
+        }
+        return null;
+    }
+
+    /** First index at or after i that is not regex `\s` whitespace (space, tab, LF, VT, FF, CR). */
+    @TestVisible
+    private static Integer skipRegexWhitespace(String text, Integer i) {
+        while (i < text.length()) {
+            Integer c = text.charAt(i);
+            if (c != 32 && (c < 9 || c > 13)) {
+                break;
+            }
+            i++;
+        }
+        return i;
+    }
+
+    /** Last index at or before i that is not regex `\s` whitespace; -1 when there is none. */
+    @TestVisible
+    private static Integer skipRegexWhitespaceBack(String text, Integer i) {
+        while (i >= 0) {
+            Integer c = text.charAt(i);
+            if (c != 32 && (c < 9 || c > 13)) {
+                break;
+            }
+            i--;
+        }
+        return i;
+    }
+
+    /** Regex `\w`: ASCII letters, digits and underscore. */
+    @TestVisible
+    private static Boolean isRegexWordChar(Integer c) {
+        return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
     }
 
     /** True when a counter band is plain text in simple wrappers — no images, tables or styling. */
@@ -15546,18 +15888,24 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     /** Replaces every page-counter token with the span its `:before` counter rule fills. */
     @TestVisible
     private static String toPageCounterSpans(String html) {
-        if (!hasPageCounterTokens(html)) {
+        if (String.isBlank(html) || !mentionsPageCounter(html)) {
             return html;
         }
-        Matcher m = PAGE_COUNTER_TOKEN.matcher(html);
-        String out = '';
+        List<String> parts = new List<String>();
         Integer last = 0;
-        while (m.find()) {
-            String cls = 'PageNumber'.equalsIgnoreCase(m.group(1)) ? PAGE_NUMBER_CLASS : TOTAL_PAGES_CLASS;
-            out += html.substring(last, m.start()) + '<span class="' + cls + '"></span>';
-            last = m.end();
+        List<Integer> token = nextPageCounterToken(html, 0);
+        while (token != null) {
+            String cls = token[2] == 0 ? PAGE_NUMBER_CLASS : TOTAL_PAGES_CLASS;
+            parts.add(html.substring(last, token[0]));
+            parts.add('<span class="' + cls + '"></span>');
+            last = token[1];
+            token = nextPageCounterToken(html, last);
         }
-        return out + html.substring(last);
+        if (parts.isEmpty()) {
+            return html;
+        }
+        parts.add(html.substring(last));
+        return String.join(parts, '');
     }
 
     // v1.90 — detect an author-declared @page rule in concatenated <style> blocks.

@@ -1,15 +1,15 @@
 {
   "packageDirectories": [
     {
-      "versionName": "v3.66.0 — Large-document signing, browser bulk PDFs, Excel formulas",
-      "versionNumber": "3.66.0.NEXT",
+      "versionName": "v3.68.0 — Large-document reliability and typed-name signing",
+      "versionNumber": "3.68.0.NEXT",
       "path": "force-app",
       "default": true,
       "definitionFile": "config/build-def.json",
       "postInstallScript": "DocGenEmailTemplateInstall",
       "package": "Portwood",
-      "ancestorId": "04tVx000001FJD3IAO",
-      "versionDescription": "Sign larger documents online, merge bulk PDFs in the browser or from a saved report, add PDF attachments to templates, and keep Excel formulas, merges and print areas in step with loop rows."
+      "ancestorId": "04tVx000001HaOHIA0",
+      "versionDescription": "Large PDFs, Word documents converted to PDF, and documents sent for signature now generate reliably at a megabyte of content and more. Typed-name signatures complete again, and a dollar sign or backslash in a signed value prints exactly as typed."
     },
     {
       "versionName": "v1.1.0 — No installation key",
@@ -259,6 +259,8 @@
     "Portwood@3.63.0-1": "04tVx000001CfejIAC",
     "Portwood@3.64.0-1": "04tVx000001FBU1IAO",
     "Portwood@3.65.0-1": "04tVx000001FJD3IAO",
-    "Portwood@3.66.0-1": "04tVx000001GPRhIAO"
+    "Portwood@3.66.0-1": "04tVx000001GPRhIAO",
+    "Portwood@3.67.0-1": "04tVx000001HaOHIA0",
+    "Portwood@3.68.0-1": "04tVx000001HlefIAC"
   }
 }

@@ -114,6 +114,7 @@
         <members>DocGenJobCancel</members>
         <members>DocGenJobCancelTest</members>
         <members>DocGenJobCleanup</members>
+        <members>DocGenLargeBodyTest</members>
         <members>DocGenLargeSigningPdfTest</members>
         <members>DocGenMergeJob</members>
         <members>DocGenMigrationRest</members>
@@ -137,6 +138,7 @@
         <members>DocGenPdfSaveQueueable</members>
         <members>DocGenPngEncoder</members>
         <members>DocGenProviderDateNormalizationTest</members>
+        <members>DocGenRichTextBoundaryTest</members>
         <members>DocGenSarahFixesTest</members>
         <members>DocGenService</members>
         <members>DocGenSetupController</members>

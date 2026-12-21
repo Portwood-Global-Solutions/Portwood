@@ -28,7 +28,9 @@ private class DocGenSignatureSnippetTest {
             Type__c = 'HTML',
             Output_Format__c = 'PDF'
         );
-        insert tmpl;
+        // SYSTEM_MODE test data: optional namespaced fields are inaccessible to the package-build
+        // test user (same reason TestDataFactory and DocGenSnippetTest insert this way).
+        Database.insert(tmpl, AccessLevel.SYSTEM_MODE);
         ContentVersion bodyCv = new ContentVersion(
             Title = tmpl.Name + ' Body',
             PathOnClient = 'template.html',
@@ -36,10 +38,13 @@ private class DocGenSignatureSnippetTest {
             FirstPublishLocationId = tmpl.Id
         );
         insert bodyCv;
-        insert new DocGen_Template_Version__c(
-            Template__c = tmpl.Id,
-            Is_Active__c = true,
-            Content_Version_Id__c = bodyCv.Id
+        Database.insert(
+            new DocGen_Template_Version__c(
+                Template__c = tmpl.Id,
+                Is_Active__c = true,
+                Content_Version_Id__c = bodyCv.Id
+            ),
+            AccessLevel.SYSTEM_MODE
         );
         return tmpl.Id;
     }
@@ -61,6 +66,7 @@ private class DocGenSignatureSnippetTest {
             SELECT Frozen_Document_CV_Id__c
             FROM DocGen_Signature_Request__c
             WHERE Template__c = :templateId
+            WITH SYSTEM_MODE
             LIMIT 1
         ];
         String json = [SELECT VersionData FROM ContentVersion WHERE Id = :req.Frozen_Document_CV_Id__c]
@@ -210,6 +216,7 @@ private class DocGenSignatureSnippetTest {
             SELECT Tag_Text__c, Placement_Type__c, Signer__r.Role_Name__c
             FROM DocGen_Signature_Placement__c
             WHERE Signature_Request__r.Template__c = :tplId
+            WITH SYSTEM_MODE
         ]) {
             System.assertEquals('Customer', p.Signer__r.Role_Name__c);
             typeBySentinel.put(p.Tag_Text__c, p.Placement_Type__c);
@@ -267,6 +274,7 @@ private class DocGenSignatureSnippetTest {
             SELECT Tag_Text__c, Placement_Type__c, Sequence_Order__c
             FROM DocGen_Signature_Placement__c
             WHERE Signature_Request__r.Template__c = :tplId
+            WITH SYSTEM_MODE
         ]) {
             bySentinel.put(p.Tag_Text__c, p);
         }
@@ -289,9 +297,9 @@ private class DocGenSignatureSnippetTest {
             Type__c = 'Word',
             Output_Format__c = 'PDF'
         );
-        insert tmpl;
+        Database.insert(tmpl, AccessLevel.SYSTEM_MODE);
         DocGen_Template_Version__c ver = new DocGen_Template_Version__c(Template__c = tmpl.Id, Is_Active__c = true);
-        insert ver;
+        Database.insert(ver, AccessLevel.SYSTEM_MODE);
         insert new ContentVersion(
             Title = 'docgen_tmpl_xml_' + ver.Id + '_word__document.xml',
             PathOnClient = 'document.xml',

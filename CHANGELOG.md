@@ -1,6 +1,34 @@
 # Changelog
 
-## Unreleased
+## v3.68.0 — Large-document reliability and typed-name signing
+
+Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
+
+Large documents work again, and typed-name signatures complete. A document whose merged content reached about a megabyte, such as a statement with a couple of thousand rows, could stop with `Regex too complicated`. That happened when generating a PDF, converting a Word document to PDF, expanding a large shared snippet, or sending and completing a signature. Each of those paths now handles documents of this size. No setup changes are needed after upgrading.
+
+- Large HTML and Canvas PDFs generate again, one record at a time and in bulk. [Issue #760](https://github.com/Portwood-Global-Solutions/Portwood/issues/760)
+- Large Word documents convert to PDF even when they contain an ampersand. [Issue #762](https://github.com/Portwood-Global-Solutions/Portwood/issues/762)
+- Large documents can be sent for signature and completed, and a `$` or `\` in a signed value prints exactly as typed. [Issue #763](https://github.com/Portwood-Global-Solutions/Portwood/issues/763)
+- Typed-name signatures on template signature requests complete again. [Issue #766](https://github.com/Portwood-Global-Solutions/Portwood/issues/766)
+- Word templates with a shared snippet that expands to about a megabyte generate again. [Issue #768](https://github.com/Portwood-Global-Solutions/Portwood/issues/768)
+
+### Fixed
+
+- **Large HTML and Canvas PDFs (#760).** In 3.67, a PDF whose merged HTML reached about 1 MB failed with `Regex too complicated`. This hit Generate on the record page, bulk jobs and merged PDFs. The page-number, Salesforce URL, character entity and non-Latin passes now scan the document instead of running a regex over all of it. A 2,000-row statement of 1.4 MB now produces a 96-page PDF.
+- **Large Word documents converted to PDF (#762).** A Word template rendered to PDF failed at about 1 MB once the document contained a single `&`, such as `R&D` or `Smith & Co`. The Word-to-PDF converter had its own copies of the two passes fixed in #760, and those copies now scan the document too. A large document with one non-Latin letter, such as `č` or `₹`, also no longer costs several times the CPU.
+- **Large signature documents, and `$` or `\` in signed values (#763).** Sending a document of about 1 MB for signature failed, and so did stamping the signatures on completion. A signer's answer containing `$`, such as `VP, $ Revenue`, made completion fail. An answer containing `\`, such as `Sales\Ops lead`, was stamped as `SalesOps lead` with no error. Placements and signed values are now inserted as literal text, so they print exactly as entered.
+- **Typed-name signing completes (#766).** Since 3.59, a template signature request signed with a typed name could stay **In Progress** after everyone had signed. The signed PDF was attached to the record, but the request was never marked **Signed** and the completion emails were not sent. The protection that stops a signed request's saved snapshot from being changed also blocked the completion step from clearing it. Completion may now clear the snapshot reference, and the protection still blocks every other change. This update does not change requests that were left In Progress before it; their signed PDFs are already on their records.
+- **Large shared snippets in Word templates (#768).** A `{%snippet:…}` tag whose expansion reached about 1 MB failed at every generation, for Word and PDF output, although the snippet limits allow up to 1,000,000 characters. Snippet text is now split into Word paragraphs without a whole-document regex.
+
+### Added
+
+- Apex tests for each fix, with the large-document paths run at about 1 MB, and a large nested snippet check in `scripts/e2e-07-syntax7.apex`.
+
+## v3.67.0 — Signature request management, cancellable bulk jobs, and Excel accuracy
+
+Released 2026-12-18 · `04tVx000001HaOHIA0` (build 3.67.0-1) · ancestor 3.66.0-1 · 82% package coverage
+
+Portwood Admins can see and manage a record's signature requests from the record page and correct a mistyped signer email without revoking the request. Bulk jobs can be cancelled, **Merge in Browser** can keep each record's own file, and Excel and PowerPoint documents with very large related lists are built in the browser with real dates, checkboxes and numbers. HTML and Canvas templates can produce an editable HTML file, and custom fonts are retired. Orgs upgrading from 3.66 or earlier need to add four picklist values; see **Upgrade step** under Added.
 
 - Signer inputs now work on documents with more than one signer. Each input belongs to one signer, so answers no longer overwrite each other in the signed PDF. Inputs can start with the record's current value and save the signer's answer back to the record. [Issue #601](https://github.com/Portwood-Global-Solutions/Portwood/issues/601)
 - Portwood Admins can now see and manage a record's signature requests without leaving the record, and fix a mistyped signer email without revoking the whole request. [Issue #404](https://github.com/Portwood-Global-Solutions/Portwood/issues/404)
@@ -88,6 +116,14 @@
   including `HTML`.
 - New picklist value `HTML` on `DocGen_Template__c.Output_Format__c` and
   `DocGen_Template_Version__c.Output_Format__c`.
+- **Upgrade step for orgs on 3.66 or earlier.** Salesforce does not add new values to an
+  existing managed picklist during an upgrade, so add these in Setup → Object Manager:
+  `HTML` on Portwood Template → Output Format and on Portwood Template Version → Output
+  Format, `Title` on Portwood Signature Placement → Placement Type, and `Cancelled` on Portwood
+  Job → Status. Without them, saving a template with HTML output and sending a document with a
+  Title field fail with "bad value for restricted picklist field". Cancelling a bulk job works
+  either way; `Cancelled` only lets reports and list views filter on it. Fresh installs already
+  have all four.
 
 - **Consent text per template, with an organization default (#719).** The sentence a signer
   agrees to before signing is no longer fixed.

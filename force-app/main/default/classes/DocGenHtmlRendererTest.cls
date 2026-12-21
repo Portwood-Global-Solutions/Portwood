@@ -3832,4 +3832,97 @@ private class DocGenHtmlRendererTest {
             'RTL keeps Arial Unicode MS for glyphs but takes the default size: ' + html
         );
     }
+
+    // ---- #762: whole-body scans in the Word -> PDF glyph pass ----
+
+    /** `rowCount` table rows of about 180 characters, with `marker` once per 1,000 rows. */
+    private static String statementRows(Integer rowCount, String marker) {
+        String row =
+            '<tr><td style="padding:3px 6px;border-bottom:1px solid #dddddd">Statementline 00042</td>' +
+            '<td>Senior Accounts Payable Lead</td><td>Monthly service charge and adjustments</td></tr>\n';
+        List<String> rows = new List<String>();
+        for (Integer i = 0; i < rowCount; i++) {
+            rows.add(row);
+            if (marker != null && Math.mod(i, 1000) == 500) {
+                rows.add(marker);
+            }
+        }
+        return String.join(rows, '');
+    }
+
+    @IsTest
+    static void glyphPassFinishesOnALargeBodyWithAnAmpersand() {
+        // Any `&` sent the whole body through a numeric-entity regex, and Apex stops a regex
+        // that reads about a megabyte with an uncatchable "Regex too complicated".
+        String body = statementRows(7500, '<p>R&amp;D &#65; &#38; end</p>');
+        Assert.isTrue(body.length() > 1300000, 'the body is past the regex limit: ' + body.length());
+
+        Test.startTest();
+        String out = DocGenHtmlRenderer.wrapNonLatinGlyphs(body);
+        Test.stopTest();
+
+        Assert.areEqual(body, out, 'references the base fonts draw are left alone');
+    }
+
+    @IsTest
+    static void glyphPassKeepsItsEntityMatchingRules() {
+        String out = DocGenHtmlRenderer.wrapNonLatinGlyphs(
+            '<p>&#8377;5 | &#x4E2D; | &#x4e2d; | &#20013; | &#65; | &#x; | &#X41; | &#12345 | &#&#8377;; | &amp;#8377;</p>'
+        );
+        String zhong = 'sans-serif;">' + String.fromCharArray(new List<Integer>{ 20013 }) + '</span>';
+        Assert.areEqual(2, out.countMatches('u20b9.png'), 'the decimal rupee and the one after a stray "&#"');
+        Assert.isTrue(out.contains('&amp;#8377;'), 'an escaped reference is text, not a rupee');
+        Assert.areEqual(3, out.countMatches(zhong), 'upper- and lower-case hex and decimal CJK are decoded');
+        Assert.isTrue(out.contains('| &#65; | &#x; | &#X41; | &#12345 |'), 'the rest is not a reference to decode');
+        Assert.isTrue(out.contains('&#<'), 'the stray "&#" before a reference stays');
+    }
+
+    @IsTest
+    static void glyphPassStaysLinearWithNonLatinText() {
+        // One letter outside the base fonts sent every character through a loop that appended
+        // one character at a time: about 12 s of CPU at 500 KB.
+        String kovac = 'Kova' + String.fromCharArray(new List<Integer>{ 269 });
+        String body = statementRows(3000, '<p>' + kovac + '</p>');
+
+        Test.startTest();
+        Integer cpuBefore = Limits.getCpuTime();
+        String out = DocGenHtmlRenderer.wrapNonLatinGlyphs(body);
+        Integer cpu = Limits.getCpuTime() - cpuBefore;
+        Test.stopTest();
+
+        String wrapped =
+            'Kova<span style="font-family:\'Arial Unicode MS\', sans-serif;">' +
+            kovac.right(1) +
+            '</span>';
+        Assert.areEqual(3, out.countMatches(wrapped), 'each non-Latin letter is in a Unicode-font run');
+        Assert.areEqual(3000, out.countMatches('Statementline 00042'), 'every row is copied');
+        Assert.isTrue(cpu < 8000, 'the pass is linear in the body size; it took ' + cpu + ' ms');
+    }
+
+    @IsTest
+    static void convertToHtmlHandlesAWordBodyWithAnAmpersandAndNonLatinText() {
+        // The Word -> PDF entry point, end to end, at a size a test can afford.
+        String text = 'Statementline 00042 Senior Accounts Payable Lead Monthly service charge and adjustments. ';
+        List<String> ps = new List<String>();
+        for (Integer i = 0; i < 400; i++) {
+            String t = i == 200 ? 'R&amp;D Kova' + String.fromCharArray(new List<Integer>{ 269 }) + ' ' + text : text;
+            ps.add('<w:p><w:r><w:t xml:space="preserve">' + t + '</w:t></w:r></w:p>');
+        }
+        String xml =
+            '<?xml version="1.0" encoding="UTF-8"?>' +
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            String.join(ps, '') +
+            '</w:body></w:document>';
+
+        Test.startTest();
+        String html = DocGenHtmlRenderer.convertToHtml(xml);
+        Test.stopTest();
+
+        Assert.areEqual(400, html.countMatches('Statementline 00042'), 'every paragraph is rendered');
+        Assert.isTrue(html.contains('R&amp;D'), 'the ampersand is kept');
+        Assert.isTrue(
+            html.contains('Kova<span style="font-family:\'Arial Unicode MS\', sans-serif;">'),
+            'the non-Latin letter is in a Unicode-font run'
+        );
+    }
 }

@@ -74,7 +74,17 @@ public without sharing class DocGenSignatureImmutability {
             if (req.Snapshot_Hash__c != oldReq.Snapshot_Hash__c && finalized) {
                 req.addError(SNAPSHOT_LOCK_MESSAGE);
             }
-            if (req.Frozen_Document_CV_Id__c != oldReq.Frozen_Document_CV_Id__c && finalized) {
+            // The update that finalizes a request also clears its frozen-snapshot reference:
+            // completion deletes the snapshot once the signed PDF exists (#156). Only that
+            // transition may clear it, which grants nothing new (clearing before finalization
+            // was always allowed); nothing may ever point it at a different file, and a
+            // finalized request keeps whatever it holds.
+            Boolean clearedByFinalizingUpdate = req.Frozen_Document_CV_Id__c == null && !isFinalized(oldReq);
+            if (
+                req.Frozen_Document_CV_Id__c != oldReq.Frozen_Document_CV_Id__c &&
+                finalized &&
+                !clearedByFinalizingUpdate
+            ) {
                 req.addError(FROZEN_DOC_LOCK_MESSAGE);
             }
         }
