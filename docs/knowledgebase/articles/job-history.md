@@ -26,7 +26,7 @@ Add **Portwood Job Actions** to the Portwood Job record page once:
 
 The component shows only the actions that apply to the job:
 
-- **Download merged PDF** when every PDF of a browser merge is ready, for the person who started the job.
+- **Download merged PDF** when a browser merge has finished with at least one saved PDF, for the person who started the job. If some PDFs failed, the merged file leaves them out.
 - **Retry missing PDFs** when some browser-merge PDFs failed.
 - **Cancel Job** while the job is running, for the person who started it and for Portwood administrators.
 

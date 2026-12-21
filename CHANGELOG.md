@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- **Merge in Browser downloads the saved documents when some records fail, and names the
+  failed records (#759).** One record the batch could not render blocked the merged download
+  for the whole job, so a 4,000-record run with four failures left thousands of saved PDFs
+  with no way to download them. The error log said only
+  `Sources 788–788: batch transaction failed.`, with no reason and no record ID, and
+  **Retry missing PDFs** failed the same way.
+  Both browser-merge modes now work like **Print-Ready Packet** and **Combined +
+  Individual**: a **Completed with Errors** job offers **Download merged PDF**, and the
+  merged file contains every saved document and leaves the failed ones out. **Merge in
+  Browser + Individual Files** still saves each successful document to its record. Every
+  error line now names the record ID, and a record stopped by a Salesforce limit Portwood
+  can't catch, such as `Apex heap size too large`, is logged with that error through
+  `BatchApexErrorEvent`, as standard bulk jobs already were (#728). The line arrives a few
+  seconds after the job finishes. **Retry missing PDFs** is still offered, and above 2,000
+  failed records only retry is. Jobs that already finished with errors can be downloaded
+  after upgrading.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage

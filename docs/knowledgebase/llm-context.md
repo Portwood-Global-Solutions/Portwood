@@ -2032,9 +2032,11 @@ Word (with PDF or Word output), HTML, and supported Canvas workflows can be used
 3. Open the completed job from its notification or Recent Jobs, then choose **Download merged PDF**.
 4. Keep the browser open while it assembles and saves the PDF. If the connection drops or the page closes, reopen the same job in the same browser profile to resume.
 
-Use a current desktop browser that supports browser-managed file storage. The mode supports up to 100,000 source records and up to 5.5 MiB (5,767,168 bytes) per generated PDF. Each source PDF uses Salesforce File storage. The browser needs space for the merged PDF on the device. If some statements fail, review the job and choose **Retry missing PDFs** when available before downloading.
+Use a current desktop browser that supports browser-managed file storage. The mode supports up to 100,000 source records and up to 5.5 MiB (5,767,168 bytes) per generated PDF. Each source PDF uses Salesforce File storage. The browser needs space for the merged PDF on the device.
 
-Large images are the usual reason a generated PDF is big. PDFs up to 1 MiB download in small groups. A larger PDF downloads on its own, so a run with many large PDFs takes longer to assemble. A record whose PDF is over 5.5 MiB fails, and the job lists it as `Source N: PDF exceeds the 5.5 MiB per-source limit for browser downloads.` Make the template's images smaller, then choose **Retry missing PDFs**. You can also run those records with **Individual Files** instead.
+If some records fail, the job finishes as **Completed with Errors** and still offers **Download merged PDF**. The merged file contains every document that was saved and leaves the failed records out, as a **Print-Ready Packet** does. The job's error log names each failed record by its position and record ID, with the reason, for example `Sources 6–6 (001…): Salesforce stopped this transaction before Portwood could log it: System.LimitException: Apex heap size too large`. To include those records, fix the cause and choose **Retry missing PDFs** before you download. If more than 2,000 records fail, only **Retry missing PDFs** is offered.
+
+Large images are the usual reason a generated PDF is big. PDFs up to 1 MiB download in small groups. A larger PDF downloads on its own, so a run with many large PDFs takes longer to assemble. A record whose PDF is over 5.5 MiB fails, and the job lists it as `Source N (record ID): PDF exceeds the 5.5 MiB per-source limit for browser downloads.` Make the template's images smaller, then choose **Retry missing PDFs**. You can also run those records with **Individual Files** instead.
 
 To keep each record's document as well, choose **Merge in Browser + Individual Files**. It runs as one job. Each record's document is saved to that record's **Notes & Attachments** and listed in the job's **Files**, and the job still offers the merged download. The same 5.5 MiB limit applies. Anyone who can see the job can open the files listed on it, as with the other Individual Files modes.
 
@@ -2099,7 +2101,7 @@ Add **Portwood Job Actions** to the Portwood Job record page once:
 
 The component shows only the actions that apply to the job:
 
-- **Download merged PDF** when every PDF of a browser merge is ready, for the person who started the job.
+- **Download merged PDF** when a browser merge has finished with at least one saved PDF, for the person who started the job. If some PDFs failed, the merged file leaves them out.
 - **Retry missing PDFs** when some browser-merge PDFs failed.
 - **Cancel Job** while the job is running, for the person who started it and for Portwood administrators.
 
