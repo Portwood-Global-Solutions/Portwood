@@ -7428,7 +7428,13 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 this.uploadedPdfAcroFormSnapshotJson = null;
             }
             if (this.editTemplateId) {
-                this.loadVersions(this.editTemplateId);
+                // #627 — wait for the reload. It writes the new active version's stored
+                // values back into the form, and Salesforce trims leading and trailing
+                // spaces and line breaks when it saves a text field. Taken before that
+                // write-back, the snapshot below no longer matched the form, and Close
+                // warned about "unsaved changes" right after a successful save.
+                // loadVersions handles its own errors, so this cannot fail the save.
+                await this.loadVersions(this.editTemplateId);
             }
             this.editTemplatePageSetupTouched = false;
             // #596 — on a record page the user saves from wherever they are editing;

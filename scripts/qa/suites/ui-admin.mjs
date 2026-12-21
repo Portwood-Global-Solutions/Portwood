@@ -1701,7 +1701,10 @@ export async function run({ org, headed }) {
             await wait(2500);
             const newDesc = `edited by ui-admin ${runId}`;
             const newCat = `QA${runId}`;
-            await typeField(page, 'Description', newDesc);
+            // #627 — end the description with a line break, as a person pressing Enter
+            // would. Salesforce trims it on save, so the stored version differs from the
+            // form, and the Close check below fails if the save re-baselines too early.
+            await typeField(page, 'Description', newDesc + '\n');
             await typeField(page, 'Category', newCat);
             await wait(900);
             const echoedDesc = await readField(page, 'Description');
@@ -1709,7 +1712,7 @@ export async function run({ org, headed }) {
             add(
                 check(
                     'edit modal inputs accept real typing',
-                    echoedDesc === newDesc && echoedCat === newCat,
+                    String(echoedDesc).trim() === newDesc && echoedCat === newCat,
                     `description="${echoedDesc}" category="${echoedCat}"`,
                     SEVERITY.MAJOR
                 )
@@ -1794,7 +1797,7 @@ export async function run({ org, headed }) {
             const closedAfterSave = (await ev(page, `return !__dgFind('.slds-modal');`, false)) === true;
             add(
                 check(
-                    'closing the modal right after a save does not prompt to discard (#370)',
+                    'closing the modal right after a save does not prompt to discard (#370, #627)',
                     !falseDiscardPrompt && closedAfterSave,
                     falseDiscardPrompt
                         ? `Close warned "${String(falseDiscardPrompt).slice(0, 90)}" although Save as New Version had just succeeded — the save handlers in docGenAdmin.js must re-baseline _editSnapshot`
