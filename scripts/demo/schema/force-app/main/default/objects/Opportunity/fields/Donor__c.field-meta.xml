@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Donor__c</fullName>
+    <label>Donor</label>
+    <type>Lookup</type>
+    <referenceTo>Contact</referenceTo>
+    <relationshipName>Demo_Donations</relationshipName>
+    <relationshipLabel>Donations (Demo)</relationshipLabel>
+    <deleteConstraint>SetNull</deleteConstraint>
+    <description>Demo: the person who made a nonprofit donation Opportunity. The Opportunity's Account is the receiving nonprofit, so the receipt names the donor from here (#642).</description>
+</CustomField>

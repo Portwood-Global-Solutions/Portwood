@@ -50,13 +50,15 @@ Children: `Contacts` (Contact), `Opportunities` (Opportunity).
 
 `FirstName, LastName, Title, Email, Phone, Account.Name`
 
+Plus four individual **donors** with no Account (Helen Okafor, Tomas Lindqvist, Grace Nakamura, Samuel Ortega; `@donors.example.org`), with `MailingStreet, MailingCity, MailingState, MailingPostalCode`.
+
 ### Opportunity
 
-`Name, Amount, StageName, CloseDate, Type, Designation__c, Account.Name, Account.BillingCity` …
+`Name, Amount, StageName, CloseDate, Type, Designation__c, Donor__c, Account.Name, Account.BillingCity` …
 
 - **Invoice hero** (has line items): Name = `Northwind — Annual Supply Agreement`. Child `OpportunityLineItems`.
 - **Pipeline** (for charts, base=Account Northwind): 4 Northwind opps, varied StageName (Proposal/Price Quote, Negotiation/Review, Closed Won, Qualification).
-- **Donations** (base=Account Rivers, Type='Donation'): 6 opps, `Designation__c` ∈ {River Restoration Fund, Clean Water Program, Education Outreach, General Fund}, Amount 250–5000.
+- **Donations** (base=Account Rivers, Type='Donation'): 6 opps, `Designation__c` ∈ {River Restoration Fund, Clean Water Program, Education Outreach, General Fund}, Amount 250–5000. `Account` is the nonprofit that **receives** the gift; the person who **gave** it is `Donor__r` (Contact), e.g. `{Donor__r.Name}`, `{Donor__r.MailingCity}`. A receipt must name the donor from `Donor__r`, never from `Account`.
 - Child **OpportunityLineItems**: `Quantity, UnitPrice, TotalPrice, ListPrice, Description, Product2.Name, Product2.ProductCode, Product2.Family`.
 
 ### Pricebook2 (records: "Portwood 2026 Wholesale Catalog" = 39 entries; "Portwood Mega Catalog (Giant Demo)" = 2,200 entries)

@@ -153,6 +153,8 @@ if (!demoOpps.isEmpty())
     delete demoOpps;
 if (!accts.isEmpty()) {
     delete [SELECT Id FROM Contact WHERE AccountId IN :acctIds];
+    // Individual donors have no Account (#642).
+    delete [SELECT Id FROM Contact WHERE Email LIKE '%@donors.example.org'];
     delete accts;
 }
 // Curated catalog (small — safe in this transaction). Delete the custom catalog

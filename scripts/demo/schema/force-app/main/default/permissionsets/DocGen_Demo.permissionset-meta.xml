@@ -540,6 +540,11 @@
         <readable>true</readable>
         <editable>true</editable>
     </fieldPermissions>
+    <fieldPermissions>
+        <field>Opportunity.Donor__c</field>
+        <readable>true</readable>
+        <editable>true</editable>
+    </fieldPermissions>
     <tabSettings>
         <tab>Demo_Event__c</tab>
         <visibility>Visible</visibility>
