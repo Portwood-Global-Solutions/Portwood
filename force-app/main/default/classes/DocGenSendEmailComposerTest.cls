@@ -173,6 +173,12 @@ private class DocGenSendEmailComposerTest {
         System.assert(merged.contains(String.valueOf(Date.today().year())), '{Today:yyyy} formats: ' + merged);
         System.assert(merged.contains(UserInfo.getLastName()), '{RunningUser.X} resolves: ' + merged);
         System.assert(merged.endsWith(' - ' + TRICKY_NAME), 'tag paths are case-insensitive: ' + merged);
+
+        System.assertEquals(
+            Date.today().format(),
+            DocGenSendEmailComposer.mergeText('{Today}', c.Id, false),
+            'a bare {Today} is the reader\'s date, not a GMT timestamp'
+        );
     }
 
     @IsTest

@@ -57,6 +57,8 @@ export const E2E_SEQUENCE = [
     ['e2e-11-excel-large-sheet.apex', 'Excel large sheet', SEVERITY.MAJOR],
     // 12 is standalone and rolls back its own data (#730).
     ['e2e-12-nested-list-scout.apex', 'Nested list size check', SEVERITY.MAJOR],
+    // 13 is standalone and rolls back its own data (#605).
+    ['e2e-13-send-email-draft.apex', 'Send Email subject and body prefill', SEVERITY.MAJOR],
     ['e2e-08-cleanup.apex', 'Cleanup', SEVERITY.MINOR]
 ];
 

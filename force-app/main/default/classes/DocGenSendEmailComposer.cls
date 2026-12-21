@@ -179,6 +179,17 @@ public with sharing class DocGenSendEmailComposer {
         if (head == null) {
             return null;
         }
+        if (!key.contains(':')) {
+            // A bare {Today} / {Now} in a document title renders as a GMT timestamp
+            // ("2026-12-21 08:00:00"); in an email the reader wants their own date and time.
+            String upper = head.toUpperCase();
+            if (upper == 'TODAY') {
+                return Date.today().format();
+            }
+            if (upper == 'NOW') {
+                return DateTime.now().format();
+            }
+        }
         if (isBuiltIn(head)) {
             return nullToEmpty(DocGenService.generateDocTitle('{' + key + '}', data));
         }
