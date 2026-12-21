@@ -802,6 +802,8 @@ Word's Layout → AutoFit menu has three modes. They behave very differently whe
 | **AutoFit Window**     | Tables expand to the page width, columns scale proportionally.          | Widths are percentages of page width — usually renders correctly _if_ the template doesn't fight with `@page` margins.            |
 | **Fixed Column Width** | Locks widths to whatever you set in Table Properties. No recalculation. | Widths read exactly as written — predictable, reproducible. **Recommended for any table that has to line up with anything else.** |
 
+**A fixed width wider than the printable area.** A table's **Preferred width** becomes `<w:tblW w:type="dxa">` and is emitted as an inline `width:<N>pt`. The PDF engine clips anything past the page margin, and Word does not: Word lets a table run into the right margin. The renderer's global `table` rule therefore carries `max-width: 100%`, which an inline `width` does not override, so a too-wide table shrinks to the content area with its columns in proportion and its right-hand border intact. In 3.68 and earlier that clamp was missing, and the PDF lost the right border, or the last column too (#536). For a table that must print at exactly its designed width, keep **Preferred width** within the page width minus both margins, for example 6.5 in on Letter with 1 in margins.
+
 #### 5.8.3 Inspecting a problematic `.docx`
 
 Sometimes you just want to confirm what the XML actually says. A `.docx` is a ZIP file — change the extension to `.zip`, unzip it, and inspect `word/document.xml`. The structure that matters for table issues:
@@ -986,6 +988,28 @@ Generate a sample using a record with real values. If your default is PDF, check
 Edit the original Word file, save it, then open the template's **Edit** action. Upload the replacement and click **Save as New Version**.
 
 For PDF output, simple tables and common fonts are easiest to maintain. Use fixed column widths when columns must line up. Avoid building a layout from spaces, floating shapes, or text boxes. If a table looks different, see [Fix a layout or output problem](#troubleshooting).
+
+#### Keep tables inside the page
+
+A PDF can only print inside the page margins. Word lets a table spill a little into the right margin, so a table can look fine in Word and still be too wide for the PDF.
+
+Portwood shrinks a table that is too wide so it fits between the margins, as Word does. The columns keep the same proportions, and every border prints. In Portwood 3.68 and earlier, the PDF cut off the right-hand edge of the table instead: the right border went missing, and on a much wider table the last column did too. Nothing reported an error.
+
+To keep the table exactly the width you designed, make it no wider than the space between the margins:
+
+| Page size | Margins              | Widest table that fits |
+| --------- | -------------------- | ---------------------- |
+| Letter    | 1 in on each side    | 6.5 in                 |
+| Letter    | 0.5 in on each side  | 7.5 in                 |
+| A4        | 2.54 cm on each side | 15.92 cm               |
+
+To check a table in Word:
+
+1. Click in the table, then open **Table Properties → Table**.
+2. Compare **Preferred width** with the widest width in the table above.
+3. If it is wider, lower it, or choose **Layout → AutoFit → AutoFit Window** so the table always matches the page.
+
+**You are done when:** Every border of the table is visible in the generated PDF, including the right-hand one.
 
 Files larger than **10 MB** are rejected by the template uploader. Compress large pictures in Word before uploading.
 

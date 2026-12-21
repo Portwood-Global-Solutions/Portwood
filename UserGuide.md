@@ -666,6 +666,28 @@ Edit the original Word file, save it, then open the template's **Edit** action. 
 
 For PDF output, simple tables and common fonts are easiest to maintain. Use fixed column widths when columns must line up. Avoid building a layout from spaces, floating shapes, or text boxes. If a table looks different, see [Fix a layout or output problem](#troubleshooting).
 
+#### Keep tables inside the page
+
+A PDF can only print inside the page margins. Word lets a table spill a little into the right margin, so a table can look fine in Word and still be too wide for the PDF.
+
+Portwood shrinks a table that is too wide so it fits between the margins, as Word does. The columns keep the same proportions, and every border prints. In Portwood 3.68 and earlier, the PDF cut off the right-hand edge of the table instead: the right border went missing, and on a much wider table the last column did too. Nothing reported an error.
+
+To keep the table exactly the width you designed, make it no wider than the space between the margins:
+
+| Page size | Margins              | Widest table that fits |
+| --------- | -------------------- | ---------------------- |
+| Letter    | 1 in on each side    | 6.5 in                 |
+| Letter    | 0.5 in on each side  | 7.5 in                 |
+| A4        | 2.54 cm on each side | 15.92 cm               |
+
+To check a table in Word:
+
+1. Click in the table, then open **Table Properties → Table**.
+2. Compare **Preferred width** with the widest width in the table above.
+3. If it is wider, lower it, or choose **Layout → AutoFit → AutoFit Window** so the table always matches the page.
+
+**You are done when:** Every border of the table is visible in the generated PDF, including the right-hand one.
+
 Files larger than **10 MB** are rejected by the template uploader. Compress large pictures in Word before uploading.
 
 For a full-page Word cover, set the section margins and header/footer distances deliberately. For a cover with artwork at the page edge, Word-to-PDF conversion preserves a distance of zero. Check the cover and first body page for an unwanted extra page.
