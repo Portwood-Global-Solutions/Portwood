@@ -3925,4 +3925,67 @@ private class DocGenHtmlRendererTest {
             'the non-Latin letter is in a Unicode-font run'
         );
     }
+
+    // #629 — a PAGE field with no cached value is written self-closing and was dropped.
+    private static String fieldParagraphHtml(String paragraphXml) {
+        String html = DocGenHtmlRenderer.convertToHtml(
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+                paragraphXml +
+                '</w:body></w:document>'
+        );
+        return html.substringAfter('<body>');
+    }
+
+    @IsTest
+    static void selfClosingPageFieldRendersThePageNumber() {
+        String body = fieldParagraphHtml(
+            '<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:fldSimple w:instr="PAGE"/></w:p>'
+        );
+        System.assert(
+            body.contains('Page <span class="docgen-page-num"></span>'),
+            'page number follows "Page ": ' + body
+        );
+    }
+
+    @IsTest
+    static void selfClosingPageFieldKeepsTheTextAndFieldsAfterIt() {
+        // The self-closing PAGE must not reach forward to the NUMPAGES field's close tag.
+        String body = fieldParagraphHtml(
+            '<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:fldSimple w:instr=" PAGE " />' +
+                '<w:r><w:t xml:space="preserve"> of </w:t></w:r>' +
+                '<w:fldSimple w:instr="NUMPAGES"><w:r><w:t>3</w:t></w:r></w:fldSimple></w:p>'
+        );
+        System.assert(
+            body.contains('Page <span class="docgen-page-num"></span> of <span class="docgen-page-total"></span>'),
+            '"Page N of M" keeps " of " and the total: ' + body
+        );
+        System.assert(!body.contains('>3<'), 'the cached total is still replaced by the live counter');
+    }
+
+    @IsTest
+    static void selfClosingNumPagesAndOtherFields() {
+        String body = fieldParagraphHtml(
+            '<w:p><w:fldSimple w:instr="NUMPAGES"/><w:r><w:t xml:space="preserve"> pages, printed </w:t></w:r>' +
+            '<w:fldSimple w:instr="DATE"/><w:r><w:t>end</w:t></w:r></w:p>'
+        );
+        System.assert(
+            body.contains('<span class="docgen-page-total"></span> pages, printed '),
+            'self-closing NUMPAGES renders: ' + body
+        );
+        System.assert(
+            body.contains('end'),
+            'an unsupported self-closing field renders nothing but keeps the text after it'
+        );
+        System.assert(!body.contains('fldSimple'), 'no raw field markup leaks into the output');
+    }
+
+    @IsTest
+    static void cachedPageFieldStillRendersOnce() {
+        String body = fieldParagraphHtml(
+            '<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r>' +
+            '<w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p>'
+        );
+        System.assert(body.contains('Page <span class="docgen-page-num"></span>'), 'cached form unchanged: ' + body);
+        System.assertEquals(1, body.countMatches('docgen-page-num'), 'one counter, the cached 1 is not printed');
+    }
 }

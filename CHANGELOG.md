@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Word footers made outside Word now print their page numbers in PDF. A footer whose page-number field had no sample number inside it printed only `Page`, and `Page 1 of 3` printed as `Page 1`, with no error. [Issue #629](https://github.com/Portwood-Global-Solutions/Portwood/issues/629)
+
+### Fixed
+
+- **Page numbers from fields with no cached value (#629).** A Word `PAGE` or `NUMPAGES` field with no cached display value is written self-closing, `<w:fldSimple w:instr="PAGE"/>`, as LibreOffice and generated `.docx` files do. The Word-to-PDF converter searched for a closing `</w:fldSimple>` that this form does not have. With no later field in the paragraph, the page number was dropped and the footer read `Page`. With a later field, such as `Page {PAGE} of {NUMPAGES}`, it reached forward to that field's close and swallowed the text in between, so the footer read `Page 1` instead of `Page 1 of 3`. The self-closing form now renders the same live page counter as the cached form, and the text after it is kept. Fields that already had a cached value are unchanged.
+
+### Added
+
+- Apex tests for a self-closing `PAGE`, a self-closing `PAGE` followed by `of` and `NUMPAGES`, a self-closing `NUMPAGES` and an unsupported self-closing field, and the unchanged cached form. [UserGuide: Set paper, headers, and page backgrounds](UserGuide.md#page-layout) explains Word page numbers.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
