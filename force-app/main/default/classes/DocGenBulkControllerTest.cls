@@ -359,6 +359,120 @@ public with sharing class DocGenBulkControllerTest {
         );
     }
 
+    // ── Background heap limit (#771) ──────────────────────────────────────
+    // analyzeJob runs synchronously, so it cannot read the background heap limit
+    // itself. The bulk batches record it; until one has, the pre-check keeps the
+    // 12 MB it always assumed.
+
+    @IsTest
+    static void analyzeJobAssumes12MbUntilAJobRecordsTheLimit() {
+        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        Test.startTest();
+        DocGenBulkController.JobAnalysis a = DocGenBulkController.analyzeJob(temp.Id, 10, 1, true, false);
+        Test.stopTest();
+
+        DocGenBulkController.AnalysisItem mergeItem = itemByLabel(a, 'Merge Heap');
+        DocGenBulkController.AnalysisItem batchItem = itemByLabel(a, 'Batch Heap');
+        System.assertNotEquals(null, mergeItem, 'A merge job with a Test Record carries a Merge Heap item');
+        System.assertNotEquals(null, batchItem, 'A job with a Test Record carries a Batch Heap item');
+        System.assertEquals(12.0, mergeItem.limitVal, 'No recorded limit → the 12 MB default');
+        System.assert(mergeItem.message.contains('MB / 12MB'), 'Merge Heap should read "/ 12MB": ' + mergeItem.message);
+        System.assert(batchItem.message.contains('MB / 12MB'), 'Batch Heap should read "/ 12MB": ' + batchItem.message);
+    }
+
+    @IsTest
+    static void analyzeJobUsesTheRecordedBackgroundHeapLimit() {
+        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        DocGenBulkController.recordAsyncHeapLimit(25000000L);
+        // Invalid values never overwrite a recorded limit.
+        DocGenBulkController.recordAsyncHeapLimit(0L);
+        DocGenBulkController.recordAsyncHeapLimit((Long) null);
+        System.assertEquals(
+            25000000L,
+            DocGen_Settings__c.getOrgDefaults().Async_Heap_Limit_Bytes__c.longValue(),
+            'The recorded limit should be saved to Portwood settings'
+        );
+
+        Test.startTest();
+        DocGenBulkController.JobAnalysis a = DocGenBulkController.analyzeJob(temp.Id, 10, 1, true, false);
+        Test.stopTest();
+
+        // 25,000,000 bytes is 23.8 MB in the units the estimates use (1 MB = 1,048,576 bytes).
+        DocGenBulkController.AnalysisItem mergeItem = itemByLabel(a, 'Merge Heap');
+        DocGenBulkController.AnalysisItem batchItem = itemByLabel(a, 'Batch Heap');
+        System.assertEquals(23.8, mergeItem.limitVal, 'Merge Heap should use the recorded limit');
+        System.assertEquals(23.8, batchItem.limitVal, 'Batch Heap should use the recorded limit');
+        System.assert(
+            mergeItem.message.contains('MB / 23.8MB'),
+            'Merge Heap should print the real limit: ' + mergeItem.message
+        );
+        System.assert(
+            batchItem.message.contains('MB / 23.8MB'),
+            'Batch Heap should print the real limit: ' + batchItem.message
+        );
+    }
+
+    @IsTest
+    static void duplexCeilingScalesWithTheBackgroundHeapLimit() {
+        Long perDocBytes = 99000L; // peak ~118,800 bytes per document
+        // The one-argument form keeps the pre-#771 12 MB budget (12 MB - 1 MB = 11,534,336 bytes).
+        System.assertEquals(
+            DocGenBulkController.duplexPacketMaxDocs(perDocBytes, DocGenBulkController.DEFAULT_ASYNC_HEAP_BYTES),
+            DocGenBulkController.duplexPacketMaxDocs(perDocBytes),
+            'Without a recorded limit the ceiling is unchanged'
+        );
+        System.assertEquals(97, DocGenBulkController.duplexPacketMaxDocs(perDocBytes), '11,534,336 / 118,800 = 97');
+        // 25 MB background heap: 25,000,000 - 1,048,576 = 23,951,424 bytes of budget.
+        System.assertEquals(
+            201,
+            DocGenBulkController.duplexPacketMaxDocs(perDocBytes, 25000000L),
+            '23,951,424 / 118,800 = 201'
+        );
+        System.assertEquals(
+            400,
+            DocGenBulkController.duplexPacketMaxDocs(8000L, 25000000L),
+            'The load-tested 400-document cap still applies'
+        );
+        System.assertEquals(
+            DocGenBulkController.duplexPacketMaxDocs(perDocBytes),
+            DocGenBulkController.duplexPacketMaxDocs(perDocBytes, null),
+            'A missing limit falls back to the 12 MB default'
+        );
+    }
+
+    @IsTest
+    static void recordAsyncHeapLimitSavesOnlyFromABackgroundJob() {
+        Test.startTest();
+        // A synchronous transaction has the synchronous limit, which must not be recorded.
+        DocGenBulkController.recordAsyncHeapLimit();
+        System.assertEquals(
+            null,
+            DocGen_Settings__c.getOrgDefaults().Async_Heap_Limit_Bytes__c,
+            'A synchronous call must not record its heap limit'
+        );
+        System.enqueueJob(new HeapLimitRecorder());
+        Test.stopTest();
+
+        Decimal recorded = DocGen_Settings__c.getOrgDefaults().Async_Heap_Limit_Bytes__c;
+        System.assertNotEquals(null, recorded, 'A Queueable should record its heap limit');
+        System.assert(recorded > 0, 'The recorded limit should be positive: ' + recorded);
+    }
+
+    private class HeapLimitRecorder implements Queueable {
+        public void execute(QueueableContext context) {
+            DocGenBulkController.recordAsyncHeapLimit();
+        }
+    }
+
+    private static DocGenBulkController.AnalysisItem itemByLabel(DocGenBulkController.JobAnalysis a, String label) {
+        for (DocGenBulkController.AnalysisItem it : a.items) {
+            if (it.label == label) {
+                return it;
+            }
+        }
+        return null;
+    }
+
     private static String duplexItemStatus(DocGenBulkController.JobAnalysis a) {
         for (DocGenBulkController.AnalysisItem it : a.items) {
             if (it.label == 'Duplex Packet') {

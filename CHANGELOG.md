@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Bulk Generation's pre-check uses the org's real background memory limit (#771).** The
+  pre-check assumed background jobs get 12 MB of Apex heap, while current orgs give them
+  25 MB. It warned "high risk of heap failure" for jobs using under half the real limit,
+  suggested smaller batch sizes than needed, and blocked duplex packets that would fit.
+  Bulk jobs now record the limit they run with in Portwood settings
+  (`Async_Heap_Limit_Bytes__c`), and the Merge Heap, Batch Heap and Duplex Packet checks
+  are sized from it and print it. Until a bulk job has run in the org, the pre-check keeps
+  its old 12 MB figures. The limit prints as 23.8MB for 25 MB, the same 1,048,576-byte
+  megabytes as the estimates.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage

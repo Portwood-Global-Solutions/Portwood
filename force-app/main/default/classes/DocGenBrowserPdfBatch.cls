@@ -78,6 +78,8 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
             DocGenJobCleanup.start(jobId);
             return;
         }
+        // Save this background transaction's heap limit for the bulk pre-check (#771).
+        DocGenBulkController.recordAsyncHeapLimit();
         for (SObject row : scope) {
             renderBlock(row.Id);
         }

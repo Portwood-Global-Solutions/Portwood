@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Async_Heap_Limit_Bytes__c</fullName>
+    <description
+    >Filled in automatically by Portwood bulk jobs: the heap limit, in bytes, that Salesforce gives background jobs in this org. The Bulk Generation pre-check sizes its heap estimates and duplex packet limit from it, and assumes 12 MB while it is blank. Leave it for Portwood to maintain.</description>
+    <externalId>false</externalId>
+    <label>Background Heap Limit (Bytes)</label>
+    <precision>18</precision>
+    <required>false</required>
+    <scale>0</scale>
+    <type>Number</type>
+    <unique>false</unique>
+</CustomField>

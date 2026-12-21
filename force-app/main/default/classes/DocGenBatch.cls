@@ -503,6 +503,8 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
             successCount = progress.Success_Count__c == null ? 0 : progress.Success_Count__c.intValue();
             failCount = progress.Error_Count__c == null ? 0 : progress.Error_Count__c.intValue();
         }
+        // Save this background transaction's heap limit for the bulk pre-check (#771).
+        DocGenBulkController.recordAsyncHeapLimit();
         if (Test.isRunningTest() && failChunkForTest) {
             throw new DocGenException('Test: chunk stopped before any record was logged');
         }
