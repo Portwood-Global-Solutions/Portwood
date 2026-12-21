@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Send_Email_Subject__c</fullName>
+    <description
+    >Subject prefilled by the Send Email record action (#605) when a user sends a document generated from this template. Supports merge tags resolved against the source record, such as {Name}, {Account.Name} and {Today:MM/dd/yyyy}. The user can edit it before sending. Blank uses the organization default from the Send Email Buttons tab.</description>
+    <externalId>false</externalId>
+    <inlineHelpText
+    >Prefilled subject for the Send Email action. Use {Field} merge tags such as {Name} or {Account.Name}. Leave blank to use the organization default.</inlineHelpText>
+    <label>Send Email Subject</label>
+    <length>255</length>
+    <required>false</required>
+    <type>Text</type>
+    <unique>false</unique>
+</CustomField>

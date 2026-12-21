@@ -1,3 +1,8 @@
 :host {
     display: block;
 }
+
+/* #605 — room for a three-line default message without scrolling */
+.default-email-body {
+    --slds-c-textarea-sizing-min-height: 5.5rem;
+}

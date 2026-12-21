@@ -1930,7 +1930,30 @@ Sending generates the document, saves it to the record, and sends an attachment 
 
 For very large related lists, use Portwood Runner or an appropriate background Flow action. The one-click document action uses a synchronous generation path.
 
-In **Recipients & message**, select **None** in the record-email picker to clear that choice and enter the address yourself. The subject is plain text. For a **Preview & Download** document button, close the Salesforce preview and use **Download** in the underlying dialog to retrieve that generated file.
+In **Recipients & message**, select **None** in the record-email picker to clear that choice and enter the address yourself. The subject is plain text.
+
+#### Prefill the subject and message
+
+Without setup, **Recipients & message** opens with an empty subject and message. Two places can fill them in:
+
+- **On a template:** open the template, go to the **Settings** tab, and fill in **Send Email Defaults → Email Subject** and **Email Body**. They are used whenever a document from that template is emailed.
+- **For the whole organization:** open **Portwood → Send Email** and fill in **Default email → Default subject** and **Default message**, then select **Save Default Email**. Each holds up to 255 characters of plain text, and line breaks in the message are kept.
+
+By default, the template's text comes first, and the organization default is used only when a template has none. Select **Use this for every template** to put the organization default first instead, so every email starts with the same wording. A default field left blank still falls back to the template's text. The subject and the message are decided separately.
+
+Both accept the same merge tags as file names, filled from the record being emailed:
+
+| Tag                                 | Example result               |
+| ----------------------------------- | ---------------------------- |
+| `{Name}`                            | Acme Corp                    |
+| `{Account.Name}`                    | A field on a related record  |
+| `{CloseDate:MM/dd/yyyy}`, `{Today}` | A formatted date             |
+| `{StageName:label}`                 | The picklist label           |
+| `{RunningUser.Name}`                | The person sending the email |
+
+A field the sender cannot see comes out blank. A tag that is not a field on the record, such as a misspelled `{Nmae}`, stays exactly as written so the sender can spot and fix it.
+
+The prefilled text is only a starting point. Whatever is in **Email Subject** and **Email Body** when the user selects **Send Email** is what is sent. Changes affect that one email; they do not change the saved defaults, and going back to an earlier step keeps them. For a **Preview & Download** document button, close the Salesforce preview and use **Download** in the underlying dialog to retrieve that generated file.
 
 <a id="name-documents"></a>
 

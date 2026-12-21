@@ -409,6 +409,34 @@ public with sharing class DocGenButtonController {
         return out;
     }
 
+    /**
+     * #605 — the subject and body the compose step opens with: the template's Send Email text,
+     * else the org default, else blank, with {Field} tags merged against the record. Runs the
+     * same button and template checks as sendGeneratedEmail, so a draft can only come from a
+     * template this user may send for this record. Never throws: a draft that cannot be built
+     * leaves the compose step blank, which is how it behaved before #605.
+     */
+    @AuraEnabled
+    public static DocGenSendEmailComposer.Draft getEmailDraft(
+        Id recordId,
+        String configDeveloperName,
+        String templateReference
+    ) {
+        try {
+            DocGen_Button__mdt cfg = validateConfig(recordId, configDeveloperName, 'Email');
+            Id templateId = resolveEmailTemplateId(cfg, configDeveloperName, templateReference, recordId);
+            return DocGenSendEmailComposer.compose(recordId, templateId);
+        } catch (Exception e) {
+            System.debug(LoggingLevel.DEBUG, 'Send Email draft unavailable: ' + e.getMessage());
+            DocGenSendEmailComposer.Draft empty = new DocGenSendEmailComposer.Draft();
+            empty.subject = '';
+            empty.body = '';
+            empty.subjectSource = DocGenSendEmailComposer.SOURCE_NONE;
+            empty.bodySource = DocGenSendEmailComposer.SOURCE_NONE;
+            return empty;
+        }
+    }
+
     @AuraEnabled
     public static List<EmailCandidate> getEmailCandidates(Id recordId) {
         List<EmailCandidate> out = new List<EmailCandidate>();

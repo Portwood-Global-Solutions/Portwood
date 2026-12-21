@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Send_Email_Default_Override__c</fullName>
+    <defaultValue>false</defaultValue>
+    <description
+    >When checked, the organization default Send Email subject and message (#605) are used for every template, ahead of the Send Email text set on individual templates. A blank default still falls back to the template's text. Unchecked (the default): template text first, organization default only when a template has none.</description>
+    <externalId>false</externalId>
+    <label>Send Email Default Overrides Templates</label>
+    <type>Checkbox</type>
+</CustomField>

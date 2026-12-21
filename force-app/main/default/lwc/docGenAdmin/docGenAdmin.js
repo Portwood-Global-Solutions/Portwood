@@ -318,6 +318,13 @@ const F = {
     SignerConsentText:
         QUERY_CONFIG_FIELD.fieldApiName.slice(0, QUERY_CONFIG_FIELD.fieldApiName.length - 'Query_Config__c'.length) +
         'Signer_Consent_Text__c',
+    // #605 — Send Email record action subject and body (blank = the org default)
+    SendEmailSubject:
+        QUERY_CONFIG_FIELD.fieldApiName.slice(0, QUERY_CONFIG_FIELD.fieldApiName.length - 'Query_Config__c'.length) +
+        'Send_Email_Subject__c',
+    SendEmailBody:
+        QUERY_CONFIG_FIELD.fieldApiName.slice(0, QUERY_CONFIG_FIELD.fieldApiName.length - 'Query_Config__c'.length) +
+        'Send_Email_Body__c',
     // Version fields
     VerIsActive: VER_IS_ACTIVE_FIELD.fieldApiName,
     VerCvId: VER_CV_ID_FIELD.fieldApiName,
@@ -717,6 +724,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     @track editTemplateHideDecline = false;
     // #719 — blank uses the organization default consent text
     @track editTemplateSignerConsentText = '';
+    // #605 — blank uses the organization default from the Send Email Buttons tab
+    @track editTemplateSendEmailSubject = '';
+    @track editTemplateSendEmailBody = '';
     @track editTemplateTypeOnly = false;
     // #534 — flatten fillable PDF output; offered only while Type = PDF
     @track editTemplateFlattenPdf = false;
@@ -5038,6 +5048,15 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.editTemplateSignerConsentText = event.detail.value || '';
     }
 
+    // #605
+    handleSendEmailSubjectChange(event) {
+        this.editTemplateSendEmailSubject = event.detail.value || '';
+    }
+
+    handleSendEmailBodyChange(event) {
+        this.editTemplateSendEmailBody = event.detail.value || '';
+    }
+
     handleEditFlattenPdfChange(event) {
         this.editTemplateFlattenPdf = event.target.checked;
     }
@@ -6460,6 +6479,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.editTemplatePrefillSignerEmail = row[F.PrefillSignerEmail] || 'Inherit';
             this.editTemplateHideDecline = row[F.HideSignerDecline] === true;
             this.editTemplateSignerConsentText = row[F.SignerConsentText] ?? '';
+            this.editTemplateSendEmailSubject = row[F.SendEmailSubject] ?? '';
+            this.editTemplateSendEmailBody = row[F.SendEmailBody] ?? '';
             this.editTemplateTypeOnly = row[F.SignatureTypeOnly] === true;
             this.editTemplateFlattenPdf = row[F.FlattenPdf] === true;
             this.editTemplateApiName = row[F.ApiName] || '';
@@ -6594,6 +6615,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.editTemplatePrefillSignerEmail,
             this.editTemplateHideDecline,
             this.editTemplateSignerConsentText,
+            this.editTemplateSendEmailSubject,
+            this.editTemplateSendEmailBody,
             this.editTemplateTypeOnly,
             this.editTemplateFlattenPdf,
             this.editTemplateApiName,
@@ -7217,6 +7240,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             Prefill_Signer_Email__c: this.editTemplatePrefillSignerEmail,
             Hide_Signer_Decline__c: this.editTemplateHideDecline,
             Signer_Consent_Text__c: this.editTemplateSignerConsentText,
+            Send_Email_Subject__c: this.editTemplateSendEmailSubject,
+            Send_Email_Body__c: this.editTemplateSendEmailBody,
             Signature_Type_Only__c: this.editTemplateTypeOnly,
             // #534 — only a PDF (fillable) template can be flattened
             Flatten_PDF__c: this.editTemplateType === 'PDF' && this.editTemplateFlattenPdf === true,
@@ -7322,6 +7347,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             Prefill_Signer_Email__c: this.editTemplatePrefillSignerEmail,
             Hide_Signer_Decline__c: this.editTemplateHideDecline,
             Signer_Consent_Text__c: this.editTemplateSignerConsentText,
+            Send_Email_Subject__c: this.editTemplateSendEmailSubject,
+            Send_Email_Body__c: this.editTemplateSendEmailBody,
             Signature_Type_Only__c: this.editTemplateTypeOnly,
             // #534 — only a PDF (fillable) template can be flattened
             Flatten_PDF__c: this.editTemplateType === 'PDF' && this.editTemplateFlattenPdf === true,

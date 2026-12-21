@@ -5,6 +5,11 @@ import getTemplateOptions from '@salesforce/apex/DocGenButtonAdminController.get
 import getObjectRecordTypes from '@salesforce/apex/DocGenButtonAdminController.getObjectRecordTypes';
 import saveButtonConfig from '@salesforce/apex/DocGenButtonAdminController.saveButtonConfig';
 import getObjectOptions from '@salesforce/apex/DocGenController.getObjectOptions';
+import getSettingsFresh from '@salesforce/apex/DocGenSetupController.getSettingsFresh';
+import saveSendEmailDefaults from '@salesforce/apex/DocGenSetupController.saveSendEmailDefaults';
+
+/** #605 — the org default subject and body live in 255-character custom-setting fields. */
+const DEFAULT_EMAIL_MAX = 255;
 
 /**
  * docGenButtonBuilder
@@ -24,6 +29,12 @@ export default class DocGenButtonBuilder extends LightningElement {
     showForm = false;
     loading = true;
     saving = false;
+    // #605 — organization default Send Email text (email mode only)
+    defaultEmailSubject = '';
+    defaultEmailBody = '';
+    defaultEmailOverride = false;
+    savingDefaults = false;
+    defaultEmailMax = DEFAULT_EMAIL_MAX;
 
     outputFormatLabels = {
         Word: 'Word (DOCX)',
@@ -54,6 +65,9 @@ export default class DocGenButtonBuilder extends LightningElement {
                 lockOutputFormat: o.lockOutputFormat
             }));
             await this.refreshButtons();
+            if (this.isEmailMode) {
+                await this.loadEmailDefaults();
+            }
         } catch (e) {
             this.toast('Could not load', this.msg(e), 'error');
         } finally {
@@ -267,6 +281,53 @@ export default class DocGenButtonBuilder extends LightningElement {
             .map((s) => s.trim())
             .filter((s) => s);
         this.handleSave();
+    }
+
+    // #605 — organization default subject and body for the Send Email action
+    async loadEmailDefaults() {
+        const settings = await getSettingsFresh();
+        this.defaultEmailSubject = (settings && settings.Send_Email_Default_Subject__c) || '';
+        this.defaultEmailBody = (settings && settings.Send_Email_Default_Body__c) || '';
+        this.defaultEmailOverride = !!(settings && settings.Send_Email_Default_Override__c);
+    }
+
+    handleDefaultEmailField(event) {
+        const field = event.target.dataset.field;
+        if (field === 'subject') {
+            this.defaultEmailSubject = event.detail.value || '';
+        } else if (field === 'body') {
+            this.defaultEmailBody = event.detail.value || '';
+        }
+    }
+
+    handleDefaultEmailOverride(event) {
+        this.defaultEmailOverride = event.target.checked === true;
+    }
+
+    get saveDefaultsLabel() {
+        return this.savingDefaults ? 'Saving...' : 'Save Default Email';
+    }
+
+    async handleSaveEmailDefaults() {
+        this.savingDefaults = true;
+        try {
+            await saveSendEmailDefaults({
+                subject: this.defaultEmailSubject,
+                body: this.defaultEmailBody,
+                overrideTemplates: this.defaultEmailOverride
+            });
+            this.toast(
+                'Saved',
+                this.defaultEmailOverride
+                    ? 'The default email is now used for every template.'
+                    : 'The default email is used when a template has no Send Email text of its own.',
+                'success'
+            );
+        } catch (e) {
+            this.toast('Save failed', this.msg(e), 'error');
+        } finally {
+            this.savingDefaults = false;
+        }
     }
 
     toast(title, message, variant) {
