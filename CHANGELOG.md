@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- The **Create Signature Request** Flow action now says when its signing links can't reach an external signer because no public signing site is set up, and what to set up. [Issue #631](https://github.com/Portwood-Global-Solutions/Portwood/issues/631)
+
+### Added
+
+- **Public Signing Links Ready and Setup Message outputs (#631).** Without a **Signature Site URL** or an active Site, the action returned **Success** and signer links on a placeholder address, `https://<CONFIGURE_SITE_URL_IN_SETUP>`, with nothing to say they would never open. **Public Signing Links Ready** is now false in that case, and **Setup Message** says to set **Signature Site URL** in Portwood → Signatures. It also warns when Portwood emailed invitations carrying the same link. The request is still created and **Success** stays true, so existing Flows keep working and the **Portwood: Sign in Flow** component can still sign with the returned links.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage

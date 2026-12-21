@@ -564,4 +564,107 @@ private class DocGenSignatureFlowActionTest {
             'Link Expiration input must set a ~7-day window; delta ms=' + deltaMs
         );
     }
+
+    // =========================================================================
+    // #631 — tell the Flow when the Signer URLs have no public signing site
+    // =========================================================================
+
+    private static void setSiteUrl(String url) {
+        DocGen_Settings__c s = DocGen_Settings__c.getOrgDefaults();
+        s.Experience_Site_Url__c = url;
+        upsert s;
+    }
+
+    @isTest
+    static void testGenerate_noSigningSite_flagsLinksAndSaysWhatToSetUp() {
+        setSiteUrl(null);
+        // With no Signature Site URL, Portwood falls back to the first active Site. Most
+        // test orgs have none; read what this org actually resolves so the test holds in both.
+        Boolean noSite = DocGenSignatureSenderController.isSiteUrlPlaceholder(
+            DocGenSignatureSenderController.getSiteBaseUrl()
+        );
+        DocGenSignatureFlowAction.Request req = buildRequest();
+        req.sendEmails = false;
+
+        Test.startTest();
+        DocGenSignatureFlowAction.Result r = DocGenSignatureFlowAction.generate(
+            new List<DocGenSignatureFlowAction.Request>{ req }
+        )[0];
+        Test.stopTest();
+
+        System.assertEquals(true, r.success, 'the request is still created: ' + r.errorMessage);
+        System.assertEquals(
+            2,
+            r.signerUrls.size(),
+            'URLs kept for the embedded signer, which reads the token from them'
+        );
+        System.assert(r.signerUrls[0].contains('token='), 'URL still carries the signer token');
+        System.assertEquals(!noSite, r.publicLinksReady, 'Public Signing Links Ready follows the resolved site');
+        if (noSite) {
+            System.assertEquals(DocGenSignatureFlowAction.NO_SITE_MESSAGE, r.setupMessage, 'says what to set up');
+        } else {
+            System.assertEquals(null, r.setupMessage, 'no message when an active Site serves the links');
+        }
+    }
+
+    @isTest
+    static void testGenerate_noSigningSite_mentionsEmailsWhenPortwoodSendsThem() {
+        setSiteUrl(null);
+        Boolean noSite = DocGenSignatureSenderController.isSiteUrlPlaceholder(
+            DocGenSignatureSenderController.getSiteBaseUrl()
+        );
+        DocGenSignatureFlowAction.Request req = buildRequest();
+        req.sendEmails = null; // blank = Portwood sends its branded invitations
+
+        Test.startTest();
+        DocGenSignatureFlowAction.Result r = DocGenSignatureFlowAction.generate(
+            new List<DocGenSignatureFlowAction.Request>{ req }
+        )[0];
+        Test.stopTest();
+
+        System.assertEquals(true, r.success, 'request created: ' + r.errorMessage);
+        if (noSite) {
+            System.assertEquals(
+                DocGenSignatureFlowAction.NO_SITE_MESSAGE + DocGenSignatureFlowAction.NO_SITE_EMAIL_NOTE,
+                r.setupMessage,
+                'warns that the invitation emails carry the same link'
+            );
+        }
+    }
+
+    @isTest
+    static void testGenerate_signingSiteSet_linksReadyAndNoMessage() {
+        setSiteUrl('https://portwood-test.my.site.com/sign/');
+        DocGenSignatureFlowAction.Request req = buildRequest();
+        req.sendEmails = false;
+
+        Test.startTest();
+        DocGenSignatureFlowAction.Result r = DocGenSignatureFlowAction.generate(
+            new List<DocGenSignatureFlowAction.Request>{ req }
+        )[0];
+        Test.stopTest();
+
+        System.assertEquals(true, r.success, 'request created: ' + r.errorMessage);
+        System.assertEquals(true, r.publicLinksReady, 'a configured site makes the links usable');
+        System.assertEquals(null, r.setupMessage, 'nothing to set up');
+        System.assert(
+            r.signerUrls[0].startsWith('https://portwood-test.my.site.com/sign/apex/'),
+            'links use the configured site: ' + r.signerUrls[0]
+        );
+    }
+
+    @isTest
+    static void testIsSiteUrlPlaceholder() {
+        System.assert(
+            DocGenSignatureSenderController.isSiteUrlPlaceholder(
+                DocGenSignatureSenderController.SITE_URL_PLACEHOLDER + '/apex/DocGenSignaturePdf?token=abc'
+            ),
+            'a link built on the placeholder'
+        );
+        System.assert(
+            !DocGenSignatureSenderController.isSiteUrlPlaceholder('https://acme.my.site.com/apex/DocGenSignaturePdf'),
+            'a real site'
+        );
+        System.assert(!DocGenSignatureSenderController.isSiteUrlPlaceholder(null), 'null is not a placeholder link');
+    }
 }
