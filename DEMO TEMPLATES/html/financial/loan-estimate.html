@@ -1,7 +1,11 @@
 <!--
   Portwood DocGen DEMO — Mortgage Loan Estimate (CFPB-style, simplified) (HTML -> PDF)
   Base object: Demo_Property__c
-  Features: parent fields, currency/date formatting, costs table, signature + date tags.
+  Features: parent fields, currency/date formatting, an empty-field fallback ({^Field}), costs table,
+  signature + date tags.
+  Merge tags cannot do arithmetic, so the loan figures are a FIXED illustrative example
+  (a $275,000, 30-year fixed loan at 6.250%) and are labelled as such (#641). Only the
+  sale price, earnest money and closing date come from the record.
   Flying Saucer CSS 2.1 safe (tables, solid colors, fixed units — no flex/grid/gap/calc/var/gradient).
 -->
 <html>
@@ -30,6 +34,9 @@
       .sigline { border-top: 1px solid #1a2b3c; padding-top: 4px; font-size: 9pt; color: #5a6b7b; }
       .sigcell { padding: 18px 20px 6px 0; vertical-align: bottom; }
       .ack { font-size: 9pt; color: #5a6b7b; }
+      .example { margin-top: 10px; border: 1px solid #e2c770; background: #fdf6e0; padding: 8px 12px;
+                 font-size: 9pt; color: #5c4a12; }
+      .ex { color: #8a6d1c; font-size: 8pt; font-weight: normal; letter-spacing: 0.3px; }
       .foot { margin-top: 16px; color: #8795a3; font-size: 8.5pt; text-align: center;
               border-top: 1px solid #d6dee6; padding-top: 8px; }
     </style>
@@ -55,7 +62,7 @@
         </td>
         <td style="width:45%; vertical-align:top;">
           <table class="meta">
-            <tr><td class="k">Loan Term</td><td>30 years, Fixed</td></tr>
+            <tr><td class="k">Loan Term</td><td>30 years, Fixed <span class="ex">(example)</span></td></tr>
             <tr><td class="k">Purpose</td><td>Purchase</td></tr>
             <tr><td class="k">Est. Closing</td><td>{Closing_Date__c:MMMM d, yyyy}</td></tr>
           </table>
@@ -65,33 +72,39 @@
 
     <table class="hl" style="margin-top:14px;">
       <tr>
-        <td style="width:34%;"><div class="lbl">SALE PRICE</div><div class="big">{Sale_Price__c:currency}</div></td>
-        <td style="width:33%; border-left:1px solid #d6dee6;"><div class="lbl">LOAN AMOUNT (80% LTV)</div><div class="big">80% of sale price</div></td>
-        <td style="width:33%; border-left:1px solid #d6dee6;"><div class="lbl">EST. MONTHLY PAYMENT</div><div class="big">$2,180 / mo</div></td>
+        <td style="width:34%;"><div class="lbl">SALE PRICE</div><div class="big">{Sale_Price__c:currency}{^Sale_Price__c}Not yet agreed{/Sale_Price__c}</div></td>
+        <td style="width:33%; border-left:1px solid #d6dee6;"><div class="lbl">EARNEST MONEY DEPOSIT</div><div class="big">{Earnest_Money__c:currency}</div></td>
+        <td style="width:33%; border-left:1px solid #d6dee6;"><div class="lbl">EXAMPLE MONTHLY PAYMENT</div><div class="big">$2,179 / mo</div></td>
       </tr>
     </table>
 
-    <h2 class="sec">Loan Terms</h2>
+    <div class="example"><strong>Example figures.</strong> The sale price, earnest money and closing date come from this
+      property's record. The loan amount, rate, monthly payments and closing costs below are a fixed illustrative
+      example for a $275,000, 30-year fixed loan at 6.250%. They are not calculated from this property and do not
+      change with its sale price.</div>
+
+    <h2 class="sec">Loan Terms <span class="ex">ILLUSTRATIVE EXAMPLE</span></h2>
     <table class="panel">
       <tr><th>Item</th><th class="r" style="width:35%;">Estimate</th></tr>
+      <tr><td>Loan Amount</td><td class="r">$275,000</td></tr>
       <tr><td>Interest Rate</td><td class="r">6.250% (Fixed)</td></tr>
-      <tr><td>Down Payment (20%)</td><td class="r">20% of sale price</td></tr>
-      <tr><td>Principal &amp; Interest</td><td class="r">$1,694 / mo</td></tr>
+      <tr><td>Principal &amp; Interest</td><td class="r">$1,693 / mo</td></tr>
       <tr><td>Estimated Escrow (taxes &amp; insurance)</td><td class="r">$486 / mo</td></tr>
-      <tr class="total"><td>Estimated Total Monthly Payment</td><td class="r">$2,180 / mo</td></tr>
+      <tr class="total"><td>Example Total Monthly Payment</td><td class="r">$2,179 / mo</td></tr>
     </table>
 
-    <h2 class="sec">Costs at Closing</h2>
+    <h2 class="sec">Costs at Closing <span class="ex">ILLUSTRATIVE EXAMPLE</span></h2>
     <table class="panel">
       <tr><th>Item</th><th class="r" style="width:35%;">Amount</th></tr>
-      <tr><td>Earnest Money Deposit (credit)</td><td class="r">{Earnest_Money__c:currency}</td></tr>
       <tr><td>Origination Charges</td><td class="r">$2,950</td></tr>
       <tr><td>Appraisal &amp; Credit Report</td><td class="r">$675</td></tr>
       <tr><td>Title Services &amp; Lender's Title Insurance</td><td class="r">$1,820</td></tr>
       <tr><td>Recording Fees &amp; Transfer Taxes</td><td class="r">$540</td></tr>
       <tr><td>Prepaid Interest &amp; Initial Escrow</td><td class="r">$2,310</td></tr>
-      <tr class="total"><td>Estimated Cash to Close</td><td class="r">$8,295</td></tr>
+      <tr class="total"><td>Example Closing Costs</td><td class="r">$8,295</td></tr>
     </table>
+    <p class="ack">Cash to close also depends on the down payment and on the earnest money deposit of
+      {Earnest_Money__c:currency}, which is credited at closing. It is not shown here because these figures are an example.</p>
 
     <h2 class="sec">Borrower Acknowledgement</h2>
     <p class="ack">This Loan Estimate is provided for demonstration purposes and is not a commitment to lend. By signing below,
