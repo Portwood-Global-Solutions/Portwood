@@ -13331,6 +13331,11 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                     strVal = formatDateTimeInZone(val, false, dateFormat, resolveTimezoneSpec(tzSpec, data));
                 } else if (dateFormat != null && dateFormat.toLowerCase().trim() == 'label') {
                     strVal = resolvePicklistLabel(data, fieldName, val);
+                } else if (dateFormat != null && isDateOnlyString(val)) {
+                    // #670 — a "yyyy-MM-dd" string is a DATE value: a SOQL DATE field, or a
+                    // provider Date once DocGenDataRetriever normalizes it. Format it by
+                    // calendar day so the suffix applies and the day never shifts by time zone.
+                    strVal = formatDateOnlyTitleValue((String) val, dateFormat);
                 } else if (dateFormat != null && (val instanceof DateTime || val instanceof Date)) {
                     DateTime dt = val instanceof DateTime
                         ? (DateTime) val
@@ -13362,6 +13367,36 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             result = result.replace('{' + key + '}', strVal);
         }
         return result;
+    }
+
+    /** #670 — true for a timezone-free "yyyy-MM-dd" DATE string. */
+    private static Boolean isDateOnlyString(Object val) {
+        return val instanceof String && Pattern.matches('\\d{4}-\\d{2}-\\d{2}', (String) val);
+    }
+
+    /**
+     * #670 — Formats a "yyyy-MM-dd" DATE string for a document title, by its literal
+     * calendar day in GMT, the way processXml formats the same value in the body.
+     * {Field:date[:locale]} uses the locale date pattern; any other suffix is a
+     * SimpleDateFormat pattern, with the same MM/DD/YYYY forgiveness as Datetime titles.
+     */
+    private static String formatDateOnlyTitleValue(String isoDate, String dateFormat) {
+        DateTime dt = DateTime.newInstanceGmt(
+            Integer.valueOf(isoDate.substring(0, 4)),
+            Integer.valueOf(isoDate.substring(5, 7)),
+            Integer.valueOf(isoDate.substring(8, 10)),
+            0,
+            0,
+            0
+        );
+        if (dateFormat.toLowerCase().startsWith('date')) {
+            String dateLocale = dateFormat.contains(':')
+                ? dateFormat.substring(dateFormat.indexOf(':') + 1).trim()
+                : UserInfo.getLocale();
+            return dt.formatGmt(getLocaleDatePattern(dateLocale));
+        }
+        String fmt = dateFormat.replace('YYYY', 'yyyy').replace('YY', 'yy').replace('DD', 'dd').replace('D', 'd');
+        return dt.formatGmt(fmt);
     }
 
     // =========================================================================

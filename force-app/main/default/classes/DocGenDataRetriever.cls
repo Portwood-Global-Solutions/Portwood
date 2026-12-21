@@ -2903,7 +2903,90 @@ public with sharing class DocGenDataRetriever {
             throw new DocGenException('Data provider "' + providerClassName + '" returned null.');
         }
 
-        return data;
+        return (Map<String, Object>) normalizeProviderDates(data, 0);
+    }
+
+    /** Deepest provider nesting walked for #670 — far past any real parent/child shape. */
+    private static final Integer MAX_PROVIDER_DEPTH = 32;
+
+    /**
+     * #670 — Gives a provider's Apex Date values the shape SOQL DATE fields already have.
+     *
+     * Apex treats a Date as a Datetime (Date instanceof Datetime is true), so the merge
+     * formatter cast a provider Date to a Datetime at GMT midnight and printed it in the
+     * running user's time zone: a day early for anyone west of UTC, with no error.
+     * SOQL DATE fields never hit this because the DATE-field timezone fix above stores
+     * them as "yyyy-MM-dd" strings, which every downstream path formats by calendar day.
+     * This is the one place provider data enters, so normalizing here covers merge tags,
+     * conditions, loops, titles and snapshots together.
+     *
+     * Walks nested maps (parent lookups) and lists (the 'records' child rows). Datetime
+     * values are left alone (Datetime instanceof Date is false): they are meant to render
+     * in local time. A typed collection such as List<Date> or Map<String, Date> cannot hold
+     * a String, so it is replaced by an untyped copy instead of being changed in place.
+     */
+    @TestVisible
+    private static Object normalizeProviderDates(Object node, Integer depth) {
+        if (node == null || depth > MAX_PROVIDER_DEPTH) {
+            return node;
+        }
+        if (node instanceof Date) {
+            Date d = (Date) node;
+            return Datetime.newInstanceGmt(d.year(), d.month(), d.day()).formatGmt('yyyy-MM-dd');
+        }
+        if (node instanceof Map<String, Object>) {
+            Map<String, Object> source = (Map<String, Object>) node;
+            Map<String, Object> changed = new Map<String, Object>();
+            for (String key : source.keySet()) {
+                Object value = source.get(key);
+                Object normalized = normalizeProviderDates(value, depth + 1);
+                if (normalized !== value) {
+                    changed.put(key, normalized);
+                }
+            }
+            if (changed.isEmpty()) {
+                return node;
+            }
+            try {
+                for (String key : changed.keySet()) {
+                    source.put(key, changed.get(key));
+                }
+                return source;
+            } catch (TypeException typedMap) {
+                Map<String, Object> copy = new Map<String, Object>();
+                for (String key : source.keySet()) {
+                    copy.put(key, changed.containsKey(key) ? changed.get(key) : source.get(key));
+                }
+                return copy;
+            }
+        }
+        if (node instanceof List<Object>) {
+            List<Object> source = (List<Object>) node;
+            Map<Integer, Object> changed = new Map<Integer, Object>();
+            for (Integer i = 0; i < source.size(); i++) {
+                Object value = source[i];
+                Object normalized = normalizeProviderDates(value, depth + 1);
+                if (normalized !== value) {
+                    changed.put(i, normalized);
+                }
+            }
+            if (changed.isEmpty()) {
+                return node;
+            }
+            try {
+                for (Integer i : changed.keySet()) {
+                    source.set(i, changed.get(i));
+                }
+                return source;
+            } catch (TypeException typedList) {
+                List<Object> copy = new List<Object>();
+                for (Integer i = 0; i < source.size(); i++) {
+                    copy.add(changed.containsKey(i) ? changed.get(i) : source[i]);
+                }
+                return copy;
+            }
+        }
+        return node;
     }
 
     /**
