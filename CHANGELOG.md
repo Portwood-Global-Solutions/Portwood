@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Every Code 128 barcode now scans. About 1 in 15 values, such as `PWG-6006` and `PWG-9004`, printed a barcode that looked complete but no scanner could read, with no error. [Issue #638](https://github.com/Portwood-Global-Solutions/Portwood/issues/638)
+
+### Fixed
+
+- **Unscannable Code 128 barcodes (#638).** A Code 128 check value is the sum modulo 103, so it ranges from 0 to 102, but the encoder had patterns only for 0–95 and silently skipped the check symbol for 96–102. Those barcodes were one symbol short (112 instead of 123 modules for an 8-character value) and failed to decode in every reader. The seven missing patterns (96 FNC3 to 102 FNC1, ISO/IEC 15417) are added, and the check symbol is now always written. Barcodes whose check value was already 0–95 are unchanged. Code 39 and QR codes are unaffected.
+
+### Added
+
+- Apex tests that every value gets its check symbol, that values 96–102 use the standard patterns, and that `PWG-9004` ends with check symbol 100. [UserGuide: Images, assets, codes, rich text, and backgrounds](UserGuide.md#tag-media) explains the fix and how to check a barcode.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage

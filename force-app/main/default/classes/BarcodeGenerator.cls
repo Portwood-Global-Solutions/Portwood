@@ -108,6 +108,19 @@ public class BarcodeGenerator {
         '10111101000' // 95: DEL
     };
 
+    // #638 — Code 128 values 96-102 are function codes, never data in Code Set B,
+    // but a modulo-103 checksum can land on them. Without these patterns the check
+    // symbol was dropped for 7 of every 103 values and the barcode could not be scanned.
+    private static final List<String> CODE128_CHECK_96_TO_102 = new List<String>{
+        '10111100010', // 96: FNC3
+        '11110101000', // 97: FNC2
+        '11110100010', // 98: SHIFT
+        '10111011110', // 99: CODE C
+        '10111101110', // 100: CODE B / FNC4
+        '11101011110', // 101: CODE A / FNC4
+        '11110101110' // 102: FNC1
+    };
+
     private static final String START_B = '11010010000';
     private static final String STOP = '1100011101011';
 
@@ -781,9 +794,7 @@ public class BarcodeGenerator {
         }
 
         Integer checkVal = Math.mod(checksum, 103);
-        if (checkVal < CODE128B.size()) {
-            pattern += CODE128B[checkVal];
-        }
+        pattern += code128CheckSymbol(checkVal);
         pattern += STOP;
         return pattern;
     }
@@ -791,6 +802,18 @@ public class BarcodeGenerator {
     /**
      * Generates a Code 128B barcode as a 1-bit BMP image.
      */
+    /**
+     * #638 — the pattern for a Code 128 check value (0-102). Every value has a symbol;
+     * the check symbol must never be omitted, or no scanner can read the barcode.
+     */
+    @TestVisible
+    private static String code128CheckSymbol(Integer checkVal) {
+        if (checkVal < CODE128B.size()) {
+            return CODE128B[checkVal];
+        }
+        return CODE128_CHECK_96_TO_102[checkVal - CODE128B.size()];
+    }
+
     private static Blob generateCode128(String value) {
         String pattern = buildCode128Pattern(value);
 
