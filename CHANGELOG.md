@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- QR codes now keep Japanese, Chinese, Hindi, Arabic, emoji and every other non-Latin character. Each was printed into the QR code as `?`, so two labels that differed only in, say, a depot name in Japanese scanned to the same address, with no error. [Issue #648](https://github.com/Portwood-Global-Solutions/Portwood/issues/648)
+
+### Fixed
+
+- **Non-Latin text in QR codes (#648).** The QR encoder replaced every character above code 255 with `?`, so `https://example.invalid/depot/東京` and `…/大阪` both encoded as `…/depot/??` and produced identical symbols. A value containing such a character is now encoded as UTF-8 bytes behind a UTF-8 ECI header, which scanners use to read it back exactly. The header is counted when choosing the QR size. Text made only of ASCII and Latin-1 characters, such as `Depot Café`, keeps the original encoding, so QR codes for it are unchanged. Applies wherever a template prints a QR code, whether the value comes from a record field, JSON or Flow data.
+
+### Added
+
+- Apex tests for distinct Japanese values, UTF-8 bytes for Japanese, Devanagari and emoji, unchanged Latin-1 encoding, and QR size selection with the UTF-8 header. [UserGuide: Images, assets, codes, rich text, and backgrounds](UserGuide.md#tag-media) explains QR codes in any language and the per-script length limits.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage

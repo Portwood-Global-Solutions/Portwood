@@ -258,4 +258,61 @@ private class BarcodeGeneratorTest {
     static void testUnknownTypeReturnsNull() {
         System.assertEquals(null, BarcodeGenerator.getPattern('X', 'ean13'), 'Unknown symbology rejected');
     }
+
+    // #648 — characters above ISO-8859-1 were encoded as '?', so distinct values
+    // produced the same QR code and nothing reported it.
+    @IsTest
+    static void qrKeepsJapaneseTextDistinct() {
+        String tokyo = BarcodeGenerator.getPattern('https://example.invalid/depot/東京', 'qr');
+        String osaka = BarcodeGenerator.getPattern('https://example.invalid/depot/大阪', 'qr');
+        String questionMarks = BarcodeGenerator.getPattern('https://example.invalid/depot/??', 'qr');
+
+        System.assertNotEquals(null, tokyo, 'a Japanese URL still produces a QR code');
+        System.assertNotEquals(tokyo, osaka, 'two different depots must not share one QR code');
+        System.assertNotEquals(questionMarks, tokyo, 'the Japanese text must not be encoded as ??');
+    }
+
+    @IsTest
+    static void qrEncodesNonLatinTextAsUtf8() {
+        System.assertEquals(
+            new List<Integer>{ 230, 157, 177, 228, 186, 172 },
+            BarcodeGenerator.qrPayloadBytes('東京'),
+            '東京 is the UTF-8 bytes E6 9D B1 E4 BA AC'
+        );
+        System.assertEquals(
+            new List<Integer>{ 240, 159, 152, 128 },
+            BarcodeGenerator.qrPayloadBytes('😀'),
+            'an emoji (a surrogate pair) is its 4 UTF-8 bytes'
+        );
+        System.assertEquals(
+            new List<Integer>{ 224, 164, 166 },
+            BarcodeGenerator.qrPayloadBytes('द'),
+            'Devanagari is UTF-8 too'
+        );
+        System.assert(BarcodeGenerator.qrNeedsUtf8('depot/東京'), 'a char above 255 switches to UTF-8');
+    }
+
+    @IsTest
+    static void qrLeavesLatinTextEncodingUnchanged() {
+        // ASCII and accented Latin-1 text keep one byte per character and no ECI header,
+        // so every QR code Portwood already printed for such text is unchanged.
+        System.assert(!BarcodeGenerator.qrNeedsUtf8('Depot Café'), 'Latin-1 text keeps the original encoding');
+        System.assertEquals(
+            new List<Integer>{ 67, 97, 102, 233 },
+            BarcodeGenerator.qrPayloadBytes('Café'),
+            'é stays the single byte E9'
+        );
+    }
+
+    @IsTest
+    static void qrUtf8HeaderCountsTowardCapacity() {
+        // Version 1 at Level Q holds 13 data codewords (104 bits). 'a東京都' is 10 UTF-8
+        // bytes: 12 (ECI) + 4 (mode) + 8 (count) + 80 = 104 bits, so it just fits version 1.
+        List<String> rows = BarcodeGenerator.getPattern('a東京都', 'qr').split('\n');
+        System.assertEquals(21, rows.size(), '10 UTF-8 bytes plus the ECI header fit version 1');
+        // 'ab東京都' is 11 bytes: 112 bits with the ECI header, 100 without. Sizing without
+        // the header would pick version 1 and overflow it; counting it picks version 2.
+        rows = BarcodeGenerator.getPattern('ab東京都', 'qr').split('\n');
+        System.assertEquals(25, rows.size(), 'the ECI header is counted when choosing the version');
+    }
 }

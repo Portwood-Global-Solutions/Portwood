@@ -124,6 +124,21 @@ Print Code 128 (the default), Code 39 (`code39`), or a QR code (`qr`). Use Code 
 
 QR codes are generated natively in Salesforce with Level Q error correction and support values up to 600 characters. For printed or mailed documents, short URLs or tokens under 120 characters are recommended for 1 inch square QR codes.
 
+**QR codes in any language.** A QR code can hold text in any language: Japanese, Chinese, Hindi, Arabic, emoji and so on. A phone camera or scanner reads it back exactly as it was written. For example, `https://example.invalid/depot/東京` and `https://example.invalid/depot/大阪` give two different QR codes, and each scans to its own address.
+
+Characters outside the Latin alphabet take up more room in a QR code, so the limit is lower for that text:
+
+| Text in the field                              | Fits in one QR code  |
+| ---------------------------------------------- | -------------------- |
+| English letters, numbers, `Café`-style accents | about 600 characters |
+| Arabic, Hebrew, Greek, Russian                 | about 300 characters |
+| Japanese, Chinese, Korean, Hindi               | about 200 characters |
+| Emoji                                          | about 150            |
+
+If a value is too long for a QR code, the document prints the value as plain text in its place. In Portwood 3.68 and earlier, each of these characters was stored as `?` in the QR code. Two labels that differed only in, say, a Japanese depot name scanned to the same address, and nothing reported an error. Generate the document again to get a correct QR code.
+
+**You are done when:** you scan the printed QR code with a phone and see exactly the text in the record, including any non-English characters.
+
 #### Rich text fields
 
 When a field value contains HTML (`<p>`, `<div>`, `<br>`, `<b>`, `<i>`, `<u>`, `<strong>`, `<em>`, `<span>`, `<img>`, `<a>`), Portwood preserves the formatting in the output — paragraphs, line breaks, bold/italic/underline, hyperlinks, and embedded images all carry through. Works in **Word templates** (DOCX or PDF output) and **HTML templates** (PDF output). PowerPoint strips HTML to plain text.

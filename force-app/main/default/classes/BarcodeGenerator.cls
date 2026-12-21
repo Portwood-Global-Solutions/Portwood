@@ -324,23 +324,60 @@ public class BarcodeGenerator {
     // QR Code — Version 1-23, Error Correction Level Q, Byte mode
     // ---------------------------------------------------------------------------
 
+    // ECI assignment number for UTF-8 (ISO/IEC 18004 Annex, AIM ECI 000026).
+    private static final Integer QR_ECI_UTF8 = 26;
+
+    /**
+     * #648 — true when the value has a character outside ISO-8859-1 (code > 255),
+     * such as Japanese, Devanagari or an emoji. Those values are encoded as UTF-8
+     * behind a UTF-8 ECI header; every other value keeps the original single-byte
+     * encoding, so existing QR codes do not change.
+     */
+    @TestVisible
+    private static Boolean qrNeedsUtf8(String value) {
+        for (Integer i = 0; i < value.length(); i++) {
+            if (value.charAt(i) > 255) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * #648 — the byte-mode payload for a QR value. ISO-8859-1 text is one byte per
+     * character, as before. Anything else is the value's UTF-8 bytes; previously each
+     * such character became '?' (63), so 東京 and 大阪 produced the same symbol.
+     */
+    @TestVisible
+    private static List<Integer> qrPayloadBytes(String value) {
+        List<Integer> dataBytes = new List<Integer>();
+        if (!qrNeedsUtf8(value)) {
+            for (Integer i = 0; i < value.length(); i++) {
+                dataBytes.add(value.charAt(i));
+            }
+            return dataBytes;
+        }
+        String hex = EncodingUtil.convertToHex(Blob.valueOf(value));
+        String digits = '0123456789abcdef';
+        for (Integer i = 0; i < hex.length(); i += 2) {
+            dataBytes.add(digits.indexOf(hex.substring(i, i + 1)) * 16 + digits.indexOf(hex.substring(i + 1, i + 2)));
+        }
+        return dataBytes;
+    }
+
     private static String buildQrPattern(String value) {
         // Convert to byte mode data
-        List<Integer> dataBytes = new List<Integer>();
-        for (Integer i = 0; i < value.length(); i++) {
-            Integer c = value.charAt(i);
-            if (c > 255) {
-                c = 63;
-            } // '?' for non-ASCII
-            dataBytes.add(c);
-        }
+        List<Integer> dataBytes = qrPayloadBytes(value);
+        // A UTF-8 payload is announced with an ECI segment: mode 0111 + 8-bit designator.
+        Boolean utf8 = qrNeedsUtf8(value);
+        Integer eciBits = utf8 ? 12 : 0;
 
         // Select smallest version that fits
         Integer version = 0;
         for (Integer v = 1; v < QR_DATA_CAPACITY.size(); v++) {
-            // Byte mode: 4 (mode) + 8 or 16 (count) + 8*len bits → codewords
+            // Byte mode: [ECI 12] + 4 (mode) + 8 or 16 (count) + 8*len bits → codewords
             Integer countBits = v <= 9 ? 8 : 16;
-            Integer totalBits = 4 + countBits + dataBytes.size() * 8;
+            Integer totalBits = eciBits + 4 + countBits + dataBytes.size() * 8;
             Integer needed = (totalBits + 7) / 8;
             if (needed <= QR_DATA_CAPACITY[v]) {
                 version = v;
@@ -358,6 +395,11 @@ public class BarcodeGenerator {
 
         // Build data bit stream: mode(4) + count(8) + data(8*n) + terminator + padding
         List<Integer> bits = new List<Integer>();
+        if (utf8) {
+            // ECI mode indicator 0111, then designator 26 (UTF-8) in one byte (0xxxxxxx form)
+            addBits(bits, 7, 4);
+            addBits(bits, QR_ECI_UTF8, 8);
+        }
         // Mode indicator: 0100 (byte mode)
         addBits(bits, 4, 4);
         // Character count (8 bits for v1-9, 16 bits for v10+)
