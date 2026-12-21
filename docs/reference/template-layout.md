@@ -623,6 +623,8 @@ Word's Layout → AutoFit menu has three modes. They behave very differently whe
 | **AutoFit Window**     | Tables expand to the page width, columns scale proportionally.          | Widths are percentages of page width — usually renders correctly _if_ the template doesn't fight with `@page` margins.            |
 | **Fixed Column Width** | Locks widths to whatever you set in Table Properties. No recalculation. | Widths read exactly as written — predictable, reproducible. **Recommended for any table that has to line up with anything else.** |
 
+**A fixed width wider than the printable area.** A table's **Preferred width** becomes `<w:tblW w:type="dxa">` and is emitted as an inline `width:<N>pt`. The PDF engine clips anything past the page margin, and Word does not: Word lets a table run into the right margin. The renderer's global `table` rule therefore carries `max-width: 100%`, which an inline `width` does not override, so a too-wide table shrinks to the content area with its columns in proportion and its right-hand border intact. In 3.68 and earlier that clamp was missing, and the PDF lost the right border, or the last column too (#536). For a table that must print at exactly its designed width, keep **Preferred width** within the page width minus both margins, for example 6.5 in on Letter with 1 in margins.
+
 #### 5.8.3 Inspecting a problematic `.docx`
 
 Sometimes you just want to confirm what the XML actually says. A `.docx` is a ZIP file — change the extension to `.zip`, unzip it, and inspect `word/document.xml`. The structure that matters for table issues:

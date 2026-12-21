@@ -14,7 +14,8 @@ public with sharing class DocGenHtmlRenderer {
         'h5 { font-size: 11pt; font-weight: bold; margin: 0 0 4pt 0; }' +
         'h6 { font-size: 10pt; font-weight: bold; margin: 0 0 4pt 0; }' +
         'h1, h2, h3, h4, h5, h6 { page-break-after: avoid; }' +
-        'table { border-collapse: collapse; width: 100%; page-break-inside: auto; }' +
+        // #536 — max-width: see the page-dimension CSS in convertToHtml.
+        'table { border-collapse: collapse; width: 100%; max-width: 100%; page-break-inside: auto; }' +
         'tr { page-break-inside: avoid; page-break-after: auto; }' +
         // Tight defaults: Word always emits explicit <w:spacing>/<w:tcMar> when authors
         // want padding, so a non-zero default ends up "flabby" (extra space the author
@@ -24,7 +25,9 @@ public with sharing class DocGenHtmlRenderer {
         // nowhere to go under table-layout: fixed and spills across the cell border.
         // Both spellings are emitted: word-wrap is the legacy property Flying Saucer
         // recognizes, overflow-wrap is the standard one.
-        'td, th { padding: 0 4pt; vertical-align: top; word-wrap: break-word; overflow-wrap: break-word; }' +
+        // #536 — box-sizing: see the page-dimension CSS in convertToHtml (<w:tcW> is
+        // the OUTER cell width).
+        'td, th { padding: 0 4pt; vertical-align: top; box-sizing: border-box; word-wrap: break-word; overflow-wrap: break-word; }' +
         'p { margin: 0; orphans: 2; widows: 2; page-break-inside: avoid; }' +
         // v1.97 — no global max-width on images. Inline width/height (emitted from
         // wp:extent or rich-text size tokens) is the authoritative size. Image-field
@@ -649,7 +652,11 @@ public with sharing class DocGenHtmlRenderer {
             // than the page content area (e.g. 14696tw / 10.21" on a 10" landscape area
             // with 0.5" margins). Word silently shrink-to-fits; without this clamp the
             // overflow gets clipped by Flying Saucer at the page edge.
-            'table { border-collapse: collapse; width: 100%; page-break-inside: auto; }' +
+            // #536 — max-width is a separate property from width, so it still clamps a
+            // table whose authored <w:tblW w:type="dxa"> became an inline `width:<N>pt`
+            // (inline width beats `width: 100%` here, but not max-width). Without it a
+            // table even a few points wider than the content area lost its right border.
+            'table { border-collapse: collapse; width: 100%; max-width: 100%; page-break-inside: auto; }' +
             'tr { page-break-inside: avoid; page-break-after: auto; }' +
             // box-sizing: border-box matches Word's <w:tcW> semantics — the declared cell
             // width is the OUTER width (including tcMar padding). Without this the default
@@ -1086,11 +1093,12 @@ public with sharing class DocGenHtmlRenderer {
         css += 'h5 { font-size: 11pt; font-weight: bold; margin: 0 0 4pt 0; }';
         css += 'h6 { font-size: 10pt; font-weight: bold; margin: 0 0 4pt 0; }';
         css += 'h1, h2, h3, h4, h5, h6 { page-break-after: avoid; }';
-        css += 'table { border-collapse: collapse; width: 100%; page-break-inside: auto; }';
+        // #536 — max-width / box-sizing: see the page-dimension CSS in convertToHtml.
+        css += 'table { border-collapse: collapse; width: 100%; max-width: 100%; page-break-inside: auto; }';
         css += 'tr { page-break-inside: avoid; page-break-after: auto; }';
         // #245 — see the static prefix: break unbreakable tokens rather than
         // letting them overflow the cell under table-layout: fixed.
-        css += 'td, th { padding: 4pt; vertical-align: top; word-wrap: break-word; overflow-wrap: break-word; }';
+        css += 'td, th { padding: 4pt; vertical-align: top; box-sizing: border-box; word-wrap: break-word; overflow-wrap: break-word; }';
         css += 'p { margin: 0 0 8pt 0; orphans: 2; widows: 2; page-break-inside: avoid; }';
         css += // v1.97 — no global max-width on images. Inline width/height (emitted from
             // wp:extent or rich-text size tokens) is the authoritative size. Image-field
@@ -3639,7 +3647,8 @@ public with sharing class DocGenHtmlRenderer {
         // <w:tblGrid> columns, then the global CSS fallback. This stops the
         // renderer from silently stretching a narrow authored table to fill the
         // page. Inline style overrides the global `table { width: 100% }` rule
-        // via CSS specificity.
+        // via CSS specificity; the global `max-width: 100%` still applies, so an
+        // authored width wider than the content area shrinks to fit (#536).
         String tableStyle = 'border-collapse:collapse';
         Boolean tableWidthSet = false;
         // Interior grid borders (Word insideH/insideV) applied to cells; null = none.

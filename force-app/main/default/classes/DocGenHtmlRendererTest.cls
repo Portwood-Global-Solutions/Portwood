@@ -3925,4 +3925,92 @@ private class DocGenHtmlRendererTest {
             'the non-Latin letter is in a Unicode-font run'
         );
     }
+
+    // #536 — a table wider than the printable area lost its right-hand border in PDF.
+    private static String wideTableXml(Integer tableTwips) {
+        Integer col = tableTwips / 3;
+        String cell =
+            '<w:tc><w:tcPr><w:tcW w:w="' +
+            col +
+            '" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc>';
+        return '<?xml version="1.0" encoding="UTF-8"?>' +
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            '<w:tbl><w:tblPr><w:tblW w:w="' +
+            tableTwips +
+            '" w:type="dxa"/><w:tblBorders><w:right w:val="single" w:sz="12" w:color="FF0000"/></w:tblBorders></w:tblPr>' +
+            '<w:tblGrid><w:gridCol w:w="' +
+            col +
+            '"/><w:gridCol w:w="' +
+            col +
+            '"/><w:gridCol w:w="' +
+            col +
+            '"/></w:tblGrid>' +
+            '<w:tr>' +
+            cell +
+            cell +
+            cell +
+            '</w:tr></w:tbl>' +
+            '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>' +
+            '</w:body></w:document>';
+    }
+
+    // Returns the stylesheet rule that starts with the given selector, e.g. 'table {'.
+    private static String cssRule(String html, String selector) {
+        Integer start = html.indexOf(selector);
+        if (start < 0) {
+            return null;
+        }
+        return html.substring(start, html.indexOf('}', start) + 1);
+    }
+
+    @IsTest
+    static void wideDxaTableIsClampedToThePrintableArea() {
+        // 16000 twips = 800pt on a Letter page whose content area is 468pt.
+        String html = DocGenHtmlRenderer.convertToHtml(wideTableXml(16000));
+
+        System.assert(html.contains('width:800.00pt'), 'the authored table width is still emitted: ' + html);
+        System.assert(html.contains('border-right:1.5pt solid #FF0000'), 'the right-hand border is emitted');
+        String tableRule = cssRule(html, 'table {');
+        System.assert(
+            tableRule != null && tableRule.contains('max-width: 100%'),
+            'the global table rule must cap the width, because an inline width beats width: 100% but not max-width: ' +
+            tableRule
+        );
+    }
+
+    @IsTest
+    static void tableThatFitsKeepsItsAuthoredWidth() {
+        // 9000 twips = 450pt fits inside 468pt: max-width must not stretch or change it.
+        String html = DocGenHtmlRenderer.convertToHtml(wideTableXml(9000));
+
+        System.assert(html.contains('width:450.00pt'), 'a table that fits keeps its authored width: ' + html);
+    }
+
+    @IsTest
+    static void everyCssPathCapsTablesAndUsesBorderBoxCells() {
+        String body = wideTableXml(16000);
+        Map<String, String> paths = new Map<String, String>{
+            'page-dimension CSS' => DocGenHtmlRenderer.convertToHtml(body),
+            'static prefix' => DocGenHtmlRenderer.convertToHtml(''),
+            'header/footer CSS' => DocGenHtmlRenderer.convertToHtmlWithHeaderFooter(
+                body,
+                new Map<String, String>(),
+                '<p>Header</p>',
+                '<p>Footer</p>'
+            )
+        };
+        for (String path : paths.keySet()) {
+            String html = paths.get(path);
+            String tableRule = cssRule(html, 'table {');
+            String cellRule = cssRule(html, 'td, th {');
+            System.assert(
+                tableRule != null && tableRule.contains('max-width: 100%'),
+                path + ': table rule caps the width: ' + tableRule
+            );
+            System.assert(
+                cellRule != null && cellRule.contains('box-sizing: border-box'),
+                path + ': <w:tcW> is the outer cell width, so cells use border-box: ' + cellRule
+            );
+        }
+    }
 }

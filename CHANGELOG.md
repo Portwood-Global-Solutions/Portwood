@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Word tables that are a little wider than the page now print with every border in PDF. A table set wider than the space between the margins lost its right-hand border, and on a much wider table its last column too, with no error. It now shrinks to fit, as Word does. [Issue #536](https://github.com/Portwood-Global-Solutions/Portwood/issues/536)
+
+### Fixed
+
+- **Wide Word tables in PDF (#536).** A table's fixed **Preferred width** in Word becomes an inline width in the HTML the PDF engine draws, and that inline width overrode the `width: 100%` meant to keep tables inside the margins. A table even 12pt wider than the content area (480pt on a 468pt Letter page) lost its right-hand border, and an 800pt table lost its third column too. The Word-to-PDF stylesheet now also sets `max-width: 100%` on tables, which an inline width does not override, so the table shrinks to the content area with its columns in proportion. A table that already fits keeps its authored width. The two other stylesheets in the converter now set `box-sizing: border-box` on cells too, as the main one already did; neither is used when a document is generated, so this changes no output today.
+
+### Added
+
+- Apex tests for a table wider than the page, a table that fits, and all three converter stylesheets. [UserGuide: Bring a Word document](UserGuide.md#upload-word) explains how to keep a table inside the page, and the layout reference explains the clamp.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
