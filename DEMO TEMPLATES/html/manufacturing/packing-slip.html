@@ -3,6 +3,8 @@
   Base object: Opportunity   Parent: Account.*   Child loop: OpportunityLineItems
   Features: parent fields, date formatting, child table loop with pick checkbox,
             blank "Qty Packed" cells, grand-total aggregates (SUM/COUNT).
+            The SUM totals the ORDERED quantity, so it is labelled as ordered; the packed
+            total is a blank write-in, like the Qty Packed column (#640).
             Flying Saucer CSS 2.1 safe (tables, solid colors, fixed units).
 -->
 <html>
@@ -31,6 +33,7 @@
       .totals td { padding: 8px 10px; font-size: 11pt; }
       .totals .big { font-size: 15pt; font-weight: bold; color: #1a4731; }
       .totals .lbl { color: #5a6b66; font-size: 9pt; letter-spacing: 0.5px; }
+      .totals .writein { border-bottom: 1px solid #7a8780; height: 22px; width: 120px; margin-top: 4px; }
       .sign { margin-top: 26px; border-top: 1px solid #c9d4ce; padding-top: 14px; }
       .sign td { font-size: 9.5pt; color: #3a4a44; padding: 6px 12px 6px 0; }
       .sign .line { border-bottom: 1px solid #7a8780; display: inline-block; width: 150px; }
@@ -95,8 +98,9 @@
 
     <table class="box totals" style="margin-top:16px;">
       <tr>
-        <td style="width:50%;"><div class="lbl">TOTAL LINE ITEMS</div><div class="big">{COUNT:OpportunityLineItems}</div></td>
-        <td style="width:50%; background:#eef4f0;"><div class="lbl">TOTAL UNITS PACKED</div><div class="big">{SUM:OpportunityLineItems.Quantity:#,##0}</div></td>
+        <td style="width:30%;"><div class="lbl">TOTAL LINE ITEMS</div><div class="big">{COUNT:OpportunityLineItems}</div></td>
+        <td style="width:35%;"><div class="lbl">TOTAL UNITS ORDERED</div><div class="big">{SUM:OpportunityLineItems.Quantity:#,##0}</div></td>
+        <td style="width:35%; background:#eef4f0;"><div class="lbl">TOTAL UNITS PACKED</div><div class="writein">&nbsp;</div></td>
       </tr>
     </table>
 
