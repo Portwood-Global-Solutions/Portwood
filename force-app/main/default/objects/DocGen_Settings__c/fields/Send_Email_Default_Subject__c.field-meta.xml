@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Send_Email_Default_Subject__c</fullName>
+    <description
+    >Organization default subject for the Send Email record action (#605), used when the template being sent has no Send Email Subject of its own. Supports {Field} merge tags resolved against the source record.</description>
+    <label>Send Email Default Subject</label>
+    <length>255</length>
+    <required>false</required>
+    <type>Text</type>
+</CustomField>

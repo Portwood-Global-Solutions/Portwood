@@ -4128,6 +4128,38 @@
                                     </div>
                                 </div>
 
+                                <!-- #605 — prefilled subject and body for the Send Email record action -->
+                                <h3 class="slds-text-heading_small slds-var-m-top_large slds-var-m-bottom_x-small">
+                                    Send Email Defaults
+                                </h3>
+                                <p class="slds-text-body_small slds-text-color_weak slds-var-m-bottom_x-small">
+                                    Prefills the Send Email action when a user emails a document made from this
+                                    template. Merge tags such as &#123;Name&#125;, &#123;Account.Name&#125; or
+                                    &#123;Today:MM/dd/yyyy&#125; are filled from the record, and the user can edit the
+                                    text before sending. Leave blank to use the organization default from the Send Email
+                                    Buttons tab. If an admin has ticked "Use this for every template" there, that
+                                    organization default is used instead of this text.
+                                </p>
+                                <div class="slds-grid slds-gutters_large">
+                                    <div class="slds-col slds-size_1-of-1">
+                                        <lightning-input
+                                            label="Email Subject"
+                                            value={editTemplateSendEmailSubject}
+                                            onchange={handleSendEmailSubjectChange}
+                                            max-length="255"
+                                            placeholder="e.g. &#123;Name&#125; – Monthly Statement for &#123;Account.Name&#125;"
+                                        ></lightning-input>
+                                        <lightning-input-rich-text
+                                            label="Email Body"
+                                            label-visible
+                                            value={editTemplateSendEmailBody}
+                                            onchange={handleSendEmailBodyChange}
+                                            placeholder="e.g. Hi &#123;Contact.FirstName&#125;, please find attached…"
+                                            class="slds-var-m-top_small"
+                                        ></lightning-input-rich-text>
+                                    </div>
+                                </div>
+
                                 <h3 class="slds-text-heading_small slds-var-m-top_large slds-var-m-bottom_x-small">
                                     E-Signature Defaults
                                 </h3>

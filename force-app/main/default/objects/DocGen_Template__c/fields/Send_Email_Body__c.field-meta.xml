@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Send_Email_Body__c</fullName>
+    <description
+    >Rich-text body prefilled by the Send Email record action (#605) when a user sends a document generated from this template. Supports merge tags resolved against the source record, such as {Name}, {Contact.FirstName} and {RunningUser.Name}; merged record values are HTML-escaped. The user can edit it before sending. Blank uses the organization default from the Send Email Buttons tab.</description>
+    <externalId>false</externalId>
+    <inlineHelpText
+    >Prefilled message for the Send Email action. Use {Field} merge tags such as {Name} or {Contact.FirstName}. Leave blank to use the organization default.</inlineHelpText>
+    <label>Send Email Body</label>
+    <length>32768</length>
+    <type>LongTextArea</type>
+    <visibleLines>8</visibleLines>
+</CustomField>

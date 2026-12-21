@@ -55,7 +55,54 @@ public with sharing class DocGenSetupController {
         // needs no reliance on a custom-setting defaultValue.
         result.put('Signature_Hide_Decline__c', s != null && s.Signature_Hide_Decline__c == true);
         result.put('Signature_Type_Only__c', s != null && s.Signature_Type_Only__c == true);
+        // #605 — org default text for the Send Email record action
+        result.put('Send_Email_Default_Subject__c', s == null ? null : s.Send_Email_Default_Subject__c);
+        result.put('Send_Email_Default_Body__c', s == null ? null : s.Send_Email_Default_Body__c);
+        result.put('Send_Email_Default_Override__c', s != null && s.Send_Email_Default_Override__c == true);
         return result;
+    }
+
+    /**
+     * #605 — saves the organization default subject and body for the Send Email record action,
+     * used when the template being sent has none of its own. Blank clears a value. Each is a
+     * 255-character custom-setting field; longer text is rejected rather than cut mid-sentence.
+     * overrideTemplates = true makes these win over each template's own Send Email text.
+     */
+    @AuraEnabled
+    public static void saveSendEmailDefaults(String subject, String body, Boolean overrideTemplates) {
+        if (
+            !FeatureManagement.checkPermission('DocGen_Admin_Access') &&
+            !Schema.sObjectType.DocGen_Settings__c.isUpdateable()
+        ) {
+            throw DocGenService.ahe('Insufficient privileges to modify Portwood settings.');
+        }
+        String cleanSubject = String.isBlank(subject) ? null : subject.trim();
+        String cleanBody = String.isBlank(body) ? null : body.trim();
+        if (cleanSubject != null && cleanSubject.length() > 255) {
+            throw DocGenService.ahe('The default subject can be at most 255 characters.');
+        }
+        if (cleanBody != null && cleanBody.length() > 255) {
+            throw DocGenService.ahe(
+                'The default message can be at most 255 characters. Put longer messages on the template.'
+            );
+        }
+        DocGen_Settings__c settings = DocGen_Settings__c.getOrgDefaults();
+        settings.Send_Email_Default_Subject__c = cleanSubject;
+        settings.Send_Email_Default_Body__c = cleanBody;
+        settings.Send_Email_Default_Override__c = overrideTemplates == true;
+        Set<String> emailFields = new Set<String>{
+            'Send_Email_Default_Subject__c',
+            'Send_Email_Default_Body__c',
+            'Send_Email_Default_Override__c'
+        };
+        DocGenFlsGuard.assertCreateable(settings, emailFields);
+        DocGenFlsGuard.assertUpdateable(settings, emailFields);
+        try {
+            /* code-analyzer-suppress ApexFlsViolation */
+            Database.upsert(settings, AccessLevel.SYSTEM_MODE);
+        } catch (DmlException e) {
+            throw DocGenService.dmlAhe(e, DocGen_Settings__c.sObjectType);
+        }
     }
 
     /** Saves the org-wide typed-signature restriction. Unchecked preserves Draw or Type. */

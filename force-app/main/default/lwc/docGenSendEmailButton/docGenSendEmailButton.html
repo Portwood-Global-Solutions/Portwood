@@ -142,6 +142,11 @@
                         onchange={handleField}
                     ></lightning-textarea>
                 </div>
+                <template lwc:if={prefillNote}>
+                    <p class="prefill-note slds-text-body_small slds-text-color_weak slds-m-top_medium">
+                        {prefillNote}
+                    </p>
+                </template>
                 <h3 class="email-subject-heading slds-text-title_bold slds-m-top_medium slds-m-bottom_x-small">
                     <abbr class="slds-required" title="required">*</abbr> Email Subject
                 </h3>

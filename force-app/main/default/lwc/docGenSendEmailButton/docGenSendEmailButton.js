@@ -6,6 +6,7 @@ import getEmailButtons from '@salesforce/apex/DocGenButtonController.getEmailBut
 import getEmailTemplateOptions from '@salesforce/apex/DocGenButtonController.getEmailTemplateOptions';
 import getEmailPreviewHtml from '@salesforce/apex/DocGenButtonController.getEmailPreviewHtml';
 import getEmailCandidates from '@salesforce/apex/DocGenButtonController.getEmailCandidates';
+import getEmailDraft from '@salesforce/apex/DocGenButtonController.getEmailDraft';
 import sendGeneratedEmail from '@salesforce/apex/DocGenButtonController.sendGeneratedEmail';
 import { sanitizePreviewHtml } from 'c/docGenUtils';
 import { scopeHtmlForInlinePreview } from 'c/docGenAuthoringKit';
@@ -53,6 +54,13 @@ export default class DocGenSendEmailButton extends LightningElement {
     manualEmails = '';
     subject = '';
     body = '';
+    // #605 — where the prefilled text came from ('template' | 'orgDefault' | 'none'), and
+    // whether the user has typed over it. Typed text is never replaced by a later prefill.
+    subjectSource = 'none';
+    bodySource = 'none';
+    _subjectEdited = false;
+    _bodyEdited = false;
+    _prefilled = { subject: '', body: '' };
 
     connectedCallback() {
         this.maybeStart();
@@ -310,8 +318,12 @@ export default class DocGenSendEmailButton extends LightningElement {
         this.loading = true;
         this.statusMessage = 'Loading recipients...';
         try {
-            const candidates = await getEmailCandidates({ recordId: this.effectiveRecordId });
+            const [candidates, draft] = await Promise.all([
+                getEmailCandidates({ recordId: this.effectiveRecordId }),
+                this.loadDraft()
+            ]);
             this.existingEmailOptions = candidates || [];
+            this.applyDraft(draft);
             this.screen = 'compose';
             return true;
         } catch (e) {
@@ -320,6 +332,47 @@ export default class DocGenSendEmailButton extends LightningElement {
         } finally {
             this.loading = false;
         }
+    }
+
+    /** #605 — the merged subject and body for the chosen template; null when unavailable. */
+    async loadDraft() {
+        try {
+            return await getEmailDraft({
+                recordId: this.effectiveRecordId,
+                configDeveloperName: this.selectedButton,
+                templateReference: this.selectedTemplate
+            });
+        } catch (e) {
+            // A missing draft must never block sending: the fields simply stay as they are.
+            return null;
+        }
+    }
+
+    applyDraft(draft) {
+        if (!draft) {
+            return;
+        }
+        if (!this._subjectEdited) {
+            this.subject = draft.subject || '';
+            this._prefilled.subject = this.subject;
+            this.subjectSource = draft.subjectSource || 'none';
+        }
+        if (!this._bodyEdited) {
+            this.body = draft.body || '';
+            this._prefilled.body = this.body;
+            this.bodySource = draft.bodySource || 'none';
+        }
+    }
+
+    get prefillNote() {
+        const sources = [this.subjectSource, this.bodySource];
+        if (sources.includes('template')) {
+            return 'Prefilled from the template. Review and edit before sending.';
+        }
+        if (sources.includes('orgDefault')) {
+            return 'Prefilled from your organization default. Review and edit before sending.';
+        }
+        return null;
     }
 
     async handleStepClick(event) {
@@ -370,7 +423,16 @@ export default class DocGenSendEmailButton extends LightningElement {
     }
 
     handleField(event) {
-        this[event.target.dataset.field] = event.target.value;
+        const field = event.target.dataset.field;
+        const value = event.target.value;
+        this[field] = value;
+        // #605 — only a real change counts as an edit; the rich-text editor also reports
+        // the value it was just given.
+        if (field === 'subject' && value !== this._prefilled.subject) {
+            this._subjectEdited = true;
+        } else if (field === 'body' && value !== this._prefilled.body) {
+            this._bodyEdited = true;
+        }
     }
 
     async handleSend() {

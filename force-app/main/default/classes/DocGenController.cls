@@ -2794,7 +2794,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 'Default_Signing_Order__c',
                 'Default_Signed_Title__c',
                 'Default_Signature_Expiry_Days__c',
-                'Signer_Consent_Text__c'
+                'Signer_Consent_Text__c',
+                'Send_Email_Subject__c',
+                'Send_Email_Body__c'
             }
         );
         /* code-analyzer-suppress ApexFlsViolation */
@@ -2835,6 +2837,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 Default_Signed_Title__c,
                 Default_Signature_Expiry_Days__c,
                 Signer_Consent_Text__c,
+                Send_Email_Subject__c,
+                Send_Email_Body__c,
                 CreatedDate,
                 LastModifiedDate,
                 (SELECT ContentDocumentId FROM ContentDocumentLinks ORDER BY ContentDocument.CreatedDate DESC LIMIT 1)
@@ -2872,6 +2876,21 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
     // #719 — blank means "use the org default"; otherwise trimmed and capped.
     private static String normalizeConsentText(Object value) {
         return DocGenSignerConsent.normalize(value == null ? null : String.valueOf(value));
+    }
+
+    // #605 — blank means "use the org default"; the subject is one line, capped at the field size.
+    private static String normalizeSendEmailSubject(Object value) {
+        String text = value == null ? null : String.valueOf(value).replaceAll('[\\r\\n]+', ' ').trim();
+        return String.isBlank(text) ? null : text.left(255);
+    }
+
+    // #605 — an editor left holding only empty paragraphs ("<p><br></p>") saves as blank.
+    private static String normalizeSendEmailBody(Object value) {
+        String html = value == null ? null : String.valueOf(value);
+        if (String.isBlank(html) || String.isBlank(html.replaceAll('<[^>]*>', '').replace('&nbsp;', ' '))) {
+            return null;
+        }
+        return html.left(32768);
     }
 
     private static Boolean canWriteFlattenPdf(Boolean forCreate) {
@@ -2924,7 +2943,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 'Default_Signing_Order__c',
                 'Default_Signed_Title__c',
                 'Default_Signature_Expiry_Days__c',
-                'Signer_Consent_Text__c'
+                'Signer_Consent_Text__c',
+                'Send_Email_Subject__c',
+                'Send_Email_Body__c'
             }
         );
         /* code-analyzer-suppress ApexFlsViolation */
@@ -2965,6 +2986,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 Default_Signed_Title__c,
                 Default_Signature_Expiry_Days__c,
                 Signer_Consent_Text__c,
+                Send_Email_Subject__c,
+                Send_Email_Body__c,
                 Brand__c,
                 CreatedDate,
                 LastModifiedDate,
@@ -3225,6 +3248,19 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 canWriteTemplateField(DocGen_Template__c.Signer_Consent_Text__c, false)
             ) {
                 template.Signer_Consent_Text__c = normalizeConsentText(fields.get('Signer_Consent_Text__c'));
+            }
+            // #605 — Send Email subject and body (blank = the org default). Same upgrade rule.
+            if (
+                fields.containsKey('Send_Email_Subject__c') &&
+                canWriteTemplateField(DocGen_Template__c.Send_Email_Subject__c, false)
+            ) {
+                template.Send_Email_Subject__c = normalizeSendEmailSubject(fields.get('Send_Email_Subject__c'));
+            }
+            if (
+                fields.containsKey('Send_Email_Body__c') &&
+                canWriteTemplateField(DocGen_Template__c.Send_Email_Body__c, false)
+            ) {
+                template.Send_Email_Body__c = normalizeSendEmailBody(fields.get('Send_Email_Body__c'));
             }
             if (
                 fields.containsKey('Default_Signature_Expiry_Days__c') &&
@@ -8468,7 +8504,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     'Default_Signing_Order__c',
                     'Default_Signed_Title__c',
                     'Default_Signature_Expiry_Days__c',
-                    'Signer_Consent_Text__c'
+                    'Signer_Consent_Text__c',
+                    'Send_Email_Subject__c',
+                    'Send_Email_Body__c'
                 }
             );
             /* code-analyzer-suppress ApexFlsViolation */
@@ -8507,6 +8545,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     Default_Signed_Title__c,
                     Default_Signature_Expiry_Days__c,
                     Signer_Consent_Text__c,
+                    Send_Email_Subject__c,
+                    Send_Email_Body__c,
                     Form_Fields_Config__c,
                     (
                         SELECT
@@ -8577,6 +8617,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             tmplData.put('Default_Signed_Title__c', tmpl.Default_Signed_Title__c);
             tmplData.put('Default_Signature_Expiry_Days__c', tmpl.Default_Signature_Expiry_Days__c);
             tmplData.put('Signer_Consent_Text__c', tmpl.Signer_Consent_Text__c);
+            tmplData.put('Send_Email_Subject__c', tmpl.Send_Email_Subject__c);
+            tmplData.put('Send_Email_Body__c', tmpl.Send_Email_Body__c);
             tmplData.put('Form_Fields_Config__c', tmpl.Form_Fields_Config__c);
             bundle.put('template', tmplData);
 
@@ -8861,6 +8903,13 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             // #719 — older bundles have no key and import with the org default.
             if (canWriteTemplateField(DocGen_Template__c.Signer_Consent_Text__c, true)) {
                 tmpl.Signer_Consent_Text__c = normalizeConsentText(tmplData.get('Signer_Consent_Text__c'));
+            }
+            // #605 — older bundles have no keys and import with the org default.
+            if (canWriteTemplateField(DocGen_Template__c.Send_Email_Subject__c, true)) {
+                tmpl.Send_Email_Subject__c = normalizeSendEmailSubject(tmplData.get('Send_Email_Subject__c'));
+            }
+            if (canWriteTemplateField(DocGen_Template__c.Send_Email_Body__c, true)) {
+                tmpl.Send_Email_Body__c = normalizeSendEmailBody(tmplData.get('Send_Email_Body__c'));
             }
             tmpl.Form_Fields_Config__c = (String) tmplData.get('Form_Fields_Config__c');
             // API_Name__c is unique — keep it (the whole point is a stable key

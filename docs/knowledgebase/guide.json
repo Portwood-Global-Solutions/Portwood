@@ -698,7 +698,8 @@
                 "force-app/main/default/lwc/docGenButtonBuilder",
                 "force-app/main/default/classes/DocGenButtonAdminController.cls",
                 "force-app/main/default/lwc/docGenButton",
-                "force-app/main/default/lwc/docGenSendEmailButton"
+                "force-app/main/default/lwc/docGenSendEmailButton",
+                "force-app/main/default/classes/DocGenSendEmailComposer.cls"
             ],
             "related": ["add-to-record-page", "manage-access"],
             "aliases": ["86-one-click-quick-action-button-v328"],

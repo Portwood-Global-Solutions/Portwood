@@ -38,6 +38,52 @@
             <lightning-spinner alternative-text="Loading" size="small"></lightning-spinner>
         </template>
 
+        <!-- #605 — organization default text for the Send Email action -->
+        <template if:true={isEmailMode}>
+            <div class="slds-box slds-box_x-small slds-var-m-bottom_medium">
+                <h3 class="slds-text-title_caps slds-var-m-bottom_xx-small">Default email</h3>
+                <p class="slds-text-body_small slds-text-color_weak slds-var-m-bottom_small">
+                    Prefills the subject and message of the Send Email action. By default it is used only when the
+                    template being sent has no Send Email text of its own (set in the template editor's Settings tab).
+                    Merge tags such as&nbsp;<code>&#123;Name&#125;</code> or&nbsp;<code>&#123;Account.Name&#125;</code>
+                    are filled from the record. Plain text, up to 255 characters each; users can edit both before
+                    sending.
+                </p>
+                <lightning-input
+                    label="Default subject"
+                    data-field="subject"
+                    value={defaultEmailSubject}
+                    max-length={defaultEmailMax}
+                    placeholder="e.g. &#123;Name&#125; from &#123;RunningUser.CompanyName&#125;"
+                    onchange={handleDefaultEmailField}
+                ></lightning-input>
+                <lightning-textarea
+                    class="slds-var-m-top_x-small default-email-body"
+                    label="Default message"
+                    data-field="body"
+                    value={defaultEmailBody}
+                    max-length={defaultEmailMax}
+                    placeholder="e.g. Please find attached &#123;Name&#125;. Regards, &#123;RunningUser.Name&#125;"
+                    onchange={handleDefaultEmailField}
+                ></lightning-textarea>
+                <lightning-input
+                    class="slds-var-m-top_small"
+                    type="checkbox"
+                    label="Use this for every template (overrides the Send Email text set on individual templates)"
+                    checked={defaultEmailOverride}
+                    onchange={handleDefaultEmailOverride}
+                    field-level-help="On: this default is used ahead of each template's own Send Email text. A field left blank here still falls back to the template. Off: template text first, this default only when a template has none."
+                ></lightning-input>
+                <div class="slds-var-m-top_x-small slds-text-align_right">
+                    <lightning-button
+                        label={saveDefaultsLabel}
+                        onclick={handleSaveEmailDefaults}
+                        disabled={savingDefaults}
+                    ></lightning-button>
+                </div>
+            </div>
+        </template>
+
         <!-- Form -->
         <template if:true={showForm}>
             <div class="slds-box slds-box_x-small slds-var-m-bottom_medium slds-theme_shade">
