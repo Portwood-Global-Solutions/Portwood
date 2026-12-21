@@ -633,8 +633,8 @@ public with sharing class DocGenBulkController {
         //
         // The SOQL / DML / heap items below are ESTIMATES computed in this
         // synchronous Aura request and are systematically pessimistic about the
-        // async job they describe: they measure a 6MB-ceiling transaction against
-        // the 12MB async ceiling, multiply DocGenBatch's once-per-execute() fixed
+        // async job they describe: they measure a synchronous transaction against
+        // the background heap limit (#771), multiply DocGenBatch's once-per-execute() fixed
         // costs by batch size, and ignore both the shared dataCache (which drops
         // per-record SOQL to ~0) and DocGenBulkGiantFallbackJob (which already
         // re-runs heap-failed records one per Queueable). They stay visible as
@@ -653,6 +653,18 @@ public with sharing class DocGenBulkController {
 
         Integer safeBatchSize = (batchSize != null && batchSize >= 1 && batchSize <= 200) ? batchSize : 1;
         Boolean isMerge = (mergePdf == true);
+
+        // The heap limit the background job will run with (#771). This request is
+        // synchronous, so Limits.getLimitHeapSize() here returns the synchronous
+        // limit, not the batch's: read the limit a bulk job recorded instead. The
+        // thresholds keep the old ratios to the limit (10 / 7 / 9 MB of 12 MB), so
+        // until a job has recorded the limit the panel behaves exactly as before.
+        Long asyncHeapBytes = asyncHeapLimitBytes();
+        Decimal heapLimitMb = asyncHeapBytes / (1024.0 * 1024.0);
+        String heapLimitLabel = heapMbLabel(heapLimitMb);
+        Decimal heapErrorMb = heapLimitMb * 10.0 / 12.0;
+        Decimal heapWarningMb = heapLimitMb * 7.0 / 12.0;
+        Decimal heapSuggestMb = heapLimitMb * 9.0 / 12.0;
 
         try {
             DocGenFlsGuard.assertAccessible(
@@ -772,7 +784,7 @@ public with sharing class DocGenBulkController {
 
             // --- 3b. Duplex packet ceiling (#382) ---
             // A duplex packet renders a PDF per record and assembles them ALL in
-            // one Queueable (12 MB async heap). The real ceiling is driven by
+            // one Queueable (background heap, #771). The real ceiling is driven by
             // output SIZE, not record count — a lightweight text document packs
             // ~400, a branded template with a logo and an embedded font
             // (~180 KB/doc) fails near 60. When the template has a Test Record we
@@ -804,7 +816,7 @@ public with sharing class DocGenBulkController {
                         );
                         perDocBytes = (oneDocHtml == null) ? null : (Long) oneDocHtml.length();
                         oneDocHtml = null;
-                        maxDocs = duplexPacketMaxDocs(perDocBytes);
+                        maxDocs = duplexPacketMaxDocs(perDocBytes, asyncHeapBytes);
                     } catch (Exception e) {
                         // A heap failure rendering ONE record is itself a signal the
                         // template is heavy — cap hard rather than fall back to 400.
@@ -874,59 +886,72 @@ public with sharing class DocGenBulkController {
                         // (Duplex packets are sized by the unconditional 3b check above.)
                         AnalysisItem heapItem = new AnalysisItem();
                         heapItem.label = 'Merge Heap';
-                        heapItem.limitVal = 12;
+                        heapItem.limitVal = heapLimitMb.setScale(1);
                         // snippetBytes × records × 1.5 (overhead for string concat + PDF render)
                         Decimal totalMb = ((snippetBytes * recordCount) * 1.5) / (1024.0 * 1024.0);
                         heapItem.estimated = totalMb.setScale(2);
 
-                        if (totalMb >= 10.0) {
+                        if (totalMb >= heapErrorMb) {
                             heapItem.status = 'error';
                             heapItem.message =
                                 totalMb.setScale(1) +
-                                'MB / 12MB — high risk of heap failure. Records that run out of heap are ' +
+                                'MB / ' +
+                                heapLimitLabel +
+                                'MB — high risk of heap failure. Records that run out of heap are ' +
                                 'automatically retried one at a time, so the job can still finish. To lower the ' +
                                 'risk, reduce record count or switch to Individual Files.';
-                        } else if (totalMb >= 7.0) {
+                        } else if (totalMb >= heapWarningMb) {
                             heapItem.status = 'warning';
-                            heapItem.message = totalMb.setScale(1) + 'MB / 12MB — moderate usage, monitor job.';
+                            heapItem.message =
+                                totalMb.setScale(1) +
+                                'MB / ' +
+                                heapLimitLabel +
+                                'MB — moderate usage, monitor job.';
                         } else {
                             heapItem.status = 'ok';
-                            heapItem.message = totalMb.setScale(1) + 'MB / 12MB — safe.';
+                            heapItem.message = totalMb.setScale(1) + 'MB / ' + heapLimitLabel + 'MB — safe.';
                         }
                         analysis.items.add(heapItem);
                     }
 
-                    // Per-batch heap: measured heap × batch size (each execute() gets fresh 12MB)
+                    // Per-batch heap: measured heap × batch size (each execute() gets a fresh
+                    // background heap, #771)
                     AnalysisItem batchHeapItem = new AnalysisItem();
                     batchHeapItem.label = 'Batch Heap';
-                    batchHeapItem.limitVal = 12;
+                    batchHeapItem.limitVal = heapLimitMb.setScale(1);
                     Decimal batchMb = ((generationBytes * safeBatchSize) * 1.3) / (1024.0 * 1024.0);
                     batchHeapItem.estimated = batchMb.setScale(2);
 
-                    if (batchMb >= 10.0) {
+                    if (batchMb >= heapErrorMb) {
                         batchHeapItem.status = 'error';
                         // Suggesting a batch size the user is already at is a dead end —
                         // it reads as "do something" while offering nothing to do. When a
                         // single record alone trips the estimate, say so instead.
                         Integer suggestedBatch = Math.max(
                             1,
-                            Integer.valueOf(Math.floor(9.0 / (batchMb / safeBatchSize)))
+                            Integer.valueOf(Math.floor(heapSuggestMb / (batchMb / safeBatchSize)))
                         );
                         batchHeapItem.message =
                             batchMb.setScale(1) +
-                            'MB / 12MB per batch — ' +
+                            'MB / ' +
+                            heapLimitLabel +
+                            'MB per batch — ' +
                             (suggestedBatch < safeBatchSize
                                 ? 'reduce batch size to ' + suggestedBatch + ' or lower.'
                                 : 'one record alone approaches the async heap ceiling. This figure is measured ' +
-                                  'in a 6MB synchronous request and overstates the batch job, which gets a fresh ' +
-                                  '12MB per execution; records that do run out of heap are retried individually.');
-                    } else if (batchMb >= 7.0) {
+                                  'in a synchronous request and overstates the batch job, which gets a fresh ' +
+                                  heapLimitLabel +
+                                  'MB per execution; records that do run out of heap are retried individually.');
+                    } else if (batchMb >= heapWarningMb) {
                         batchHeapItem.status = 'warning';
                         batchHeapItem.message =
-                            batchMb.setScale(1) + 'MB / 12MB per batch — consider reducing batch size.';
+                            batchMb.setScale(1) +
+                            'MB / ' +
+                            heapLimitLabel +
+                            'MB per batch — consider reducing batch size.';
                     } else {
                         batchHeapItem.status = 'ok';
-                        batchHeapItem.message = batchMb.setScale(1) + 'MB / 12MB per batch.';
+                        batchHeapItem.message = batchMb.setScale(1) + 'MB / ' + heapLimitLabel + 'MB per batch.';
                     }
                     analysis.items.add(batchHeapItem);
                 } catch (Exception e) {
@@ -976,9 +1001,20 @@ public with sharing class DocGenBulkController {
 
     /**
      * The largest duplex packet this template can assemble in one Queueable,
+     * from the size of one document, against the pre-#771 12 MB background heap.
+     * analyzeJob uses the two-argument form with the recorded limit.
+     */
+    @TestVisible
+    private static Integer duplexPacketMaxDocs(Long perDocBytes) {
+        return duplexPacketMaxDocs(perDocBytes, DEFAULT_ASYNC_HEAP_BYTES);
+    }
+
+    /**
+     * The largest duplex packet this template can assemble in one Queueable,
      * from the size of one document (#382). The merge job holds the whole packet
-     * as a hex string inside the 12 MB async heap; ~11 MB is the safe budget
-     * after GC variance. The merged output is smaller than the sum of the parts
+     * as a hex string inside the background heap (`heapLimitBytes`, #771); the
+     * limit less 1 MB is the safe budget after GC variance, which is the 11 MB
+     * this always used against a 12 MB heap. The merged output is smaller than the sum of the parts
      * (font deduplication, structural overlap), so the peak works out near ~1.2x
      * a part per document.
      *
@@ -990,14 +1026,85 @@ public with sharing class DocGenBulkController {
      * that's been load-tested) or below 1.
      */
     @TestVisible
-    private static Integer duplexPacketMaxDocs(Long perDocBytes) {
+    private static Integer duplexPacketMaxDocs(Long perDocBytes, Long heapLimitBytes) {
         if (perDocBytes == null || perDocBytes <= 0) {
             return 400;
         }
-        Long budgetBytes = 11L * 1024 * 1024;
+        Long heapBytes = (heapLimitBytes == null || heapLimitBytes <= 0) ? DEFAULT_ASYNC_HEAP_BYTES : heapLimitBytes;
+        Long budgetBytes = Math.max(1024L * 1024, heapBytes - 1024L * 1024);
         Long peakPerDoc = (perDocBytes * 12) / 10;
         Integer bySize = (Integer) (budgetBytes / peakPerDoc);
         return Math.max(1, Math.min(400, bySize));
+    }
+
+    // ── Background heap limit (#771) ─────────────────────────────────────────
+    // analyzeJob runs synchronously, where Limits.getLimitHeapSize() is the
+    // synchronous limit (10 MB in current orgs), while the bulk job it sizes runs
+    // in the background (25 MB in current orgs, 12 MB in older ones). The bulk
+    // batches record the limit they actually got, and analyzeJob reads it back.
+
+    /** The background heap analyzeJob assumed before #771, used until a bulk job records the real one. */
+    @TestVisible
+    private static final Long DEFAULT_ASYNC_HEAP_BYTES = 12L * 1024 * 1024;
+
+    /** The background heap limit a bulk job recorded, or the 12 MB default when none has run yet. */
+    @TestVisible
+    private static Long asyncHeapLimitBytes() {
+        try {
+            DocGen_Settings__c settings = DocGen_Settings__c.getOrgDefaults();
+            Decimal recorded = (settings == null) ? null : settings.Async_Heap_Limit_Bytes__c;
+            if (recorded != null && recorded > 0) {
+                return recorded.longValue();
+            }
+        } catch (Exception e) {
+            // Intentionally swallowed: settings unreadable — fall back to the 12 MB default below
+            return DEFAULT_ASYNC_HEAP_BYTES;
+        }
+        return DEFAULT_ASYNC_HEAP_BYTES;
+    }
+
+    /** A heap size in MB for the pre-check messages: 12 → "12", 23.84 → "23.8". */
+    private static String heapMbLabel(Decimal mb) {
+        return String.valueOf(mb.setScale(1)).removeEnd('.0');
+    }
+
+    /**
+     * Called at the top of each bulk batch execute(): saves the heap limit this
+     * background transaction runs with, so analyzeJob can size its estimates
+     * against it (#771). Does nothing outside a batch or Queueable, writes only
+     * when the value changes, and never throws — a failed write just leaves the
+     * pre-check on its previous value.
+     */
+    public static void recordAsyncHeapLimit() {
+        if (!System.isBatch() && !System.isQueueable()) {
+            return;
+        }
+        recordAsyncHeapLimit(Limits.getLimitHeapSize());
+    }
+
+    @TestVisible
+    private static void recordAsyncHeapLimit(Long limitBytes) {
+        if (limitBytes == null || limitBytes <= 0) {
+            return;
+        }
+        try {
+            DocGen_Settings__c settings = DocGen_Settings__c.getOrgDefaults();
+            if (
+                settings.Async_Heap_Limit_Bytes__c != null &&
+                settings.Async_Heap_Limit_Bytes__c.longValue() == limitBytes
+            ) {
+                return;
+            }
+            settings.Async_Heap_Limit_Bytes__c = limitBytes;
+            Set<String> heapFields = new Set<String>{ 'Async_Heap_Limit_Bytes__c' };
+            DocGenFlsGuard.assertCreateable(settings, heapFields);
+            DocGenFlsGuard.assertUpdateable(settings, heapFields);
+            /* code-analyzer-suppress ApexFlsViolation */
+            Database.upsert(settings, AccessLevel.SYSTEM_MODE);
+        } catch (Exception e) {
+            // Intentionally swallowed: recording the limit is best-effort and must never fail a bulk job
+            return;
+        }
     }
 
     /**

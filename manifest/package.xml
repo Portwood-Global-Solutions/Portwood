@@ -337,6 +337,7 @@
         <members>DocGen_Saved_Query__c.Query_Condition__c</members>
         <members>DocGen_Settings__c.AI_Prompt_Template__c</members>
         <members>DocGen_Settings__c.AI_Provider_Class__c</members>
+        <members>DocGen_Settings__c.Async_Heap_Limit_Bytes__c</members>
         <members>DocGen_Settings__c.Company_Name__c</members>
         <members>DocGen_Settings__c.Experience_Site_Url__c</members>
         <members>DocGen_Settings__c.Signature_Email_Brand_Color__c</members>
