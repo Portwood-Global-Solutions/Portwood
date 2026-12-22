@@ -4722,7 +4722,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
 
         DocGenFlsGuard.assertAccessible(
             DocGen_Template_Version__c.sObjectType,
-            new Set<String>{ 'Is_Active__c', 'Pre_Decomposition_Status__c' }
+            new Set<String>{ 'Name', 'Template__c', 'Is_Active__c', 'Pre_Decomposition_Status__c' }
         );
         /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template_Version__c> vers = [
@@ -4817,6 +4817,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         /* code-analyzer-suppress ApexFlsViolation */
         Database.insert(cv, AccessLevel.SYSTEM_MODE);
 
+        DocGenFlsGuard.assertAccessible(ContentVersion.sObjectType, new Set<String>{ 'ContentDocumentId' });
         /* code-analyzer-suppress ApexFlsViolation */
         ContentVersion reload = [
             SELECT Id, ContentDocumentId
@@ -4948,6 +4949,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 throw DocGenService.ahe('Insufficient access.');
             }
             Set<Id> linkedEntityIds = new Set<Id>{ templateId };
+            DocGenFlsGuard.assertAccessible(DocGen_Template_Version__c.sObjectType, new Set<String>{ 'Template__c' });
             /* code-analyzer-suppress ApexFlsViolation */
             for (DocGen_Template_Version__c version : [
                 SELECT Id
@@ -5212,6 +5214,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         if (linkedEntityIds == null || linkedEntityIds.isEmpty()) {
             return;
         }
+        DocGenFlsGuard.assertAccessible(
+            ContentDocumentLink.sObjectType,
+            new Set<String>{ 'ContentDocumentId', 'LinkedEntityId' }
+        );
         /* code-analyzer-suppress ApexFlsViolation */
         for (ContentDocumentLink link : [
             SELECT ContentDocumentId
@@ -5557,6 +5563,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             // downloaded whichever file finished last. requestedAt is no longer read;
             // it stays in the signature for existing callers.
             String jobMarker = DocGenPdfSaveQueueable.jobMarker(jobId);
+            DocGenFlsGuard.assertAccessible(
+                ContentVersion.sObjectType,
+                new Set<String>{ 'Title', 'CreatedDate', 'FirstPublishLocationId', 'FileExtension', 'ReasonForChange' }
+            );
             /* code-analyzer-suppress ApexFlsViolation */
             List<ContentVersion> generated = [
                 SELECT Id, Title, CreatedDate
@@ -5725,6 +5735,11 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             // native file-preview overlay (LWS forbids blob: iframes). One
             // preview file per template — prior previews are deleted first.
             String previewTitle = 'dg_pdf_preview_' + templateId;
+            DocGenFlsGuard.assertAccessible(
+                ContentVersion.sObjectType,
+                new Set<String>{ 'Title', 'IsLatest', 'ContentDocumentId' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation */
             List<ContentVersion> old = [
                 SELECT ContentDocumentId
                 FROM ContentVersion
@@ -5745,8 +5760,14 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 VersionData = pdfBlob,
                 FirstPublishLocationId = templateId
             );
-            DocGenFlsGuard.assertCreateable(cv, new Set<String>{ 'Title', 'PathOnClient', 'VersionData' });
-            insert cv; // NOPMD ApexCRUDViolation — guarded above
+            // The caller's own temporary preview file, so it is created as them.
+            DocGenFlsGuard.assertCreateable(
+                cv,
+                new Set<String>{ 'Title', 'PathOnClient', 'VersionData', 'FirstPublishLocationId' }
+            );
+            Database.insert(cv, AccessLevel.USER_MODE);
+            DocGenFlsGuard.assertAccessible(ContentVersion.sObjectType, new Set<String>{ 'ContentDocumentId' });
+            /* code-analyzer-suppress ApexFlsViolation */
             cv = [
                 SELECT Id, ContentDocumentId
                 FROM ContentVersion
@@ -9173,8 +9194,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                         Id = (Id) cvIdMap.get(watermarkSourceOriginalCvId),
                         Title = WATERMARK_SOURCE_PREFIX + ver.Id
                     );
-                    /* code-analyzer-suppress ApexFlsViolation */
-                    Database.update(retitled, AccessLevel.SYSTEM_MODE);
+                    // The importing user inserted this file above, so they own it.
+                    DocGenFlsGuard.assertUpdateable(retitled, new Set<String>{ 'Title' });
+                    Database.update(retitled, AccessLevel.USER_MODE);
                 } catch (Exception retitleFailed) {
                     // Non-fatal — the baked watermark still imported; only the
                     // adjustable-opacity affordance is lost.
@@ -9808,6 +9830,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         assertImageAsset(assetId);
         try {
             Set<Id> docIds = new Set<Id>();
+            DocGenFlsGuard.assertAccessible(
+                ContentDocumentLink.sObjectType,
+                new Set<String>{ 'ContentDocumentId', 'LinkedEntityId' }
+            );
             /* code-analyzer-suppress ApexFlsViolation */
             for (ContentDocumentLink cdl : [
                 SELECT ContentDocumentId
