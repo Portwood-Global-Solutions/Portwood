@@ -4179,10 +4179,11 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             throw new DocGenException('HTML content is required.');
         }
 
-        // SECURITY (v1.75): USER_MODE access check — caller must have read on
-        // this template before we attach a body CV to it.
+        // Attaching a body file changes the template, so the caller needs edit
+        // access to templates, then sharing access to this one.
         List<DocGen_Template__c> tpls;
         try {
+            DocGenFlsGuard.assertUpdateable(new DocGen_Template__c(Id = templateId), new Set<String>());
             DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Type__c' });
             /* code-analyzer-suppress ApexFlsViolation */
             tpls = [
@@ -4775,6 +4776,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
 
         List<DocGen_Template__c> tpls;
         try {
+            // The prepared body becomes the version's PDF, so uploading needs
+            // edit access to templates, not read.
+            DocGenFlsGuard.assertUpdateable(new DocGen_Template__c(Id = templateId), new Set<String>());
             DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Type__c' });
             /* code-analyzer-suppress ApexFlsViolation */
             tpls = [
@@ -4847,6 +4851,12 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         }
         if (String.isBlank(chunk)) {
             throw new DocGenException('Prepared PDF chunk is empty.');
+        }
+        // Same rule as savePdfAcroFormPreparedBody: chunks attach to the template.
+        try {
+            DocGenFlsGuard.assertUpdateable(new DocGen_Template__c(Id = templateId), new Set<String>());
+        } catch (DocGenException fe) {
+            throw DocGenService.ahe('Template not found or access denied.');
         }
 
         ContentVersion cv = new ContentVersion();
@@ -5520,11 +5530,14 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         }
         Map<String, Object> result = new Map<String, Object>();
 
+        // Only the caller's own job: generatePdfAsync enqueues it as this user, and
+        // another user's job status and error text are not theirs to read.
+        Id currentUserId = UserInfo.getUserId();
         /* code-analyzer-suppress ApexFlsViolation */
         List<AsyncApexJob> jobs = [
             SELECT Id, Status, NumberOfErrors, ExtendedStatus
             FROM AsyncApexJob
-            WHERE Id = :jobId
+            WHERE Id = :jobId AND CreatedById = :currentUserId
             WITH SYSTEM_MODE
             LIMIT 1
         ];

@@ -629,6 +629,104 @@ private class DocGenControllerTests {
         );
     }
 
+    @IsTest
+    static void testTemplateBodyUploadsRefuseReadOnlyUser() {
+        // Body uploads attach files to a template, so they need edit access to
+        // templates. DocGen_User can read every template but edit none.
+        DocGen_Template__c htmlTpl = new DocGen_Template__c(
+            Name = 'Upload Guard HTML',
+            Type__c = 'HTML',
+            Base_Object_API__c = 'Account',
+            Query_Config__c = 'Name'
+        );
+        DocGen_Template__c pdfTpl = new DocGen_Template__c(
+            Name = 'Upload Guard PDF',
+            Type__c = 'PDF',
+            Base_Object_API__c = 'Account',
+            Query_Config__c = 'Name'
+        );
+        insert new List<DocGen_Template__c>{ htmlTpl, pdfTpl };
+        String uploadKey = 'guardkey' + System.currentTimeMillis();
+
+        User reader;
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            reader = buildLowPrivUser();
+            PermissionSet userPs = [SELECT Id FROM PermissionSet WHERE Name = 'DocGen_User' LIMIT 1];
+            insert new PermissionSetAssignment(AssigneeId = reader.Id, PermissionSetId = userPs.Id);
+        }
+
+        Boolean htmlRefused = false;
+        Boolean preparedRefused = false;
+        Boolean chunkRefused = false;
+        Test.startTest();
+        System.runAs(reader) {
+            try {
+                DocGenController.saveHtmlTemplateBody(htmlTpl.Id, 'body.html', '<p>Planted {Name}</p>');
+            } catch (Exception e) {
+                htmlRefused = true;
+            }
+            try {
+                DocGenController.savePdfAcroFormPreparedBody(
+                    pdfTpl.Id,
+                    'form.pdf',
+                    EncodingUtil.base64Encode(Blob.valueOf('%PDF-1.4'))
+                );
+            } catch (Exception e) {
+                preparedRefused = true;
+            }
+            try {
+                DocGenController.savePdfAcroFormPreparedBodyChunk(pdfTpl.Id, uploadKey, 0, 'JVBERi0xLjQ=');
+            } catch (Exception e) {
+                chunkRefused = true;
+            }
+        }
+        Test.stopTest();
+
+        System.assert(htmlRefused, 'HTML body upload must be refused without template edit access');
+        System.assert(preparedRefused, 'Prepared PDF body upload must be refused without template edit access');
+        System.assert(chunkRefused, 'Prepared PDF chunk upload must be refused without template edit access');
+        String htmlLike = 'docgen_html_body_' + htmlTpl.Id + '_%';
+        String pdfLike = 'docgen_pdf_body_' + pdfTpl.Id + '_%';
+        String chunkLike = 'docgen_pdf_body_chunk_' + uploadKey + '_%';
+        System.assertEquals(
+            0,
+            [
+                SELECT COUNT()
+                FROM ContentVersion
+                WHERE Title LIKE :htmlLike OR Title LIKE :pdfLike OR Title LIKE :chunkLike
+            ],
+            'Refused uploads must not leave files on the template'
+        );
+    }
+
+    @IsTest
+    static void testPdfSampleStatusOnlyForOwnJob() {
+        // A job's status and error text belong to the user who started it.
+        DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+        User other;
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            other = buildLowPrivUser();
+            PermissionSet userPs = [SELECT Id FROM PermissionSet WHERE Name = 'DocGen_User' LIMIT 1];
+            insert new PermissionSetAssignment(AssigneeId = other.Id, PermissionSetId = userPs.Id);
+        }
+
+        Test.startTest();
+        Id jobId = System.enqueueJob(new DocGenContentDocumentCleanupQueueable(new List<Id>()));
+        Map<String, Object> own = DocGenController.getPdfSampleGenerationStatus(jobId, tpl.Id, null);
+        Boolean otherRefused = false;
+        System.runAs(other) {
+            try {
+                DocGenController.getPdfSampleGenerationStatus(jobId, tpl.Id, null);
+            } catch (AuraHandledException e) {
+                otherRefused = true;
+            }
+        }
+        Test.stopTest();
+
+        System.assertNotEquals(null, own.get('jobStatus'), 'The user who started the job can see its status');
+        System.assert(otherRefused, 'Another user must not see someone else\'s job status');
+    }
+
     // -----------------------------------------------------------------------
     // deleteTemplate
     // -----------------------------------------------------------------------
