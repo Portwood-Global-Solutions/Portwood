@@ -1311,11 +1311,73 @@ public with sharing class DocGenAcroFormService {
         }
         String literal = pdfTextStringObject(value);
         String updated = removePdfKeyValue(removePdfKeyValue(removePdfKeyValue(body, '/V'), '/DV'), '/AP');
+        String selectedIndex = '';
+        if (fieldType == 'Ch') {
+            // #651 — /I (selected option indexes) is kept by the template from its own default.
+            // Readers such as Poppler display /I over /V, so a stale /I shows the template's
+            // default instead of the Salesforce value. Point it at the new value's option, or
+            // drop it when the value is not one of the options so readers fall back to /V.
+            Integer optionIndex = choiceOptionIndex(updated, value);
+            updated = removePdfKeyValue(updated, '/I');
+            if (optionIndex != null) {
+                selectedIndex = ' /I [' + optionIndex + ']';
+            }
+        }
         Integer idx = updated.lastIndexOf('>>');
         if (idx == -1) {
             return updated;
         }
-        return updated.substring(0, idx) + ' /V ' + literal + ' ' + updated.substring(idx);
+        return updated.substring(0, idx) + ' /V ' + literal + selectedIndex + ' ' + updated.substring(idx);
+    }
+
+    /**
+     * #651 — Index of `value` among a choice field's /Opt export values, or null. Each /Opt
+     * entry is a text string, or a two-element array of [export value, display text].
+     */
+    @TestVisible
+    private static Integer choiceOptionIndex(String body, String value) {
+        if (String.isBlank(body) || String.isBlank(value)) {
+            return null;
+        }
+        String options = extractArray(body, '/Opt');
+        if (options == null) {
+            return null;
+        }
+        List<String> exportValues = new List<String>();
+        Integer depth = 0;
+        Boolean awaitingExport = false;
+        Integer i = 0;
+        while (i < options.length()) {
+            String ch = options.substring(i, i + 1);
+            if (ch == '[') {
+                depth++;
+                awaitingExport = true;
+                i++;
+                continue;
+            }
+            if (ch == ']') {
+                depth--;
+                i++;
+                continue;
+            }
+            Boolean isLiteral = ch == '(';
+            Boolean isHex = ch == '<' && (i + 1 >= options.length() || options.substring(i + 1, i + 2) != '<');
+            if (isLiteral || isHex) {
+                Integer close = isLiteral ? findLiteralClose(options, i) : options.indexOf('>', i + 1);
+                if (close == -1) {
+                    break;
+                }
+                if (depth == 0 || awaitingExport) {
+                    exportValues.add(decodePdfTextValue(options.substring(i, close + 1)));
+                    awaitingExport = false;
+                }
+                i = close + 1;
+                continue;
+            }
+            i++;
+        }
+        Integer found = exportValues.indexOf(value);
+        return found < 0 ? null : found;
     }
 
     private static String withButtonValue(String body, String value) {

@@ -361,6 +361,133 @@ private class DocGenAcroFormServiceTest {
         System.assert(blobContains(flat, 'BT /Helv 12 Tf'), 'Auto (0) font size should become a visible size');
     }
 
+    // #651 — a filled dropdown must not keep the template's selected index (/I) for its
+    // default option, or readers that honour /I show the default instead of the value.
+    private static final String RATING_FIELD = '<< /FT /Ch /Ff 131072 /T (Name) /Subtype /Widget /Rect [10 10 200 30] /Opt [(Hot) (Warm) (Cold)] /V (Warm) /DV (Warm) /I [1] >>';
+
+    @IsTest
+    static void choiceFieldSelectedIndexFollowsTheFilledValue() {
+        String cold = blobText(
+            DocGenAcroFormService.fillPdfTemplate(
+                Blob.valueOf(choicePdf(RATING_FIELD)),
+                new Map<String, Object>{ 'Name' => 'Cold' }
+            )
+        );
+        String hot = blobText(
+            DocGenAcroFormService.fillPdfTemplate(
+                Blob.valueOf(choicePdf(RATING_FIELD)),
+                new Map<String, Object>{ 'Name' => 'Hot' }
+            )
+        );
+
+        System.assert(cold.contains('/V (Cold) /I [2]'), 'Cold is option 2: ' + updatePart(cold));
+        System.assert(hot.contains('/V (Hot) /I [0]'), 'Hot is option 0: ' + updatePart(hot));
+        System.assert(!updatePart(cold).contains('/I [1]'), 'The template default index must not survive');
+    }
+
+    @IsTest
+    static void choiceFieldDropsSelectedIndexWhenValueIsNotAnOption() {
+        String filled = updatePart(
+            blobText(
+                DocGenAcroFormService.fillPdfTemplate(
+                    Blob.valueOf(choicePdf(RATING_FIELD)),
+                    new Map<String, Object>{ 'Name' => 'Frozen' }
+                )
+            )
+        );
+
+        System.assert(filled.contains('/V (Frozen)'), 'Value is still written: ' + filled);
+        System.assert(!filled.contains('/I ['), 'No option matches, so no selected index: ' + filled);
+    }
+
+    @IsTest
+    static void snapshotChoiceFieldSelectedIndexFollowsTheFilledValue() {
+        DocGen_Template__c template = new DocGen_Template__c(
+            Name = 'Choice Snapshot Test',
+            Type__c = 'PDF',
+            Base_Object_API__c = 'Account',
+            Output_Format__c = 'PDF',
+            Query_Config__c = 'Rating'
+        );
+        insert template;
+        DocGen_Template_Version__c version = new DocGen_Template_Version__c(
+            Template__c = template.Id,
+            Type__c = 'PDF',
+            Output_Format__c = 'PDF',
+            Is_Active__c = true
+        );
+        insert version;
+        insert new ContentVersion(
+            Title = 'docgen_tmpl_pdf_' + String.valueOf(version.Id) + '_acroform',
+            PathOnClient = 'snapshot.json',
+            VersionData = Blob.valueOf(
+                JSON.serialize(
+                    new Map<String, Object>{
+                        'version' => 1,
+                        'rootObjectNumber' => 1,
+                        'rootBody' => '<< /Type /Catalog /Pages 2 0 R /AcroForm 3 0 R >>',
+                        'acroFormObjectNumber' => 3,
+                        'acroFormBody' => '<< /Fields [5 0 R 6 0 R] >>',
+                        'size' => 7,
+                        'fields' => new List<Object>{
+                            new Map<String, Object>{
+                                'objectNumber' => 5,
+                                'body' => RATING_FIELD,
+                                'name' => 'Name',
+                                'partialName' => 'Name',
+                                'fieldType' => 'Ch',
+                                'mappedPath' => 'Rating'
+                            }
+                        }
+                    }
+                )
+            ),
+            IsMajorVersion = true
+        );
+
+        String filled = updatePart(
+            blobText(
+                DocGenAcroFormService.fillPdfTemplate(
+                    Blob.valueOf(choicePdf(RATING_FIELD)),
+                    new Map<String, Object>{ 'Rating' => 'Cold' },
+                    template.Id
+                )
+            )
+        );
+
+        System.assert(filled.contains('/V (Cold) /I [2]'), 'Snapshot path should select Cold: ' + filled);
+        System.assert(!filled.contains('/I [1]'), 'The template default index must not survive');
+    }
+
+    @IsTest
+    static void choiceOptionIndexReadsEveryOptionForm() {
+        String pairs = '<< /FT /Ch /Opt [[(H) (Hot)] [(W) (Warm)] [(C) (Cold)]] >>';
+        System.assertEquals(2, DocGenAcroFormService.choiceOptionIndex(pairs, 'C'), 'Export value of a pair');
+        System.assertEquals(null, DocGenAcroFormService.choiceOptionIndex(pairs, 'Cold'), 'Display text is not /V');
+
+        String mixed = '<< /FT /Ch /Opt [<FEFF0048006F0074> (A \\(B\\)) (Cold)] >>';
+        System.assertEquals(0, DocGenAcroFormService.choiceOptionIndex(mixed, 'Hot'), 'UTF-16 hex option');
+        System.assertEquals(1, DocGenAcroFormService.choiceOptionIndex(mixed, 'A (B)'), 'Escaped literal option');
+        System.assertEquals(2, DocGenAcroFormService.choiceOptionIndex(mixed, 'Cold'), 'Plain literal option');
+
+        System.assertEquals(null, DocGenAcroFormService.choiceOptionIndex('<< /FT /Ch >>', 'Cold'), 'No /Opt');
+        System.assertEquals(null, DocGenAcroFormService.choiceOptionIndex(mixed, ''), 'Blank value');
+    }
+
+    @IsTest
+    static void textFieldKeepsAnythingNamedLikeAnIndex() {
+        String filled = updatePart(
+            blobText(
+                DocGenAcroFormService.fillPdfTemplate(
+                    Blob.valueOf(choicePdf('<< /FT /Tx /T (Name) /Subtype /Widget /Rect [10 10 200 30] /I [1] >>')),
+                    new Map<String, Object>{ 'Name' => 'Ada' }
+                )
+            )
+        );
+
+        System.assert(filled.contains('/I [1]'), 'Only choice fields have their /I rewritten: ' + filled);
+    }
+
     @IsTest
     static void fillFlattensOnlyWhenTemplateOptsIn() {
         DocGen_Template__c flatTemplate = new DocGen_Template__c(
@@ -632,6 +759,21 @@ private class DocGenAcroFormServiceTest {
             'trailer\n<< /Size 7 /Root 1 0 R >>\n' +
             'startxref\n0\n' +
             '%%EOF\n';
+    }
+
+    /** simpleAcroFormPdf with its Name field (object 5) replaced by `fieldBody`. */
+    private static String choicePdf(String fieldBody) {
+        return simpleAcroFormPdf()
+            .replace('5 0 obj\n<< /FT /Tx /T (Name) /Subtype /Widget /Rect [10 10 200 30] >>', '5 0 obj\n' + fieldBody);
+    }
+
+    private static String blobText(Blob value) {
+        return value.toString();
+    }
+
+    /** The incremental update Portwood appended, after the original file's %%EOF. */
+    private static String updatePart(String pdf) {
+        return pdf.substring(pdf.indexOf('%%EOF') + 5);
     }
 
     private static String xrefStreamMarkedAcroFormPdf() {

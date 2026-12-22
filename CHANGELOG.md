@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Dropdowns in fillable PDFs now show the Salesforce value in every PDF reader. A dropdown whose template had a default choice could still show and print that default in some readers, such as Okular and other Poppler-based viewers, while Chrome showed the Salesforce value. [Issue #651](https://github.com/Portwood-Global-Solutions/Portwood/issues/651)
+
+### Fixed
+
+- **Dropdown selection in fillable PDFs (#651).** A PDF dropdown stores its choice twice: as the value text and as the position of the selected option. Portwood replaced the value but kept the template's saved position. For a Rating dropdown with options Hot, Warm and Cold and a default of Warm, an Account rated Cold produced a file saying Cold in one place and Warm in the other. Readers that trust the position displayed and printed Warm, with no error. Portwood now sets the position to the Salesforce value's option, or removes it when the value is not one of the options so readers use the value text. Flattened PDFs were not affected.
+
+### Added
+
+- Apex tests for a dropdown filled with Cold and with Hot, a value that is not one of the options, the saved-mapping fill path, option lists written as text, as hex text and as export/display pairs, and a text field that is left unchanged. [UserGuide: Fill an existing PDF form](UserGuide.md#fillable-pdf) explains dropdowns.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
