@@ -1446,7 +1446,8 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
         }
         const docTitle = result.title || 'Document';
         const pdfBytesArray = [this._base64ToUint8Array(result.base64)];
-        for (const cvId of this.selectedPdfCvIds) {
+        const latestCvIds = await this._latestSelectedPdfCvIds();
+        for (const cvId of latestCvIds) {
             const b64 = await getContentVersionBase64({ contentVersionId: cvId });
             if (b64) {
                 pdfBytesArray.push(this._base64ToUint8Array(b64));
@@ -1462,6 +1463,27 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             byteLength: mergedBytes.length,
             label: 'Merged PDF'
         });
+    }
+
+    /**
+     * The selected PDFs' current versions (#665). The picker holds the version
+     * that was latest when its list loaded, so a file revised while the page
+     * stays open would otherwise be combined at its old version, silently.
+     * Re-reads the record's PDFs and maps each selection, through its file's
+     * documentId, to that file's latest published version. A selection whose
+     * file is no longer listed keeps its id, as before.
+     */
+    async _latestSelectedPdfCvIds() {
+        const documentIdByCvId = new Map(this.recordPdfOptions.map((opt) => [opt.value, opt.documentId]));
+        const options = await getRecordPdfs({ recordId: this.recordId });
+        const latestCvIdByDocumentId = new Map(options.map((opt) => [opt.documentId, opt.value]));
+        const latest = this.selectedPdfCvIds.map((cvId) => {
+            const documentId = documentIdByCvId.get(cvId);
+            return (documentId && latestCvIdByDocumentId.get(documentId)) || cvId;
+        });
+        this.recordPdfOptions = options;
+        this.selectedPdfCvIds = latest;
+        return latest;
     }
 
     async generatePacket() {

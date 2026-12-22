@@ -2221,10 +2221,52 @@ private class DocGenControllerTests {
                 if (pdf.get('label') == 'TestPdf.pdf') {
                     foundPdf = true;
                     System.assertNotEquals(null, pdf.get('value'), 'Value should contain LatestPublishedVersionId');
+                    System.assertEquals(
+                        String.valueOf(pdfDocId),
+                        pdf.get('documentId'),
+                        'documentId should be the ContentDocumentId'
+                    );
                     break;
                 }
             }
             System.assert(foundPdf, 'Should find the test PDF in results');
+        }
+    }
+
+    // #665: after a new version is published, the same file (documentId) must
+    // report the new version as its value, so the runner can swap a stale pick.
+    @IsTest
+    static void testGetRecordPdfsReturnsLatestVersionForSameDocument() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            Account acc = TestDataFactory.getTestAccount();
+            ContentVersion v1 = new ContentVersion(
+                Title = 'RevisedPdf',
+                PathOnClient = 'RevisedPdf.pdf',
+                VersionData = Blob.valueOf('Revision 1'),
+                FirstPublishLocationId = acc.Id
+            );
+            insert v1;
+            Id docId = [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :v1.Id].ContentDocumentId;
+            ContentVersion v2 = new ContentVersion(
+                ContentDocumentId = docId,
+                PathOnClient = 'RevisedPdf.pdf',
+                VersionData = Blob.valueOf('Revision 2')
+            );
+            insert v2;
+
+            Test.startTest();
+            List<Map<String, String>> pdfs = DocGenController.getRecordPdfs(acc.Id);
+            Test.stopTest();
+
+            Map<String, String> found;
+            for (Map<String, String> pdf : pdfs) {
+                if (pdf.get('documentId') == String.valueOf(docId)) {
+                    found = pdf;
+                }
+            }
+            System.assertNotEquals(null, found, 'The revised file should be listed by its documentId');
+            System.assertEquals(String.valueOf(v2.Id), found.get('value'), 'value should be the newest version');
         }
     }
 
