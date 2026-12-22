@@ -587,6 +587,48 @@ private class DocGenControllerTests {
         }
     }
 
+    @IsTest
+    static void testSavePdfAcroFormSnapshotRefusesReadOnlyUser() {
+        // DocGen_User can read every template and version (View All) but cannot
+        // edit versions, so it must not be able to plant or replace the field map
+        // every document from a fillable-PDF template is filled from.
+        DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+        DocGen_Template_Version__c active = [
+            SELECT Id
+            FROM DocGen_Template_Version__c
+            WHERE Template__c = :tpl.Id AND Is_Active__c = TRUE
+            LIMIT 1
+        ];
+        active.Type__c = 'PDF';
+        update active;
+        String snapshotTitle = 'docgen_tmpl_pdf_' + String.valueOf(active.Id) + '_acroform';
+
+        User reader;
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            reader = buildLowPrivUser();
+            PermissionSet userPs = [SELECT Id FROM PermissionSet WHERE Name = 'DocGen_User' LIMIT 1];
+            insert new PermissionSetAssignment(AssigneeId = reader.Id, PermissionSetId = userPs.Id);
+        }
+
+        Boolean refused = false;
+        Test.startTest();
+        System.runAs(reader) {
+            try {
+                DocGenController.savePdfAcroFormSnapshot(tpl.Id, active.Id, '{"fields":[]}');
+            } catch (AuraHandledException e) {
+                refused = true;
+            }
+        }
+        Test.stopTest();
+
+        System.assert(refused, 'A user without edit access to template versions must be refused');
+        System.assertEquals(
+            0,
+            [SELECT COUNT() FROM ContentVersion WHERE Title = :snapshotTitle],
+            'A refused save must not leave a snapshot file behind'
+        );
+    }
+
     // -----------------------------------------------------------------------
     // deleteTemplate
     // -----------------------------------------------------------------------

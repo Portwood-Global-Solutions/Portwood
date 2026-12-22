@@ -3004,6 +3004,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         String titleLike = titlePrefix + '%';
         Set<String> existingNames = new Set<String>();
         Integer highest = 0;
+        DocGenFlsGuard.assertAccessible(ContentVersion.sObjectType, new Set<String>{ 'Title', 'PathOnClient' });
         /* code-analyzer-suppress ApexFlsViolation */
         for (ContentVersion body : [
             SELECT PathOnClient
@@ -3096,6 +3097,17 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             String incomingQuery = (String) fields.get('Query_Config__c');
             DocGen_Template__c existingTemplate;
             if (templateId != null) {
+                DocGenFlsGuard.assertAccessible(
+                    DocGen_Template__c.sObjectType,
+                    new Set<String>{
+                        'Type__c',
+                        'Query_Config__c',
+                        'Page_Orientation__c',
+                        'Page_Size__c',
+                        'Page_Margins__c',
+                        'Custom_Margins__c'
+                    }
+                );
                 /* code-analyzer-suppress ApexFlsViolation */
                 List<DocGen_Template__c> qCur = [
                     SELECT
@@ -3671,6 +3683,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             throw DocGenService.ahe('PDF AcroForm snapshot is empty.');
         }
         try {
+            // Replacing the field map changes every document filled from this
+            // template, so it needs edit access to template versions, not read.
+            DocGenFlsGuard.assertUpdateable(new DocGen_Template_Version__c(Id = versionId), new Set<String>());
             DocGenFlsGuard.assertAccessible(
                 DocGen_Template_Version__c.sObjectType,
                 new Set<String>{ 'Template__c', 'Type__c' }
@@ -3731,6 +3746,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         /* code-analyzer-suppress ApexFlsViolation */
         Database.insert(cv, AccessLevel.SYSTEM_MODE);
 
+        DocGenFlsGuard.assertAccessible(ContentVersion.sObjectType, new Set<String>{ 'ContentDocumentId' });
+        /* code-analyzer-suppress ApexFlsViolation */
         Id contentDocId = [
             SELECT ContentDocumentId
             FROM ContentVersion
@@ -3744,6 +3761,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             LinkedEntityId = templateId,
             ShareType = 'V',
             Visibility = 'AllUsers'
+        );
+        DocGenFlsGuard.assertCreateable(
+            cdl,
+            new Set<String>{ 'ContentDocumentId', 'LinkedEntityId', 'ShareType', 'Visibility' }
         );
         /* code-analyzer-suppress ApexFlsViolation */
         Database.insert(cdl, AccessLevel.SYSTEM_MODE);
