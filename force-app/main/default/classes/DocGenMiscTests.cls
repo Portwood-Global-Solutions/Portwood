@@ -12897,4 +12897,60 @@ private class DocGenMiscTests {
         }
         Test.stopTest();
     }
+    // #647 — fields used only in the Document Title Format need not be selected.
+    @IsTest
+    static void testTitleLoadsFieldsMissingFromData() {
+        Opportunity o = new Opportunity(
+            Name = 'Northwind Supply',
+            StageName = 'Proposal/Price Quote',
+            CloseDate = Date.newInstance(2026, 3, 9)
+        );
+        insert o;
+        // The body selected only Name, so StageName, CloseDate and Owner are absent.
+        Map<String, Object> data = new Map<String, Object>{ 'Id' => o.Id, 'Name' => 'Northwind Supply' };
+
+        Test.startTest();
+        String title = DocGenService.generateDocTitle(
+            'Stage [{StageName}] Deal [{Name}] Close [{CloseDate:yyyy-MM-dd}] Owner [{Owner.Name}] [{Opportunity.Name}]',
+            data
+        );
+        Test.stopTest();
+
+        System.assertEquals(
+            'Stage [Proposal/Price Quote] Deal [Northwind Supply] Close [2026-03-09] Owner [' +
+                UserInfo.getName() +
+                '] [Northwind Supply]',
+            title
+        );
+        System.assertEquals(2, data.size(), 'The caller data is not changed: ' + data);
+    }
+
+    @IsTest
+    static void testTitleSkipsQueryWhenFieldsArePresentAndKeepsOthersOnBadField() {
+        Opportunity o = new Opportunity(Name = 'Deal', StageName = 'Prospecting', CloseDate = Date.today());
+        insert o;
+        Map<String, Object> full = new Map<String, Object>{
+            'Id' => o.Id,
+            'Name' => 'Deal',
+            'StageName' => 'Prospecting'
+        };
+
+        Test.startTest();
+        Integer before = Limits.getQueries();
+        String selected = DocGenService.generateDocTitle('{StageName} {Name} {Today:yyyy}', full);
+        Integer used = Limits.getQueries() - before;
+        // A misspelled token fails the combined query; the real field still loads.
+        String mixed = DocGenService.generateDocTitle(
+            '[{Nope__c}] [{StageName}]',
+            new Map<String, Object>{ 'Id' => o.Id }
+        );
+        // Data without a record Id (signature packet naming) is left alone.
+        String noId = DocGenService.generateDocTitle('[{StageName}]', new Map<String, Object>());
+        Test.stopTest();
+
+        System.assertEquals(0, used, 'No query when every title field is already loaded');
+        System.assert(selected.startsWith('Prospecting Deal '), selected);
+        System.assertEquals('[] [Prospecting]', mixed);
+        System.assertEquals('[]', noId);
+    }
 }

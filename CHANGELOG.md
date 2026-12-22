@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Document titles use fields that only the title needs (#647).** A Document Title Format such as `Stage [{StageName}] Deal [{Name}]` left `{StageName}` blank unless StageName was also selected for the template body, although the guide says title-only fields need not be selected. Portwood now loads the missing title fields for the record, using the running user's access, so the file title and filename include them. A relationship field such as `{Owner.Name}` that was not selected no longer shows the record's own name, and a title-only date field no longer appears a day early for users behind UTC. Templates that already select every title field run no extra query.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
