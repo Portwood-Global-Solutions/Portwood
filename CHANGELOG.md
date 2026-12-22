@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **Portwood Buttons follow their template's Record Filter (#695).** A Portwood Button checked
+  only the record's object and record type. It ignored the template's **Record Filter** and
+  **Specific Record Ids**, which Portwood Runner already applies. So on a record the template
+  excludes, the quick action still listed the button, and choosing it generated the document
+  from a template that wasn't meant for that record, with no warning. For example, with one
+  Quote template per `Quote_Type__c` value, a Partner quote offered all three buttons and could
+  produce a Standard quote. A Portwood Button now applies the same rule as the Runner: it is
+  hidden on records its template excludes, and generating from it there is refused with a
+  clear message. When each template's Record Filter matches a different kind of record, each
+  record shows exactly one button, and the quick action runs straight away without a picker.
+  Buttons whose template has no Record Filter or Specific Record Ids are unchanged.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage

@@ -198,6 +198,7 @@ public with sharing class DocGenButtonController {
             }
             matchedConfigs.add(cfg);
         }
+        matchedConfigs = withoutExcludedTemplates(matchedConfigs, recordId);
         Map<String, String> templateNames = templateNamesByConfig(matchedConfigs);
         for (DocGen_Button__mdt cfg : matchedConfigs) {
             ButtonOption opt = new ButtonOption();
@@ -272,6 +273,13 @@ public with sharing class DocGenButtonController {
             } else {
                 // Environment-stable key (PHD-9) — same value in sandbox and production.
                 templateId = DocGenService.templateIdByApiName(cfg.Template_API_Name__c);
+            }
+            if (DocGenController.templatesExcludingRecord(new Set<Id>{ templateId }, recordId).contains(templateId)) {
+                throw new DocGenButtonException(
+                    'Portwood Button "' +
+                        configDeveloperName +
+                        '" is not available for this record: its template\'s Record Filter excludes it.'
+                );
             }
 
             GenRequest gReq = new GenRequest();
@@ -858,6 +866,67 @@ public with sharing class DocGenButtonController {
 
     private static String templateLabel(DocGen_Button__mdt cfg) {
         return String.isNotBlank(cfg.Template_API_Name__c) ? cfg.Template_API_Name__c : cfg.Template_Id__c;
+    }
+
+    /**
+     * Drops configs whose template's Record Filter or Specific Record Ids exclude the
+     * record. The runner applies the same rule, so a button only shows on the records
+     * its template is meant for. Configs whose template can't be found are kept, and
+     * generate() reports the bad reference.
+     */
+    private static List<DocGen_Button__mdt> withoutExcludedTemplates(List<DocGen_Button__mdt> configs, Id recordId) {
+        if (configs.isEmpty()) {
+            return configs;
+        }
+        Map<String, Id> templateIds = templateIdsByConfig(configs);
+        Set<Id> excluded = DocGenController.templatesExcludingRecord(new Set<Id>(templateIds.values()), recordId);
+        List<DocGen_Button__mdt> kept = new List<DocGen_Button__mdt>();
+        for (DocGen_Button__mdt cfg : configs) {
+            if (!excluded.contains(templateIds.get(cfg.DeveloperName))) {
+                kept.add(cfg);
+            }
+        }
+        return kept;
+    }
+
+    /** Template Id per config DeveloperName, from Template Id or (in one query) Template API Name. */
+    private static Map<String, Id> templateIdsByConfig(List<DocGen_Button__mdt> configs) {
+        Map<String, Id> out = new Map<String, Id>();
+        Map<String, List<String>> configNamesByApiName = new Map<String, List<String>>();
+        for (DocGen_Button__mdt cfg : configs) {
+            if (String.isNotBlank(cfg.Template_Id__c)) {
+                try {
+                    out.put(cfg.DeveloperName, (Id) cfg.Template_Id__c);
+                } catch (Exception badId) {
+                    System.debug(
+                        LoggingLevel.DEBUG,
+                        'Ignoring invalid Portwood Button template id: ' + badId.getMessage()
+                    );
+                }
+            } else if (String.isNotBlank(cfg.Template_API_Name__c)) {
+                String key = cfg.Template_API_Name__c.toLowerCase();
+                if (!configNamesByApiName.containsKey(key)) {
+                    configNamesByApiName.put(key, new List<String>());
+                }
+                configNamesByApiName.get(key).add(cfg.DeveloperName);
+            }
+        }
+        if (!configNamesByApiName.isEmpty()) {
+            Set<String> apiNames = configNamesByApiName.keySet();
+            /* code-analyzer-suppress ApexCRUDViolation, ApexFlsViolation */
+            for (DocGen_Template__c t : [
+                SELECT Id, API_Name__c
+                FROM DocGen_Template__c
+                WHERE API_Name__c IN :apiNames
+                WITH SYSTEM_MODE
+            ]) {
+                List<String> names = configNamesByApiName.get(t.API_Name__c.toLowerCase());
+                for (String configName : names == null ? new List<String>() : names) {
+                    out.put(configName, t.Id);
+                }
+            }
+        }
+        return out;
     }
 
     private static Map<String, String> templateNamesByConfig(List<DocGen_Button__mdt> configs) {
