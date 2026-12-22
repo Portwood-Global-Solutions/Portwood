@@ -862,6 +862,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             return null;
         }
         assertWatermarkVersionAccess(versionId);
+        DocGenFlsGuard.assertAccessible(
+            DocGen_Template_Version__c.sObjectType,
+            new Set<String>{ 'Watermark_Image_CV_Id__c' }
+        );
         /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template_Version__c> vers = [
             SELECT Watermark_Image_CV_Id__c
@@ -910,6 +914,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 WATERMARK_PREFIX + versionId,
                 WATERMARK_SOURCE_PREFIX + versionId
             };
+            DocGenFlsGuard.assertAccessible(
+                ContentVersion.sObjectType,
+                new Set<String>{ 'Title', 'ContentDocumentId' }
+            );
             /* code-analyzer-suppress ApexFlsViolation */
             List<ContentVersion> prior = [
                 SELECT Id, ContentDocumentId
@@ -922,6 +930,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             }
             // Apex forbids an inner and outer SELECT on the same object, so the
             // template is looked up first, then its other versions.
+            DocGenFlsGuard.assertAccessible(
+                DocGen_Template_Version__c.sObjectType,
+                new Set<String>{ 'Template__c', 'Watermark_Image_CV_Id__c' }
+            );
             /* code-analyzer-suppress ApexFlsViolation */
             List<DocGen_Template_Version__c> self = [
                 SELECT Template__c
@@ -977,6 +989,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             return;
         }
         try {
+            DocGenFlsGuard.assertAccessible(ContentVersion.sObjectType, new Set<String>{ 'Title', 'VersionData' });
             /* code-analyzer-suppress ApexFlsViolation */
             List<ContentVersion> src = [
                 SELECT VersionData
@@ -995,8 +1008,13 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 VersionData = src[0].VersionData,
                 FirstPublishLocationId = toVersionId
             );
-            /* code-analyzer-suppress ApexFlsViolation */
-            Database.insert(copy, AccessLevel.SYSTEM_MODE);
+            // Inserted as the admin saving the new version, the same way
+            // saveWatermarkImage inserts these watermark files.
+            DocGenFlsGuard.assertCreateable(
+                copy,
+                new Set<String>{ 'Title', 'PathOnClient', 'VersionData', 'FirstPublishLocationId' }
+            );
+            Database.insert(copy, AccessLevel.USER_MODE);
         } catch (Exception copyFailed) {
             // A missing source only costs one re-upload; never fail the save.
         }
@@ -1130,6 +1148,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         // could re-bake it onto a template whose watermark was removed (#313).
         // The baked image is deliberately kept (see method doc).
         try {
+            DocGenFlsGuard.assertAccessible(
+                ContentVersion.sObjectType,
+                new Set<String>{ 'Title', 'ContentDocumentId' }
+            );
             /* code-analyzer-suppress ApexFlsViolation */
             List<ContentVersion> srcCvs = [
                 SELECT ContentDocumentId
