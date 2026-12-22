@@ -2878,7 +2878,7 @@
                                                 data-menu="font"
                                                 onmousedown={handleFmtMouseDown}
                                                 onclick={handleFmtMenuToggle}
-                                                title="Font — choose a built-in or approved Asset font"
+                                                title="Font"
                                                 aria-haspopup="true"
                                             >
                                                 <span class="dg-fmt-font-label">{selectedFontLabel}</span>
@@ -3033,7 +3033,7 @@
                                             </button>
                                             <button
                                                 class="dg-fmt-btn dg-fmt-btn_word"
-                                                data-tok="pagetotal"
+                                                data-tok="totalpages"
                                                 onmousedown={handleFmtMouseDown}
                                                 onclick={handleHfTokenInsert}
                                                 title="Insert the total page count"
@@ -4173,6 +4173,16 @@
                                                 class="slds-var-m-top_medium"
                                             ></lightning-input>
                                         </template>
+                                        <!-- #719 — per-template consent text -->
+                                        <lightning-textarea
+                                            label="Signer Consent Text"
+                                            value={editTemplateSignerConsentText}
+                                            onchange={handleSignerConsentTextChange}
+                                            max-length="5000"
+                                            placeholder="Blank uses the organization default"
+                                            field-level-help="The sentence signers agree to next to the consent checkbox on this template's signing pages, for example your legal team's wording. Shown as plain text. Leave blank to use the organization default from Signature Settings. The text each signer agreed to is saved on their signature audit record."
+                                            class="slds-var-m-top_medium"
+                                        ></lightning-textarea>
                                     </div>
                                     <div class="slds-col slds-size_1-of-2">
                                         <!-- #208 — per-template default email message -->
@@ -5063,11 +5073,21 @@
                                                 <p class="slds-text-body_small slds-text-color_weak">
                                                     Inputs the signer fills in while e-signing. Paste each field's
                                                     <code>&lbrace;?key&rbrace;</code> tag into your template to place
-                                                    its value, and optionally write the value back to a record field.
-                                                    Writeback applies to single-signer requests only; on multi-signer
-                                                    documents the values are captured to the signing certificate (per
-                                                    signer) but not written back to the record.
+                                                    its value. Each input belongs to one signer (pick the role or
+                                                    position under Signer): only that signer sees and fills it, and its
+                                                    tag shows their answer. A Mapped Field pre-fills the input with the
+                                                    record's current value; turn on Write Back to save the signer's
+                                                    answer to that field. An input whose tag isn't placed in the
+                                                    template isn't shown to signers, unless Write Back or On Certificate
+                                                    is on.
                                                 </p>
+                                                <template if:true={signerFieldsAssignmentHint}>
+                                                    <p
+                                                        class="slds-text-body_small slds-text-color_error slds-var-m-top_xx-small"
+                                                    >
+                                                        {signerFieldsAssignmentHint}
+                                                    </p>
+                                                </template>
                                             </div>
                                         </div>
                                         <div class="pdf-acroform-mapping__actions">
@@ -5086,6 +5106,7 @@
                                                     <tr>
                                                         <th scope="col">Label</th>
                                                         <th scope="col">Type</th>
+                                                        <th scope="col">Signer</th>
                                                         <th scope="col">Mapped Field</th>
                                                         <th scope="col">Required</th>
                                                         <th scope="col">Write Back</th>
@@ -5127,6 +5148,15 @@
                                                                     data-index={row.index}
                                                                     options={signerFieldTypeOptions}
                                                                     onchange={handleSignerFieldTypeChange}
+                                                                ></lightning-combobox>
+                                                            </td>
+                                                            <td>
+                                                                <lightning-combobox
+                                                                    variant="label-hidden"
+                                                                    value={row.assignee}
+                                                                    data-index={row.index}
+                                                                    options={row.assigneeOptions}
+                                                                    onchange={handleSignerFieldAssigneeChange}
                                                                 ></lightning-combobox>
                                                             </td>
                                                             <td>

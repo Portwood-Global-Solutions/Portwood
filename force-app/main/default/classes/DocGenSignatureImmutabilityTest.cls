@@ -210,6 +210,50 @@ private class DocGenSignatureImmutabilityTest {
     }
 
     @IsTest
+    static void finalizingUpdateMayClearButNotRepointFrozenDocumentCvId() {
+        // Completion marks the request Signed and clears the frozen-snapshot reference in
+        // one update, because it deletes the snapshot once the signed PDF exists (#156).
+        DocGen_Signature_Request__c clears = new DocGen_Signature_Request__c(
+            Status__c = 'In Progress',
+            Frozen_Document_CV_Id__c = '068000000000001AAA'
+        );
+        DocGen_Signature_Request__c repoints = new DocGen_Signature_Request__c(
+            Status__c = 'In Progress',
+            Frozen_Document_CV_Id__c = '068000000000001AAA'
+        );
+        insert new List<DocGen_Signature_Request__c>{ clears, repoints };
+
+        Database.SaveResult clearResult = Database.update(
+            new DocGen_Signature_Request__c(Id = clears.Id, Status__c = 'Signed', Frozen_Document_CV_Id__c = null),
+            false
+        );
+        System.assertEquals(true, clearResult.isSuccess(), 'The finalizing update may clear the snapshot reference');
+
+        Database.SaveResult repointResult = Database.update(
+            new DocGen_Signature_Request__c(
+                Id = repoints.Id,
+                Status__c = 'Signed',
+                Frozen_Document_CV_Id__c = '068000000000099AAA'
+            ),
+            false
+        );
+        System.assertEquals(false, repointResult.isSuccess(), 'The finalizing update may not repoint it');
+
+        Database.SaveResult refillResult = Database.update(
+            new DocGen_Signature_Request__c(Id = clears.Id, Frozen_Document_CV_Id__c = '068000000000099AAA'),
+            false
+        );
+        System.assertEquals(false, refillResult.isSuccess(), 'A finalized request cannot get a snapshot back');
+
+        update new DocGen_Signature_Request__c(Id = repoints.Id, Status__c = 'Signed');
+        Database.SaveResult lateClearResult = Database.update(
+            new DocGen_Signature_Request__c(Id = repoints.Id, Frozen_Document_CV_Id__c = null),
+            false
+        );
+        System.assertEquals(false, lateClearResult.isSuccess(), 'After finalization the reference stays as it is');
+    }
+
+    @IsTest
     static void signedRequestStatusCannotBeChanged() {
         DocGen_Signature_Request__c req = new DocGen_Signature_Request__c(Status__c = 'Sent');
         insert req;

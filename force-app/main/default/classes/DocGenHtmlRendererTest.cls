@@ -3494,4 +3494,435 @@ private class DocGenHtmlRendererTest {
         Integer pStart = DocGenHtmlRenderer.findEnclosingParagraphStart(xml, hereIdx);
         System.assertEquals(xml.indexOf('<w:p>'), pStart, 'Should return the real <w:p>, not <w:pPr>/<w:pStyle>');
     }
+
+    @IsTest
+    static void testParagraphStyleAlignmentShadingBordersAndGrouping() {
+        DocGenHtmlRenderer.stylesXml =
+            '<?xml version="1.0" encoding="UTF-8"?>' +
+            '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+            '<w:style w:type="paragraph" w:styleId="ShadedBox">' +
+            '<w:name w:val="ShadedBox"/>' +
+            '<w:pPr>' +
+            '<w:pBdr>' +
+            '<w:top w:val="single" w:sz="4" w:space="6" w:color="333333"/>' +
+            '<w:bottom w:val="single" w:sz="4" w:space="6" w:color="333333"/>' +
+            '</w:pBdr>' +
+            '<w:shd w:val="clear" w:color="auto" w:fill="D9D9D9"/>' +
+            '<w:spacing w:before="120" w:after="120"/>' +
+            '<w:ind w:left="360" w:right="360"/>' +
+            '<w:jc w:val="center"/>' +
+            '</w:pPr>' +
+            '</w:style>' +
+            '</w:styles>';
+        try {
+            String xml =
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+                '<w:p><w:pPr><w:pStyle w:val="ShadedBox"/><w:shd w:val="clear" w:fill="D9D9D9"/><w:jc w:val="center"/></w:pPr><w:r><w:t>Line 1</w:t></w:r></w:p>' +
+                '<w:p><w:pPr><w:pStyle w:val="ShadedBox"/><w:shd w:val="clear" w:fill="D9D9D9"/><w:jc w:val="center"/></w:pPr><w:r><w:t>Line 2</w:t></w:r></w:p>' +
+                '<w:p><w:pPr><w:pStyle w:val="ShadedBox"/></w:pPr><w:r><w:t>Line 3</w:t></w:r></w:p>' +
+                '<w:p><w:pPr><w:pStyle w:val="ShadedBox"/></w:pPr><w:r><w:t>Line 4</w:t></w:r></w:p>' +
+                '</w:body></w:document>';
+
+            String body = DocGenHtmlRenderer.convertToHtml(xml).substringAfter('<body>');
+            System.assertEquals(
+                1,
+                body.countMatches('background-color:#D9D9D9'),
+                'Consecutive styled paragraphs should share one shaded container'
+            );
+            System.assertEquals(1, body.countMatches('border-top:'), 'Consecutive group should emit one top border');
+            System.assertEquals(
+                1,
+                body.countMatches('border-bottom:'),
+                'Consecutive group should emit one bottom border'
+            );
+            System.assert(body.contains('padding-top:6pt'), 'Should honor w:space on top border');
+            System.assert(body.contains('padding-bottom:6pt'), 'Should honor w:space on bottom border');
+            System.assert(
+                body.contains('margin-left:18.00pt'),
+                'Should inherit shared left indentation onto group: ' + body
+            );
+            System.assertEquals(
+                4,
+                body.countMatches('text-align:center'),
+                'All lines including style-only ones should inherit center alignment'
+            );
+        } finally {
+            DocGenHtmlRenderer.stylesXml = null;
+        }
+    }
+
+    @IsTest
+    static void testParagraphStyleBasedOnInheritanceAndInlineOverride() {
+        DocGenHtmlRenderer.stylesXml =
+            '<?xml version="1.0" encoding="UTF-8"?>' +
+            '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+            '<w:style w:type="paragraph" w:styleId="BaseBox">' +
+            '<w:pPr><w:shd w:val="clear" w:fill="EEEEEE"/><w:ind w:left="720"/><w:jc w:val="center"/></w:pPr>' +
+            '<w:rPr><w:color w:val="222222"/></w:rPr>' +
+            '</w:style>' +
+            '<w:style w:type="paragraph" w:styleId="ChildBox">' +
+            '<w:basedOn w:val="BaseBox"/>' +
+            '<w:pPr><w:shd w:val="clear" w:fill="CCE5FF"/></w:pPr>' +
+            '</w:style>' +
+            '</w:styles>';
+        try {
+            String xml =
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+                '<w:p><w:pPr><w:pStyle w:val="ChildBox"/></w:pPr><w:r><w:t>Inherited</w:t></w:r></w:p>' +
+                '<w:p><w:pPr><w:pStyle w:val="ChildBox"/><w:jc w:val="left"/><w:shd w:val="clear" w:fill="FFFFFF"/></w:pPr><w:r><w:t>Overridden</w:t></w:r></w:p>' +
+                '<w:p><w:pPr><w:pStyle w:val="ChildBox"/><w:shd w:val="clear" w:fill="auto"/></w:pPr><w:r><w:t>AutoFill</w:t></w:r></w:p>' +
+                '</w:body></w:document>';
+
+            String body = DocGenHtmlRenderer.convertToHtml(xml).substringAfter('<body>');
+            String firstP = body.substringBefore('Inherited</p>');
+            String secondP = body.substringBetween('Inherited</p>', 'Overridden</p>');
+            String thirdP = body.substringAfter('Overridden</p>');
+
+            System.assert(
+                firstP.contains('background-color:#CCE5FF'),
+                'Child style fill should override parent style fill'
+            );
+            System.assert(firstP.contains('text-align:center'), 'Child style should inherit parent alignment');
+            System.assert(
+                firstP.contains('margin-left:36.00pt'),
+                'Child style should inherit parent indentation: ' + firstP
+            );
+            System.assert(firstP.contains('color:#222222'), 'Child style should inherit parent text color');
+
+            System.assert(
+                secondP.contains('text-align:left') && !secondP.contains('text-align:center'),
+                'Inline jc should override style jc'
+            );
+            System.assert(
+                secondP.contains('background-color:#FFFFFF') && !secondP.contains('#CCE5FF'),
+                'Inline shd should override style shd'
+            );
+            System.assert(!thirdP.contains('background-color:'), 'Inline auto shd should suppress style shading');
+        } finally {
+            DocGenHtmlRenderer.stylesXml = null;
+        }
+    }
+
+    @IsTest
+    static void issue700_sameParagraphTextAndInlinePicturePreservedWithStyledTextbox() {
+        String inlineSrc = '/sfc/servlet.shepherd/version/download/068000000000010AAA';
+        String ctrlSrc = '/sfc/servlet.shepherd/version/download/068000000000020AAA';
+        String xml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+            'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+            'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" ' +
+            'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" ' +
+            'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">' +
+            '<w:body>' +
+            '<w:p><w:r><w:t>Issue 700 Title</w:t></w:r></w:p>' +
+            '<w:p>' +
+            '<w:r><w:t xml:space="preserve">Before </w:t></w:r>' +
+            '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor>' +
+            '<wp:positionH relativeFrom="column"><wp:posOffset>2743200</wp:posOffset></wp:positionH>' +
+            '<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>' +
+            '<wp:extent cx="1828800" cy="685800"/>' +
+            '<wps:wsp>' +
+            '<wps:spPr><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill>' +
+            '<a:ln w="12700"><a:solidFill><a:srgbClr val="666666"/></a:solidFill></a:ln></wps:spPr>' +
+            '<wps:txbx><w:txbxContent><w:p><w:r><w:t>IN BOX</w:t></w:r></w:p>' +
+            '<w:p><w:r><w:t>Name: Alice</w:t></w:r></w:p></w:txbxContent></wps:txbx>' +
+            '<wps:bodyPr lIns="91440" tIns="45720" rIns="91440" bIns="45720"/>' +
+            '</wps:wsp></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape fillcolor="#D9D9D9">' +
+            '<v:textbox><w:txbxContent><w:p><w:r><w:t>Fallback</w:t></w:r></w:p></w:txbxContent></v:textbox>' +
+            '</v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>' +
+            '<w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData><pic:pic>' +
+            '<pic:blipFill><a:blip r:embed="rIdInline"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>' +
+            '</wp:inline></w:drawing></w:r>' +
+            '</w:p>' +
+            '<w:p><w:r><w:t>Control picture:</w:t></w:r></w:p>' +
+            '<w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData><pic:pic>' +
+            '<pic:blipFill><a:blip r:embed="rIdCtrl"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>' +
+            '</wp:inline></w:drawing></w:r></w:p>' +
+            '</w:body></w:document>';
+
+        String body = DocGenHtmlRenderer.convertToHtml(
+                xml,
+                new Map<String, String>{ 'rIdInline' => inlineSrc, 'rIdCtrl' => ctrlSrc }
+            )
+            .substringAfter('<body>');
+
+        System.assert(body.contains('Before '), 'Preserve text sharing paragraph with textbox: ' + body);
+        System.assert(body.contains(inlineSrc), 'Preserve inline picture sharing paragraph with textbox: ' + body);
+        System.assert(body.contains(ctrlSrc), 'Preserve control picture in separate paragraph');
+        System.assert(body.contains('IN BOX') && body.contains('Name: Alice'), 'Preserve textbox content');
+        System.assert(body.contains('background-color:#D9D9D9'), 'Preserve textbox fill color: ' + body);
+        System.assert(body.contains('border:1.00pt solid #666666'), 'Preserve textbox border: ' + body);
+        System.assert(body.contains('padding:3.6pt 7.2pt 3.6pt 7.2pt'), 'Preserve textbox insets padding: ' + body);
+        System.assert(body.contains('position:relative;'), 'Anchor paragraph-relative textbox inside flow container');
+        System.assert(body.contains('position:absolute;'), 'Paragraph-relative textbox should not use fixed page top');
+        System.assert(
+            body.indexOf('docgen-txbx-anchor') > body.indexOf('Issue 700 Title'),
+            'Flow anchor must stay after title so it does not overlap title'
+        );
+        System.assert(!body.contains('Fallback'), 'Do not leak fallback branch');
+        System.assert(!body.contains('__DGTXBX_'), 'Resolve all textbox markers');
+    }
+
+    @IsTest
+    static void issue700_pageAnchoredTextboxKeepsFixedPositionAndNoFillSafety() {
+        String xml =
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+            'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+            'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" ' +
+            'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">' +
+            '<w:body>' +
+            '<w:p>' +
+            '<w:r><w:t>Page label</w:t></w:r>' +
+            '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor>' +
+            '<wp:positionH relativeFrom="page"><wp:posOffset>914400</wp:posOffset></wp:positionH>' +
+            '<wp:positionV relativeFrom="page"><wp:posOffset>914400</wp:posOffset></wp:positionV>' +
+            '<wp:extent cx="1828800" cy="457200"/>' +
+            '<wps:wsp>' +
+            '<wps:spPr><a:noFill/><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr>' +
+            '<wps:txbx><w:txbxContent><w:p><w:r><w:t>Page Box</w:t></w:r></w:p></w:txbxContent></wps:txbx>' +
+            '<wps:bodyPr/></wps:wsp></wp:anchor></w:drawing></mc:Choice></mc:AlternateContent></w:r>' +
+            '</w:p>' +
+            '</w:body></w:document>';
+
+        String body = DocGenHtmlRenderer.convertToHtml(xml).substringAfter('<body>');
+        System.assert(body.contains('Page label'), 'Keep paragraph text alongside page-anchored textbox');
+        System.assert(body.contains('Page Box'), 'Keep page-anchored textbox content');
+        System.assert(body.contains('position:fixed;'), 'Page-anchored textbox should retain fixed positioning');
+        System.assert(body.contains('border:1.00pt solid #000000'), 'Border color should still apply');
+        System.assert(
+            !body.contains('background-color:#000000'),
+            'a:noFill must not pick up border a:ln solidFill color: ' + body
+        );
+    }
+
+    // #751 — Blob.toPdf knows no named family, so the generic after the Word font name
+    // decides the face. Serif Word fonts must fall back to serif, not sans-serif.
+    private static String issue751Doc(String paragraphs) {
+        return '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            paragraphs +
+            '</w:body></w:document>';
+    }
+
+    private static String issue751Styles(String docDefaultRPr, String normalRPr, String extraStyles) {
+        return '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+            (docDefaultRPr == null
+                ? ''
+                : '<w:docDefaults><w:rPrDefault><w:rPr>' + docDefaultRPr + '</w:rPr></w:rPrDefault></w:docDefaults>') +
+            '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>' +
+            (normalRPr == null ? '' : '<w:rPr>' + normalRPr + '</w:rPr>') +
+            '</w:style>' +
+            (extraStyles == null ? '' : extraStyles) +
+            '</w:styles>';
+    }
+
+    @IsTest
+    static void issue751_runSerifFontFallsBackToSerif() {
+        String html = DocGenHtmlRenderer.convertToHtml(
+            issue751Doc(
+                '<w:p><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/>' +
+                '<w:sz w:val="28"/></w:rPr><w:t>Serif text</w:t></w:r></w:p>'
+            )
+        );
+        System.assert(
+            html.contains('font-family:\'Times New Roman\',Times,serif'),
+            'Times New Roman must fall back to serif: ' + html
+        );
+        System.assert(!html.contains('\'Times New Roman\',sans-serif'), 'No sans-serif fallback for a serif font');
+        System.assert(html.contains('font-size:14'), 'Explicit run size is unchanged');
+    }
+
+    @IsTest
+    static void issue751_runSansFontKeepsSansFallback() {
+        String html = DocGenHtmlRenderer.convertToHtml(
+            issue751Doc('<w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri"/></w:rPr><w:t>Sans text</w:t></w:r></w:p>')
+        );
+        System.assert(html.contains('font-family:\'Calibri\',sans-serif'), 'Non-serif fonts keep sans-serif: ' + html);
+    }
+
+    @IsTest
+    static void issue751_wordFontFallbackClassifiesFonts() {
+        System.assertEquals('Times,serif', DocGenHtmlRenderer.wordFontFallback('Georgia'));
+        System.assertEquals('Times,serif', DocGenHtmlRenderer.wordFontFallback(' garamond '), 'Trim and ignore case');
+        System.assertEquals('Times,serif', DocGenHtmlRenderer.wordFontFallback('Book Antiqua'));
+        System.assertEquals('sans-serif', DocGenHtmlRenderer.wordFontFallback('Arial'));
+        System.assertEquals('sans-serif', DocGenHtmlRenderer.wordFontFallback(null));
+    }
+
+    @IsTest
+    static void issue751_paragraphStyleSerifFontFallsBackToSerif() {
+        DocGenHtmlRenderer.stylesXml = issue751Styles(
+            null,
+            null,
+            '<w:style w:type="paragraph" w:styleId="LegalBody"><w:name w:val="Legal Body"/>' +
+            '<w:rPr><w:rFonts w:ascii="Cambria" w:hAnsi="Cambria"/></w:rPr></w:style>'
+        );
+        String html = DocGenHtmlRenderer.convertToHtml(
+            issue751Doc('<w:p><w:pPr><w:pStyle w:val="LegalBody"/></w:pPr><w:r><w:t>Styled</w:t></w:r></w:p>')
+        );
+        System.assert(
+            html.contains('font-family:\'Cambria\',Times,serif'),
+            'Paragraph-style serif font must fall back to serif: ' + html
+        );
+    }
+
+    @IsTest
+    static void issue751_docDefaultsFlowIntoBody() {
+        DocGenHtmlRenderer.stylesXml = issue751Styles(
+            '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="28"/>',
+            null,
+            null
+        );
+        String html = DocGenHtmlRenderer.convertToHtml(
+            issue751Doc('<w:p><w:r><w:t>Inherits the document default</w:t></w:r></w:p>')
+        );
+        System.assert(
+            html.contains('body { margin: 0; font-family: \'Times New Roman\', Times,serif; font-size: 14'),
+            'Body must carry the document default font and size: ' + html
+        );
+    }
+
+    @IsTest
+    static void issue751_normalStyleOverridesDocDefaults() {
+        DocGenHtmlRenderer.stylesXml = issue751Styles(
+            '<w:rFonts w:ascii="Times New Roman"/><w:sz w:val="28"/>',
+            '<w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/>',
+            null
+        );
+        String html = DocGenHtmlRenderer.convertToHtml(issue751Doc('<w:p><w:r><w:t>Normal wins</w:t></w:r></w:p>'));
+        System.assert(
+            html.contains('font-family: \'Calibri\', sans-serif; font-size: 11') && !html.contains('Times New Roman'),
+            'Normal style overrides docDefaults, as in Word: ' + html
+        );
+    }
+
+    @IsTest
+    static void issue751_noDocDefaultsKeepsArialBody() {
+        DocGenHtmlRenderer.stylesXml = issue751Styles(
+            '<w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/>',
+            null,
+            null
+        );
+        String html = DocGenHtmlRenderer.convertToHtml(issue751Doc('<w:p><w:r><w:t>Theme font</w:t></w:r></w:p>'));
+        System.assert(
+            html.contains('font-family: Arial, sans-serif; font-size: 11pt;'),
+            'Theme-only defaults keep the Arial 11pt body: ' + html
+        );
+
+        DocGenHtmlRenderer.stylesXml = null;
+        html = DocGenHtmlRenderer.convertToHtml(issue751Doc('<w:p><w:r><w:t>No styles</w:t></w:r></w:p>'));
+        System.assert(
+            html.contains('font-family: Arial, sans-serif; font-size: 11pt;'),
+            'No styles.xml keeps the Arial 11pt body: ' + html
+        );
+    }
+
+    @IsTest
+    static void issue751_rtlDocumentKeepsArialUnicodeBody() {
+        DocGenHtmlRenderer.stylesXml =
+            '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+            '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman"/><w:sz w:val="24"/>' +
+            '</w:rPr></w:rPrDefault></w:docDefaults>' +
+            '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>' +
+            '<w:pPr><w:bidi/></w:pPr></w:style></w:styles>';
+        String html = DocGenHtmlRenderer.convertToHtml(issue751Doc('<w:p><w:r><w:t>RTL body</w:t></w:r></w:p>'));
+        System.assert(
+            html.contains('font-family: \'Arial Unicode MS\', Arial, sans-serif; font-size: 12'),
+            'RTL keeps Arial Unicode MS for glyphs but takes the default size: ' + html
+        );
+    }
+
+    // ---- #762: whole-body scans in the Word -> PDF glyph pass ----
+
+    /** `rowCount` table rows of about 180 characters, with `marker` once per 1,000 rows. */
+    private static String statementRows(Integer rowCount, String marker) {
+        String row =
+            '<tr><td style="padding:3px 6px;border-bottom:1px solid #dddddd">Statementline 00042</td>' +
+            '<td>Senior Accounts Payable Lead</td><td>Monthly service charge and adjustments</td></tr>\n';
+        List<String> rows = new List<String>();
+        for (Integer i = 0; i < rowCount; i++) {
+            rows.add(row);
+            if (marker != null && Math.mod(i, 1000) == 500) {
+                rows.add(marker);
+            }
+        }
+        return String.join(rows, '');
+    }
+
+    @IsTest
+    static void glyphPassFinishesOnALargeBodyWithAnAmpersand() {
+        // Any `&` sent the whole body through a numeric-entity regex, and Apex stops a regex
+        // that reads about a megabyte with an uncatchable "Regex too complicated".
+        String body = statementRows(7500, '<p>R&amp;D &#65; &#38; end</p>');
+        Assert.isTrue(body.length() > 1300000, 'the body is past the regex limit: ' + body.length());
+
+        Test.startTest();
+        String out = DocGenHtmlRenderer.wrapNonLatinGlyphs(body);
+        Test.stopTest();
+
+        Assert.areEqual(body, out, 'references the base fonts draw are left alone');
+    }
+
+    @IsTest
+    static void glyphPassKeepsItsEntityMatchingRules() {
+        String out = DocGenHtmlRenderer.wrapNonLatinGlyphs(
+            '<p>&#8377;5 | &#x4E2D; | &#x4e2d; | &#20013; | &#65; | &#x; | &#X41; | &#12345 | &#&#8377;; | &amp;#8377;</p>'
+        );
+        String zhong = 'sans-serif;">' + String.fromCharArray(new List<Integer>{ 20013 }) + '</span>';
+        Assert.areEqual(2, out.countMatches('u20b9.png'), 'the decimal rupee and the one after a stray "&#"');
+        Assert.isTrue(out.contains('&amp;#8377;'), 'an escaped reference is text, not a rupee');
+        Assert.areEqual(3, out.countMatches(zhong), 'upper- and lower-case hex and decimal CJK are decoded');
+        Assert.isTrue(out.contains('| &#65; | &#x; | &#X41; | &#12345 |'), 'the rest is not a reference to decode');
+        Assert.isTrue(out.contains('&#<'), 'the stray "&#" before a reference stays');
+    }
+
+    @IsTest
+    static void glyphPassStaysLinearWithNonLatinText() {
+        // One letter outside the base fonts sent every character through a loop that appended
+        // one character at a time: about 12 s of CPU at 500 KB.
+        String kovac = 'Kova' + String.fromCharArray(new List<Integer>{ 269 });
+        String body = statementRows(3000, '<p>' + kovac + '</p>');
+
+        Test.startTest();
+        Integer cpuBefore = Limits.getCpuTime();
+        String out = DocGenHtmlRenderer.wrapNonLatinGlyphs(body);
+        Integer cpu = Limits.getCpuTime() - cpuBefore;
+        Test.stopTest();
+
+        String wrapped =
+            'Kova<span style="font-family:\'Arial Unicode MS\', sans-serif;">' +
+            kovac.right(1) +
+            '</span>';
+        Assert.areEqual(3, out.countMatches(wrapped), 'each non-Latin letter is in a Unicode-font run');
+        Assert.areEqual(3000, out.countMatches('Statementline 00042'), 'every row is copied');
+        Assert.isTrue(cpu < 8000, 'the pass is linear in the body size; it took ' + cpu + ' ms');
+    }
+
+    @IsTest
+    static void convertToHtmlHandlesAWordBodyWithAnAmpersandAndNonLatinText() {
+        // The Word -> PDF entry point, end to end, at a size a test can afford.
+        String text = 'Statementline 00042 Senior Accounts Payable Lead Monthly service charge and adjustments. ';
+        List<String> ps = new List<String>();
+        for (Integer i = 0; i < 400; i++) {
+            String t = i == 200 ? 'R&amp;D Kova' + String.fromCharArray(new List<Integer>{ 269 }) + ' ' + text : text;
+            ps.add('<w:p><w:r><w:t xml:space="preserve">' + t + '</w:t></w:r></w:p>');
+        }
+        String xml =
+            '<?xml version="1.0" encoding="UTF-8"?>' +
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            String.join(ps, '') +
+            '</w:body></w:document>';
+
+        Test.startTest();
+        String html = DocGenHtmlRenderer.convertToHtml(xml);
+        Test.stopTest();
+
+        Assert.areEqual(400, html.countMatches('Statementline 00042'), 'every paragraph is rendered');
+        Assert.isTrue(html.contains('R&amp;D'), 'the ampersand is kept');
+        Assert.isTrue(
+            html.contains('Kova<span style="font-family:\'Arial Unicode MS\', sans-serif;">'),
+            'the non-Latin letter is in a Unicode-font run'
+        );
+    }
 }

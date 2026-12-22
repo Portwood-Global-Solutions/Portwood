@@ -42,6 +42,13 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     @TestVisible
     public static Map<String, Object> reservedMergeData;
 
+    // #707 — per-request supplemental merge values (from Flow's Additional Merge Data
+    // (JSON) input), nested under 'Input' ({Input.X} / {~Tag}{Input.X}{/Tag}) during
+    // a single mergeTemplate() call so Flow inputs supplement queried fields without
+    // replacing them. Cleared after consumption and in DocGenFlowAction.finally.
+    @TestVisible
+    public static Map<String, Object> supplementalDataOverride;
+
     // Root-anchor {~Label}...{/Label} tags (#439): a loop body has no reach to a
     // sibling relationship on the parent record, since rowContext() swaps the data
     // context to the current row's own map. {~Label} defers its body instead of
@@ -58,6 +65,19 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     // strips any marker left in mixed text, so neither ever reaches the file.
     private static final String XL_NUM_OPEN = String.fromCharArray(new List<Integer>{ 57344 });
     private static final String XL_NUM_CLOSE = String.fromCharArray(new List<Integer>{ 57345 });
+    // #731: an unformatted Date/Datetime or Checkbox merge value in a worksheet cell is
+    // wrapped as OPEN kind SEP value SEP display CLOSE (U+E002/U+E003/U+E004).
+    // finalizeExcelTypedCells writes a real date serial or boolean when the value is
+    // the cell's whole content (dates only in date-formatted cells), and the original
+    // display text everywhere else, so the markers never reach the file.
+    private static final String XL_TYPED_OPEN = String.fromCharArray(new List<Integer>{ 57346 });
+    private static final String XL_TYPED_SEP = String.fromCharArray(new List<Integer>{ 57347 });
+    private static final String XL_TYPED_CLOSE = String.fromCharArray(new List<Integer>{ 57348 });
+    // #731: cellXfs indexes whose number format is a date/time format, from the
+    // workbook's styles.xml. Set only while mergeTemplate merges worksheets; null
+    // means no date-styled cells are known, so dates stay text.
+    @TestVisible
+    private static Set<Integer> excelDateStyleIndexes;
     private static Map<String, Object> rootDataContext;
     private static Integer rootTagMarkerSeq = 0;
     private static final Integer ROOT_TAG_JOB_LIMIT = 100;
@@ -400,7 +420,33 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     // Compacted worksheets leave headroom for the current sheet, archive and file save.
     private static final Integer EXPANDED_ASYNC_HEAP_BYTES = 25000000;
     private static final Decimal ASYNC_EXCEL_MEMORY_RATIO = 0.80;
+    // Extra copies of a worksheet renumberExcelRows holds at its peak (#728). Apex
+    // strings cost one heap byte per character.
+    private static final Long ASYNC_EXCEL_RENUMBER_COPIES = 2;
     private static Boolean compactingExcelSheets = false;
+
+    // Giant-query Office assembly (Excel / PowerPoint), set only for the length of
+    // generateOfficePartsGiantQuery. mergeTemplate lifts the giant loop's row out of
+    // the merge and leaves GIANT_LOOP_PLACEHOLDER; the browser renders the rows.
+    private static final String GIANT_LOOP_PLACEHOLDER = '<!--DOCGEN_GIANT_LOOP_PLACEHOLDER-->';
+    // Excel only: where the loop row stood, between the merge pass and renumbering.
+    private static final String GIANT_EXCEL_ROW_MARKER = '<!--DOCGEN_GIANT_EXCEL_ROWS-->';
+    // Excel only: attribute on the stand-in rows renumbering sees (see expandGiantExcelStubs).
+    private static final String GIANT_EXCEL_STUB_ATTR = ' dgGiantStub="1"';
+    private static final Integer EXCEL_MAX_ROWS = 1048576;
+    private static String giantOfficeRelationship;
+    private static Integer giantOfficeRowCount;
+    private static GiantOfficeCapture giantOfficeCapture;
+
+    /** The giant loop row lifted out of one worksheet or slide. */
+    private class GiantOfficeCapture {
+        String entryName;
+        String bodyXml; // the row, loop tags removed; Excel: renumbered as the first output row
+        Integer declaredRow; // Excel: the row's r attribute in the template
+        Integer startRow; // Excel: output row of the first record
+        Map<String, ExcelSharedFormula> sharedMasters = new Map<String, ExcelSharedFormula>();
+    }
+
     // @TestVisible hook — tests set this to force checkHeapPressure into the pressure branch
     @TestVisible
     private static Boolean forceHeapPressureForTest = false;
@@ -686,6 +732,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         Map<String, String> imageUrlByRelId; // relId → absolute URL (for PDF rendering via Blob.toPdf)
         String templateType;
         String outputFormat;
+        String savedOutputFormat; // #718 — the template's own format, before any caller override
         String docTitle;
         String pageOrientation; // 'Landscape' routes through DocGenPdfRenderer VF page; otherwise Blob.toPdf portrait
         String pageSize; // 1.68 — Letter / Legal / A4
@@ -755,6 +802,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         String base64File = (String) dataMap.get('templateFile');
         Object dataObj = dataMap.get('data');
         String outputFormat = (String) dataMap.get('outputFormat');
+        String savedOutputFormat = outputFormat;
         String templateType = (String) dataMap.get('templateType');
 
         // A Canvas template's body IS an HTML document — the canvas editor is an
@@ -802,13 +850,31 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             reservedMergeData = null;
         }
 
+        // #707 — inject supplemental Flow inputs under the reserved 'Input' key so
+        // {Input.X} supplements queried fields and child loops without overwriting them.
+        // Clear the static BEFORE validation so a conflict never leaks to the next call.
+        if (supplementalDataOverride != null) {
+            Map<String, Object> inputValues = supplementalDataOverride;
+            supplementalDataOverride = null;
+            injectSupplementalInput(recordDataMap, inputValues);
+        }
+
         MergeResult mr = new MergeResult();
         mr.templateType = templateType;
         mr.outputFormat = outputFormat;
+        mr.savedOutputFormat = savedOutputFormat;
         mr.pageOrientation = (String) dataMap.get('pageOrientation');
         mr.pageSize = (String) dataMap.get('pageSize');
         mr.pageMargins = (String) dataMap.get('pageMargins');
         mr.customMargins = (String) dataMap.get('customMargins');
+
+        // #718 — HTML output is the merged .html file itself, which only an
+        // HTML-backed template has. A Word, Excel, PowerPoint or fillable-PDF
+        // template whose format says HTML (a data load, an import, an override)
+        // stops here by name instead of falling into a path that builds something else.
+        if (outputFormat == 'HTML' && templateType != 'HTML') {
+            throw new DocGenException(HTML_OUTPUT_TYPES_MESSAGE);
+        }
 
         // PDF template type: fill an existing AcroForm PDF directly. This path
         // does not render HTML and does not unzip/repack Office documents.
@@ -830,10 +896,13 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
 
         // HTML template type (v1.61+): no ZIP, no DOCX XML — raw HTML body with
         // merge-tag substitution + header/footer fields wrapped via @page CSS
-        // running elements. Output is always PDF via Blob.toPdf().
+        // running elements. Output is PDF via Blob.toPdf(), or (#718) the merged
+        // HTML itself when the format is HTML. Either way the merge runs in PDF
+        // mode, so images stay relative CV URLs and no blob is loaded.
         if (templateType == 'HTML') {
             currentTemplateType = 'HTML';
             currentOutputFormat = 'PDF';
+            mr.outputFormat = outputFormat == 'HTML' ? 'HTML' : 'PDF';
             return mergeHtmlTemplate(
                 mr,
                 templateId,
@@ -928,6 +997,9 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 if (templateType == 'Word' || templateType == 'PowerPoint') {
                     xml = mergeRunsInTags(xml);
                 }
+                if (templateType == 'PowerPoint') {
+                    xml = captureGiantOfficeLoop(xml, name, 'a:tr');
+                }
                 xml = processXml(xml, recordDataMap);
                 mr.processedXmlEntries.put(name, xml);
                 if (name == 'word/document.xml') {
@@ -950,36 +1022,50 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             }
             List<String> sharedStrings = parseSharedStrings(excelSharedStringsXml);
             Map<String, ExcelRowMap> movedSheets = new Map<String, ExcelRowMap>();
-            for (String sheetName : pendingExcelSheets.keySet()) {
-                String xml = pendingExcelSheets.get(sheetName);
-                xml = inlineSharedStrings(xml, sharedStrings);
-                currentEntryName = sheetName;
-                Boolean previousCompaction = compactingExcelSheets;
-                compactingExcelSheets = compactAsyncExcel;
-                try {
-                    xml = processXml(xml, recordDataMap);
-                } finally {
-                    compactingExcelSheets = previousCompaction;
+            // #731: which cell styles are date formats, so a merged date can become a real date.
+            Blob stylesPart = mr.passthroughEntries.get('xl/styles.xml');
+            excelDateStyleIndexes = parseExcelDateStyleIndexes(stylesPart == null ? null : stylesPart.toString());
+            stylesPart = null;
+            try {
+                for (String sheetName : pendingExcelSheets.keySet()) {
+                    String xml = pendingExcelSheets.get(sheetName);
+                    xml = inlineSharedStrings(xml, sharedStrings);
+                    xml = captureGiantOfficeLoop(xml, sheetName, 'row');
+                    currentEntryName = sheetName;
+                    Boolean previousCompaction = compactingExcelSheets;
+                    compactingExcelSheets = compactAsyncExcel;
+                    try {
+                        xml = processXml(xml, recordDataMap);
+                    } finally {
+                        compactingExcelSheets = previousCompaction;
+                    }
+                    xml = expandGiantExcelStubs(xml, sheetName);
+                    if (compactAsyncExcel) {
+                        checkAsyncExcelRenumberMemory(xml);
+                    }
+                    // Loop expansion clones <row> elements with duplicate indices/refs;
+                    // reassign them so Excel doesn't flag the sheet as corrupt.
+                    List<ExcelRowMap> sheetRowMap = new List<ExcelRowMap>();
+                    xml = renumberExcelRows(xml, sheetRowMap);
+                    xml = finishGiantExcelLoop(xml, sheetName, sheetRowMap);
+                    if (!sheetRowMap.isEmpty()) {
+                        movedSheets.put(sheetName, sheetRowMap[0]);
+                    }
+                    if (compactAsyncExcel) {
+                        checkAsyncExcelMemory();
+                        // Keep only the compressed worksheet between merge passes. The
+                        // final writer still materializes each sheet, after the merge data
+                        // and expanded worksheet strings have gone out of scope.
+                        Compression.ZipWriter sheetArchive = new Compression.ZipWriter();
+                        sheetArchive.addEntry(sheetName, Blob.valueOf(xml));
+                        mr.compactedExcelSheets.put(sheetName, sheetArchive.getArchive());
+                        xml = null;
+                    } else {
+                        mr.processedXmlEntries.put(sheetName, xml);
+                    }
                 }
-                // Loop expansion clones <row> elements with duplicate indices/refs;
-                // reassign them so Excel doesn't flag the sheet as corrupt.
-                List<ExcelRowMap> sheetRowMap = new List<ExcelRowMap>();
-                xml = renumberExcelRows(xml, sheetRowMap);
-                if (!sheetRowMap.isEmpty()) {
-                    movedSheets.put(sheetName, sheetRowMap[0]);
-                }
-                if (compactAsyncExcel) {
-                    checkAsyncExcelMemory();
-                    // Keep only the compressed worksheet between merge passes. The
-                    // final writer still materializes each sheet, after the merge data
-                    // and expanded worksheet strings have gone out of scope.
-                    Compression.ZipWriter sheetArchive = new Compression.ZipWriter();
-                    sheetArchive.addEntry(sheetName, Blob.valueOf(xml));
-                    mr.compactedExcelSheets.put(sheetName, sheetArchive.getArchive());
-                    xml = null;
-                } else {
-                    mr.processedXmlEntries.put(sheetName, xml);
-                }
+            } finally {
+                excelDateStyleIndexes = null;
             }
             // Defined names (print area) and tables follow loop-expanded sheets.
             if (!movedSheets.isEmpty()) {
@@ -1417,6 +1503,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     ) {
         validateOutputFormatOverride(templateId, outputFormatOverride);
         MergeResult mr = mergeTemplate(templateId, recordId, resolvedImages, outputFormatOverride);
+        assertNotHtmlOutput(mr);
 
         Blob resultBlob;
         if (mr.outputFormat == 'PDF' && mr.templateType == 'PDF') {
@@ -1457,6 +1544,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
      *   - PowerPoint / Excel templates cannot render to PDF (Blob.toPdf only handles Word / HTML source).
      *   - Native Office overrides must match the template type; this engine does
      *     not convert XLSX <-> DOCX <-> PPTX.
+     *   - 'HTML' (#718) only for HTML and Canvas templates.
      *   - Override values must be one of: 'PDF', 'Word', 'Excel', 'PowerPoint', 'HTML'.
      * Throws DocGenException on violation.
      */
@@ -1500,6 +1588,9 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         }
         if (t.Type__c == 'PDF' && outputFormatOverride != 'PDF') {
             throw new DocGenException('PDF AcroForm templates can only output PDF.');
+        }
+        if (outputFormatOverride == 'HTML' && !isHtmlBacked(t.Type__c)) {
+            throw new DocGenException(HTML_OUTPUT_TYPES_MESSAGE);
         }
         if (
             (outputFormatOverride == 'Word' ||
@@ -1782,6 +1873,254 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     }
 
     /**
+     * Giant Query parts for Excel and PowerPoint, the counterpart of
+     * generateDocumentPartsGiantQuery (Word). The template merges as usual,
+     * except that the row holding {#giantRelationshipName} (a worksheet <row>,
+     * or a slide table <a:tr>) is lifted out and replaced with a placeholder.
+     * The browser pages through the child records, renders one row per record
+     * from giantLoopBodyXml and injects them at the placeholder, so the record
+     * rows never pass through Apex heap.
+     *
+     * Excel: rows below the loop, totals formulas, merged cells, tables, defined
+     * names, print areas and the sheet dimension must account for every record
+     * row. The loop row is stood in for by rowCount one-tag rows while the
+     * existing renumbering runs, so all of that moves exactly as it does for a
+     * real merge of rowCount records. giantLoopBodyXml is then the first output
+     * row (row giantStartRow), formulas already remapped; record k is that row
+     * filled down k rows.
+     *
+     * @param rowCount Number of records the client will render (Excel only)
+     * @return generateDocumentParts' map plus placeholder, giantEntryName,
+     *         giantLoopBodyXml and, for Excel, giantStartRow and giantRowCount
+     */
+    public static Map<String, Object> generateOfficePartsGiantQuery(
+        Id templateId,
+        Id recordId,
+        String giantRelationshipName,
+        Integer rowCount
+    ) {
+        if (String.isBlank(giantRelationshipName)) {
+            throw new DocGenException('A relationship name is required for large-dataset generation.');
+        }
+        Integer rows = (rowCount == null || rowCount < 1) ? 1 : rowCount;
+        if (rows > EXCEL_MAX_ROWS) {
+            throw new DocGenException(
+                rows + ' records is more than an Excel worksheet can hold (' + EXCEL_MAX_ROWS + ' rows).'
+            );
+        }
+        giantOfficeRelationship = giantRelationshipName;
+        giantOfficeRowCount = rows;
+        giantOfficeCapture = null;
+        // The browser renders this relationship's rows, so don't load them here: at
+        // 12,000 rows that read was most of the call's CPU time and heap. Tags outside
+        // the loop still resolve: {Rel.totalSize} and {COUNT:Rel} from rowCount,
+        // {SUM/AVG/MIN/MAX:Rel.Field} from a one-field query (see resolveAggregate).
+        DocGenDataRetriever.deferChildRelationship(giantRelationshipName, rows);
+        try {
+            Map<String, Object> parts = generateDocumentParts(templateId, recordId);
+            String templateType = (String) parts.get('templateType');
+            if (templateType != 'Excel' && templateType != 'PowerPoint') {
+                throw new DocGenException(
+                    'Large-dataset Office generation supports Excel and PowerPoint templates only.'
+                );
+            }
+            GiantOfficeCapture cap = giantOfficeCapture;
+            Map<String, String> allXmlParts = (Map<String, String>) parts.get('allXmlParts');
+            String entryXml = (cap == null || allXmlParts == null) ? null : allXmlParts.get(cap.entryName);
+            if (cap == null || entryXml == null || !entryXml.contains(GIANT_LOOP_PLACEHOLDER)) {
+                String fix = templateType == 'Excel'
+                    ? 'Put {#' +
+                      giantRelationshipName +
+                      '} and {/' +
+                      giantRelationshipName +
+                      '} in the same worksheet row (for example its first and last cell), with no other loop in that row.'
+                    : 'Make sure the slides contain a matching {#' +
+                      giantRelationshipName +
+                      '} … {/' +
+                      giantRelationshipName +
+                      '} pair.';
+                throw new DocGenException(
+                    'This record has too many ' +
+                        giantRelationshipName +
+                        ' records to generate in one pass, and the template\'s {#' +
+                        giantRelationshipName +
+                        '} loop could not be split into chunks. ' +
+                        fix
+                );
+            }
+            if (templateType == 'Excel' && cap.startRow + rows - 1 > EXCEL_MAX_ROWS) {
+                throw new DocGenException(
+                    rows +
+                        ' records starting at row ' +
+                        cap.startRow +
+                        ' would pass the last row an Excel worksheet can hold (' +
+                        EXCEL_MAX_ROWS +
+                        ').'
+                );
+            }
+            parts.put('placeholder', GIANT_LOOP_PLACEHOLDER);
+            parts.put('giantEntryName', cap.entryName);
+            parts.put('giantLoopBodyXml', cap.bodyXml);
+            parts.put('giantStartRow', cap.startRow);
+            parts.put('giantRowCount', rows);
+            return parts;
+        } finally {
+            giantOfficeRelationship = null;
+            giantOfficeRowCount = null;
+            giantOfficeCapture = null;
+            DocGenDataRetriever.clearDeferredChildRelationship();
+        }
+    }
+
+    /**
+     * Giant-query Office mode only: lifts the first row (containerTag 'row' for a
+     * worksheet, 'a:tr' for a slide table) that holds the whole
+     * {#giantOfficeRelationship}...{/…} section out of xml, keeping it, loop tags
+     * removed, as the row the browser renders per record. Excel gets
+     * GIANT_EXCEL_ROW_MARKER in its place, PowerPoint the final placeholder.
+     * Returns xml unchanged outside giant mode, once a row has been captured, or
+     * when the section does not sit alone in one row.
+     */
+    private static String captureGiantOfficeLoop(String xml, String entryName, String containerTag) {
+        if (giantOfficeRelationship == null || giantOfficeCapture != null || String.isBlank(xml)) {
+            return xml;
+        }
+        String rel = giantOfficeRelationship;
+        String openTag = '{#' + rel + '}';
+        Integer openIdx = xml.indexOf(openTag);
+        if (openIdx == -1) {
+            Integer[] wsHit = findLoopOpenTag(xml, rel);
+            if (wsHit == null) {
+                return xml;
+            }
+            openIdx = wsHit[0];
+            openTag = xml.substring(wsHit[0], wsHit[1]);
+        }
+        Integer sectionEnd = findBalancedEnd(xml, openIdx + openTag.length(), rel);
+        if (sectionEnd == -1) {
+            return xml;
+        }
+        Integer closeTagEnd = xml.indexOf('}', sectionEnd) + 1;
+        String closeTag = xml.substring(sectionEnd, closeTagEnd);
+
+        String closeContainer = '</' + containerTag + '>';
+        Integer rowStart = lastIndexOfTagStart(xml, containerTag, openIdx);
+        Integer rowEnd = rowStart == -1 ? -1 : xml.indexOf(closeContainer, rowStart);
+        Boolean inRow = rowStart != -1 && rowEnd != -1 && rowEnd >= closeTagEnd;
+        if (inRow) {
+            inRow = !xml.substring(rowStart, openIdx).contains(closeContainer);
+        }
+        if (inRow) {
+            // Same rule as the sync row auto-expand: the loop must be the row's only
+            // section, or the row is not a per-record row.
+            String outside =
+                xml.substring(rowStart, openIdx) + xml.substring(closeTagEnd, rowEnd + closeContainer.length());
+            inRow = !(outside.contains('{#') || outside.contains('{^') || outside.contains('{/'));
+        }
+        if (!inRow) {
+            if (containerTag != 'a:tr') {
+                return xml; // a worksheet loop must own its row, or rows can't be numbered
+            }
+            // Slide loop outside a table (e.g. {#Contacts}{Name}, {/Contacts} in a text
+            // box): the sync path repeats the span between the tags, so do the same.
+            GiantOfficeCapture inline = new GiantOfficeCapture();
+            inline.entryName = entryName;
+            inline.bodyXml = xml.substring(openIdx + openTag.length(), sectionEnd);
+            giantOfficeCapture = inline;
+            return xml.substring(0, openIdx) + GIANT_LOOP_PLACEHOLDER + xml.substring(closeTagEnd);
+        }
+        Integer rowFullEnd = rowEnd + closeContainer.length();
+        String body = xml.substring(rowStart, rowFullEnd).replace(openTag, '').replace(closeTag, '');
+
+        GiantOfficeCapture cap = new GiantOfficeCapture();
+        cap.entryName = entryName;
+        String marker;
+        if (containerTag == 'row') {
+            Integer openEnd = xml.indexOf('>', rowStart);
+            String declared = excelAttr(xml.substring(rowStart, openEnd), 'r');
+            if (declared == null || !declared.isNumeric()) {
+                return xml; // no r attribute: nothing to anchor renumbering to
+            }
+            cap.declaredRow = Integer.valueOf(declared);
+            collectGiantSharedMasters(xml, cap.sharedMasters);
+            marker = GIANT_EXCEL_ROW_MARKER;
+        } else {
+            body = stripDrawingMlRowIds(body);
+            marker = GIANT_LOOP_PLACEHOLDER;
+        }
+        cap.bodyXml = body;
+        giantOfficeCapture = cap;
+        return xml.substring(0, rowStart) + marker + xml.substring(rowFullEnd);
+    }
+
+    /** Shared-formula masters of every template row, so a dependent in the loop row can be expanded. */
+    private static void collectGiantSharedMasters(String xml, Map<String, ExcelSharedFormula> masters) {
+        if (!xml.contains('t="shared"')) {
+            return;
+        }
+        Integer cursor = 0;
+        while (true) {
+            Integer rowStart = xml.indexOf('<row', cursor);
+            Integer rowEnd = rowStart == -1 ? -1 : xml.indexOf('</row>', rowStart);
+            if (rowEnd == -1) {
+                return;
+            }
+            String rowXml = xml.substring(rowStart, rowEnd + 6);
+            if (rowXml.contains('t="shared"')) {
+                collectSharedFormulaMasters(rowXml, masters);
+            }
+            cursor = rowEnd + 6;
+        }
+    }
+
+    /**
+     * Giant-query Excel: puts one bare row per record where the loop row stood,
+     * all declaring the template row's index, just as loop expansion clones
+     * would. renumberExcelRows then moves everything below the loop, and extends
+     * totals, merges, tables and defined names, exactly as for a real merge.
+     */
+    private static String expandGiantExcelStubs(String xml, String sheetName) {
+        GiantOfficeCapture cap = giantOfficeCapture;
+        if (cap == null || cap.entryName != sheetName || xml == null || !xml.contains(GIANT_EXCEL_ROW_MARKER)) {
+            return xml;
+        }
+        String stub = '<row r="' + cap.declaredRow + '"' + GIANT_EXCEL_STUB_ATTR + '/>';
+        return xml.replace(GIANT_EXCEL_ROW_MARKER, stub.repeat(giantOfficeRowCount));
+    }
+
+    /**
+     * Giant-query Excel, after renumbering: swaps the stand-in rows for the
+     * placeholder and turns the captured loop row into the first output row,
+     * at the stand-ins' first row number with its formulas remapped against the
+     * sheet's final layout.
+     */
+    private static String finishGiantExcelLoop(String xml, String sheetName, List<ExcelRowMap> sheetRowMap) {
+        GiantOfficeCapture cap = giantOfficeCapture;
+        if (cap == null || cap.entryName != sheetName || xml == null) {
+            return xml;
+        }
+        Integer firstAttr = xml.indexOf(GIANT_EXCEL_STUB_ATTR);
+        if (firstAttr == -1) {
+            return xml;
+        }
+        Integer firstStart = xml.lastIndexOf('<row', firstAttr);
+        Integer lastAttr = xml.lastIndexOf(GIANT_EXCEL_STUB_ATTR);
+        Integer lastEnd = xml.indexOf('/>', lastAttr) + 2;
+        String firstRowNumber = excelAttr(xml.substring(firstStart, firstAttr), 'r');
+        cap.startRow = firstRowNumber == null ? cap.declaredRow : Integer.valueOf(firstRowNumber);
+
+        ExcelRowMap rowMap = sheetRowMap.isEmpty() ? new ExcelRowMap() : sheetRowMap[0];
+        String body = cap.bodyXml;
+        if (body.contains('<f')) {
+            body = remapExcelRowFormulas(body, cap.declaredRow, cap.startRow, rowMap, cap.sharedMasters);
+        }
+        body = body.replaceFirst('(<row[^>]*\\br=")\\d+(")', '$1' + cap.startRow + '$2');
+        body = body.replaceAll('(<c[^>]*\\br="[A-Z]+)\\d+(")', '$1' + cap.startRow + '$2');
+        cap.bodyXml = body;
+        return xml.substring(0, firstStart) + GIANT_LOOP_PLACEHOLDER + xml.substring(lastEnd);
+    }
+
+    /**
      * Generates a shell PDF for Giant Query: parent data merged, giant loop removed,
      * rendered to PDF via Blob.toPdf(). Also extracts table properties and header row
      * from the template so fragment PDFs can match the table styling.
@@ -2045,9 +2384,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         }
 
         Map<String, String> pdfImages = buildPdfImageMap(mr, templateId);
-        if (mr.processedXmlEntries.containsKey('word/styles.xml')) {
-            DocGenHtmlRenderer.stylesXml = mr.processedXmlEntries.get('word/styles.xml');
-        }
+        setStylesXml(mr);
         setNumberingXml(mr);
         applyWatermarkOverride(templateId);
         String html = DocGenHtmlRenderer.convertToHtml(combineXmlWithHeadersFooters(mr), pdfImages);
@@ -2535,9 +2872,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
 
                 // Build image map — image CVs were inserted above so SOQL can find them
                 Map<String, String> pdfImages = buildPdfImageMap(htmlMr, templateId);
-                if (htmlMr.processedXmlEntries.containsKey('word/styles.xml')) {
-                    DocGenHtmlRenderer.stylesXml = htmlMr.processedXmlEntries.get('word/styles.xml');
-                }
+                setStylesXml(htmlMr);
                 setNumberingXml(htmlMr);
                 applyWatermarkOverride(templateId);
 
@@ -2978,10 +3313,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             }
 
             Map<String, String> pdfImages = buildPdfImageMap(mr, templateId);
-            // Pass styles.xml to renderer for dynamic table style resolution
-            if (mr.processedXmlEntries != null && mr.processedXmlEntries.containsKey('word/styles.xml')) {
-                DocGenHtmlRenderer.stylesXml = mr.processedXmlEntries.get('word/styles.xml');
-            }
+            setStylesXml(mr);
             setNumberingXml(mr);
             applyWatermarkOverride(templateId);
             String sourceXml = combineXmlWithHeadersFooters(mr);
@@ -3056,6 +3388,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             }
         }
 
+        setStylesXml(mr);
         setNumberingXml(mr);
         applyWatermarkOverride(templateId);
         String sourceXml = combineXmlWithHeadersFooters(mr);
@@ -3095,6 +3428,166 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         };
     }
 
+    // =====================================================================
+    // #718 — HTML output: the merged .html file instead of a PDF
+    //
+    // An HTML or Canvas template whose Output Format is HTML hands the user the
+    // merged document itself, every merge tag resolved, so they can correct it by
+    // hand before making the PDF. Only the record-page runner can deliver that
+    // file. Every path that would save, sign off or bulk-produce a document from
+    // such a template refuses with HTML_OUTPUT_ONLY_MESSAGE rather than quietly
+    // making a PDF the author did not ask for. Callers that ask for a PDF by name
+    // (generatePdfBlob, an explicit 'PDF' override) still get one.
+    // =====================================================================
+
+    public static final String HTML_OUTPUT_ONLY_MESSAGE =
+        'This template is set to HTML output, which can only be downloaded from the record page. ' +
+        'To save it to a record, generate it from a Flow or a button, or run it in bulk, ' +
+        'set the template\'s Output Format to PDF.';
+
+    public static final String HTML_OUTPUT_TYPES_MESSAGE =
+        'Only HTML and Canvas templates can output an .html file. ' +
+        'Choose a different Output Format for this template.';
+
+    /** Refuses a merge whose effective output is the .html file. */
+    private static void assertNotHtmlOutput(MergeResult mr) {
+        if (mr != null && mr.outputFormat == 'HTML') {
+            throw new DocGenException(HTML_OUTPUT_ONLY_MESSAGE);
+        }
+    }
+
+    /**
+     * Bulk entry points check this before a job exists, so a template set to HTML
+     * output fails once at submit instead of once per record inside the batch.
+     */
+    public static void assertTemplateNotHtmlOutput(Id templateId) {
+        if (templateId == null) {
+            return;
+        }
+        DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Output_Format__c' });
+        /* code-analyzer-suppress ApexFlsViolation */
+        List<DocGen_Template__c> tpls = [
+            SELECT Output_Format__c
+            FROM DocGen_Template__c
+            WHERE Id = :templateId
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        if (!tpls.isEmpty() && tpls[0].Output_Format__c == 'HTML') {
+            throw new DocGenException(HTML_OUTPUT_ONLY_MESSAGE);
+        }
+    }
+
+    /**
+     * Merges an HTML or Canvas template set to HTML output and returns the merged
+     * document as text. Same merge as the PDF (same @page CSS, running header and
+     * footer, admin watermark and custom-font CSS), then stops short of Blob.toPdf.
+     * Nothing is saved.
+     *
+     * Image and font URLs are relative on the PDF path because Flying Saucer needs
+     * them that way. A downloaded file has no Salesforce origin to resolve them
+     * against, so on THIS path only they are made absolute to the org's My Domain:
+     * they load in a browser where the user is logged in to Salesforce. The merge
+     * itself is unchanged, so the PDF image pipeline (relative URLs, no VersionData)
+     * is untouched.
+     *
+     * @return Map with keys: html (String), title (String)
+     */
+    public static Map<String, Object> generateHtmlFile(Id templateId, Id recordId) {
+        try {
+            MergeResult mr = mergeTemplate(templateId, recordId);
+            if (mr.templateType != 'HTML') {
+                throw new DocGenException(HTML_OUTPUT_TYPES_MESSAGE);
+            }
+            if (mr.outputFormat != 'HTML') {
+                throw new DocGenException(
+                    'This template is set to PDF output. Set its Output Format to HTML to download the merged .html file.'
+                );
+            }
+            applyWatermarkOverride(templateId);
+            String html = DocGenHtmlRenderer.injectAdminWatermarkIntoHtml(mr.documentXml);
+            html = DocGenFontService.injectCss(html, DocGenFontService.cssForSource(html));
+            html = absolutizeSalesforceUrls(html, URL.getOrgDomainUrl().toExternalForm());
+            DocGenErrorLogger.flush();
+            return new Map<String, Object>{ 'html' => html, 'title' => mr.docTitle };
+        } finally {
+            // mergeHtmlTemplate sets these for the @page CSS; renderPdf clears
+            // them on the PDF path, and nothing else would on this one.
+            DocGenHtmlRenderer.orientationOverride = null;
+            DocGenHtmlRenderer.pageSizeOverride = null;
+            DocGenHtmlRenderer.marginsOverride = null;
+            DocGenHtmlRenderer.customMarginsOverride = null;
+        }
+    }
+
+    /**
+     * Prefixes root-relative URLs (src="/…", href="/…", url(/…)) with baseUrl.
+     * Protocol-relative (//host), absolute, data: and fragment URLs are left alone.
+     *
+     * #760 — scans with indexOf rather than replaceAll: this runs over the whole merged
+     * document, and a regex over about a megabyte of input stops with an uncatchable
+     * "Regex too complicated". Matches what the two patterns
+     * `(?i)\b(?:src|href)\s*=\s*["']/(?!/)` and `(?i)url\(\s*["']?/(?!/)` matched.
+     */
+    @TestVisible
+    private static String absolutizeSalesforceUrls(String html, String baseUrl) {
+        if (String.isBlank(html) || String.isBlank(baseUrl)) {
+            return html;
+        }
+        String base = baseUrl.removeEnd('/');
+        List<String> parts = new List<String>();
+        Integer last = 0;
+        Integer slash = html.indexOf('/');
+        while (slash >= 0) {
+            Boolean doubled = slash + 1 < html.length() && html.charAt(slash + 1) == 47;
+            if (!doubled && startsRootRelativeUrl(html, slash)) {
+                parts.add(html.substring(last, slash));
+                parts.add(base);
+                last = slash;
+            }
+            slash = html.indexOf('/', doubled ? slash + 2 : slash + 1);
+        }
+        if (parts.isEmpty()) {
+            return html;
+        }
+        parts.add(html.substring(last));
+        return String.join(parts, '');
+    }
+
+    /** True when the slash at `slash` opens a src="/…", href='/…' or url(/…) value. */
+    private static Boolean startsRootRelativeUrl(String html, Integer slash) {
+        Integer before = slash - 1;
+        if (before < 0) {
+            return false;
+        }
+        Integer c = html.charAt(before);
+        Boolean quoted = c == 34 || c == 39;
+        // url(  ["']?  /
+        Integer paren = skipRegexWhitespaceBack(html, quoted ? before - 1 : before);
+        if (paren >= 3 && html.charAt(paren) == 40 && html.substring(paren - 3, paren).equalsIgnoreCase('url')) {
+            return true;
+        }
+        if (!quoted) {
+            return false;
+        }
+        // \b(src|href)  =  ["']  /
+        Integer equalsAt = skipRegexWhitespaceBack(html, before - 1);
+        if (equalsAt < 0 || html.charAt(equalsAt) != 61) {
+            return false;
+        }
+        Integer nameEnd = skipRegexWhitespaceBack(html, equalsAt - 1);
+        return endsWithWord(html, nameEnd, 'src') || endsWithWord(html, nameEnd, 'href');
+    }
+
+    /** True when `word` (any case) ends at lastIndex and starts at a regex word boundary. */
+    private static Boolean endsWithWord(String text, Integer lastIndex, String word) {
+        Integer start = lastIndex - word.length() + 1;
+        if (start < 0 || !text.substring(start, lastIndex + 1).equalsIgnoreCase(word)) {
+            return false;
+        }
+        return start == 0 || !isRegexWordChar(text.charAt(start - 1));
+    }
+
     /**
      * Merges a template with record data and returns HTML using a custom image map.
      * Used by the batch PDF renderer to generate HTML with ContentVersion URLs
@@ -3124,6 +3617,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             }
         }
 
+        setStylesXml(mr);
         setNumberingXml(mr);
         applyWatermarkOverride(templateId);
         String html = DocGenHtmlRenderer.convertToHtml(combineXmlWithHeadersFooters(mr), mergedMap);
@@ -3186,6 +3680,9 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         Boolean compactAsyncExcel =
             (System.isBatch() || System.isQueueable()) && Limits.getLimitHeapSize() >= EXPANDED_ASYNC_HEAP_BYTES;
         MergeResult mr = mergeTemplate(templateId, recordId, null, outputFormatOverride, compactAsyncExcel);
+        // #718 — Flow, the button action, bulk Individual Files and the save
+        // queueable all arrive here. None of them can hand over an .html file.
+        assertNotHtmlOutput(mr);
         if (String.isNotBlank(documentTitle)) {
             mr.docTitle = documentTitle;
         }
@@ -3248,6 +3745,29 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     }
 
     /**
+     * Renders a native Word (.docx) blob (no save) from pre-cached record data, keeping
+     * the real recordId so image tags and chart context resolve normally. Used by
+     * DocGenBrowserPdfBatch for Word browser-merge jobs (#736).
+     * @return Map with keys: blob (DOCX Blob), title (String)
+     */
+    public static Map<String, Object> generateDocxBlobFromData(
+        Id templateId,
+        Id recordId,
+        Map<String, Object> preloadedRecordData
+    ) {
+        preloadedRecordDataOverride = preloadedRecordData;
+        try {
+            MergeResult mr = mergeTemplate(templateId, recordId, null, null, false);
+            if (mr.templateType != 'Word' || (mr.outputFormat != 'Native' && mr.outputFormat != 'Word')) {
+                throw new DocGenException('Browser Word Download requires a Word template with Native (.docx) output.');
+            }
+            return new Map<String, Object>{ 'blob' => assembleZip(mr), 'title' => mr.docTitle };
+        } finally {
+            preloadedRecordDataOverride = null;
+        }
+    }
+
+    /**
      * Renders a PDF directly from a caller-supplied data map — no SOQL, no recordId required.
      * Lets Flows/Apex assemble custom data wrappers (external API responses, computed totals,
      * cross-object aggregations) and render them straight into a template without persisting
@@ -3273,6 +3793,55 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         // renderPdf() never dereferences recordId. The PDF blob is returned to the caller, who
         // decides what to do with it (attach to an arbitrary parent, return via Flow, etc.).
         return generatePdfBlob(templateId, null);
+    }
+
+    /**
+     * Parses and validates Additional Merge Data (JSON) for Flow callers (#707).
+     * Accepts a flat JSON object whose values are strings, numbers, booleans, or null.
+     * Returns null when jsonText is blank; throws DocGenException on invalid JSON,
+     * non-object roots, or nested arrays/objects.
+     */
+    public static Map<String, Object> parseAdditionalDataJson(String jsonText) {
+        if (String.isBlank(jsonText)) {
+            return null;
+        }
+        Object parsed;
+        try {
+            parsed = JSON.deserializeUntyped(jsonText);
+        } catch (JSONException e) {
+            throw new DocGenException('Additional Merge Data (JSON) is invalid JSON: ' + e.getMessage());
+        }
+        if (!(parsed instanceof Map<String, Object>)) {
+            throw new DocGenException(
+                'Additional Merge Data (JSON) must be a JSON object (e.g. {"DocHeading":"Quote"}), not an array or scalar.'
+            );
+        }
+        Map<String, Object> parsedMap = (Map<String, Object>) parsed;
+        for (String key : parsedMap.keySet()) {
+            Object val = parsedMap.get(key);
+            if (val instanceof List<Object> || val instanceof Map<String, Object>) {
+                throw new DocGenException(
+                    'Additional Merge Data (JSON) values must be strings, numbers, or booleans; nested arrays or objects (key "' +
+                        key +
+                        '") are not supported.'
+                );
+            }
+        }
+        return parsedMap;
+    }
+
+    private static void injectSupplementalInput(Map<String, Object> recordDataMap, Map<String, Object> inputValues) {
+        if (recordDataMap == null || inputValues == null) {
+            return;
+        }
+        for (String existingKey : recordDataMap.keySet()) {
+            if (existingKey != null && existingKey.equalsIgnoreCase('Input')) {
+                throw new DocGenException(
+                    'Additional Merge Data uses the reserved {Input.*} namespace, which conflicts with an existing "Input" field or relationship on this record.'
+                );
+            }
+        }
+        recordDataMap.put('Input', inputValues);
     }
 
     /**
@@ -3361,6 +3930,24 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
      * Sets DocGenHtmlRenderer.numberingXml from the template's word/numbering.xml
      * passthrough entry, enabling accurate numbered vs bullet list detection.
      */
+    private static String extractStylesXml(MergeResult mr) {
+        if (mr == null) {
+            return null;
+        }
+        if (mr.processedXmlEntries != null && mr.processedXmlEntries.containsKey('word/styles.xml')) {
+            return mr.processedXmlEntries.get('word/styles.xml');
+        }
+        if (mr.passthroughEntries != null && mr.passthroughEntries.containsKey('word/styles.xml')) {
+            Blob stylesBlob = mr.passthroughEntries.get('word/styles.xml');
+            return stylesBlob != null ? stylesBlob.toString() : null;
+        }
+        return null;
+    }
+
+    private static void setStylesXml(MergeResult mr) {
+        DocGenHtmlRenderer.stylesXml = extractStylesXml(mr);
+    }
+
     private static void setNumberingXml(MergeResult mr) {
         DocGenHtmlRenderer.numberingXml = null;
         if (mr.passthroughEntries != null && mr.passthroughEntries.containsKey('word/numbering.xml')) {
@@ -3758,6 +4345,12 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             );
         }
 
+        // #718 — this method forces PDF, so without the check a template set to
+        // HTML output would quietly come out of a Combined PDF job as a PDF.
+        if (mr.savedOutputFormat == 'HTML') {
+            throw new DocGenException(HTML_OUTPUT_ONLY_MESSAGE);
+        }
+
         // PowerPoint and Excel have no DOCX→HTML conversion. Before this guard they
         // fell through to the Word branch below, which looks for word/document.xml,
         // found nothing, and returned empty HTML — so a combined-PDF bulk job over a
@@ -3793,9 +4386,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         DocGenHtmlRenderer.customMarginsOverride = mr.customMargins;
         try {
             Map<String, String> pdfImages = buildPdfImageMap(mr, templateId);
-            if (mr.processedXmlEntries != null && mr.processedXmlEntries.containsKey('word/styles.xml')) {
-                DocGenHtmlRenderer.stylesXml = mr.processedXmlEntries.get('word/styles.xml');
-            }
+            setStylesXml(mr);
             setNumberingXml(mr);
             applyWatermarkOverride(templateId);
             return DocGenHtmlRenderer.convertToHtml(combineXmlWithHeadersFooters(mr), pdfImages);
@@ -4159,6 +4750,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             // calls return fragments whose <c> element may still be open.
             if (ownsRootTagPass && currentTemplateType == 'Excel') {
                 merged = finalizeExcelNumericCells(merged);
+                merged = finalizeExcelTypedCells(merged);
             }
             return merged;
         } finally {
@@ -4193,6 +4785,11 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         String output = '';
         Integer len = xml.length();
         Integer cursor = 0;
+        // Where each stretch of text copied unchanged starts, in the template and in the
+        // output. A loop that repeats its whole container uses these to find the output
+        // offset of the container start when merge tags were resolved in between.
+        List<Integer> verbatimXmlStarts = new List<Integer>();
+        List<Integer> verbatimOutputStarts = new List<Integer>();
 
         while (cursor < len) {
             Integer nextTag = xml.indexOf('{', cursor);
@@ -4200,6 +4797,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 output += xml.substring(cursor);
                 break;
             }
+            verbatimXmlStarts.add(cursor);
+            verbatimOutputStarts.add(output.length());
             output += xml.substring(cursor, nextTag);
             cursor = nextTag;
 
@@ -4294,13 +4893,13 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                     continue;
                 }
 
-                // Preserve {PageNumber} and {TotalPages} — resolved by the HTML-to-PDF
-                // wrap layer via @page CSS counter() rules. Flying Saucer can only
-                // resolve counter(page)/counter(pages) inside @page context, so the
-                // tokens have to survive processXml intact for wrapHtmlForPdf to see.
+                // Preserve {PageNumber} and {TotalPages} ({PageTotal} is an alias) —
+                // wrapHtmlForPdf turns them into CSS counter(page)/counter(pages) spans,
+                // so the tokens have to survive processXml intact for it to see them.
                 if (
                     'PageNumber'.equalsIgnoreCase(tagContent) ||
                     'TotalPages'.equalsIgnoreCase(tagContent) ||
+                    'PageTotal'.equalsIgnoreCase(tagContent) ||
                     tagContent.startsWithIgnoreCase('%font:')
                 ) {
                     output += '{' + rawTag + '}';
@@ -4537,10 +5136,42 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                             }
                         }
 
+                        // Merge tags between the container start and this opener, such as
+                        // {LastName} in `{#Contacts}{LastName} | {#Cases}{Subject}{/Cases}`, sit
+                        // outside this section and were already resolved into the output, so
+                        // the output no longer mirrors the template there. Keep that resolved
+                        // text as the start of every repeat instead of re-merging it against
+                        // each item (which blanked it) or cutting the output by template length
+                        // (which threw "internal overlap" or left broken XML).
+                        String containerPrefix = null;
+                        if (
+                            chosenContainerStart != -1 &&
+                            chosenContainerEnd != -1 &&
+                            chosenContainerStart < verbatimXmlStarts[verbatimXmlStarts.size() - 1]
+                        ) {
+                            Integer prefixOutputStart = verbatimOutputOffset(
+                                xml,
+                                verbatimXmlStarts,
+                                verbatimOutputStarts,
+                                chosenContainerStart
+                            );
+                            if (prefixOutputStart == -1) {
+                                // The container starts inside text a tag produced: repeat
+                                // only the section content, as when no container applies.
+                                chosenContainerStart = -1;
+                                chosenContainerEnd = -1;
+                            } else {
+                                containerPrefix = output.substring(prefixOutputStart);
+                                output = output.substring(0, prefixOutputStart);
+                            }
+                        }
+
                         if (chosenContainerStart != -1 && chosenContainerEnd != -1) {
                             contentStart = chosenContainerStart;
                             contentEnd = chosenContainerEnd;
-                            innerXml = xml.substring(contentStart, contentEnd);
+                            innerXml = containerPrefix == null
+                                ? xml.substring(contentStart, contentEnd)
+                                : xml.substring(tagClose + 1, contentEnd);
 
                             // Cloned DrawingML rows would repeat the row's <a16:rowId>
                             // change-tracking extension. It is an optional Microsoft
@@ -4558,7 +5189,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                             innerXml = innerXml.replace(endTagFull, '');
 
                             // Backtrack output to remove already-emitted prefix for chosen container.
-                            Integer overlap = cursor - contentStart;
+                            // A container prefix was already cut from the output above.
+                            Integer overlap = containerPrefix == null ? cursor - contentStart : 0;
                             if (overlap > 0) {
                                 Integer outputLength = output.length();
                                 if (overlap > outputLength) {
@@ -4622,6 +5254,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                         Object val = resolveValue(data, key);
                         String sectionResult = '';
                         Boolean isTruthy = false;
+                        Boolean prefixedRepeats = false;
                         if (val instanceof Boolean && (Boolean) val) {
                             isTruthy = true;
                             sectionResult = processXml(trueBranch, data);
@@ -4652,6 +5285,10 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                                 for (Object item : records) {
                                     if (item instanceof Map<String, Object>) {
                                         rowNumber++;
+                                        if (containerPrefix != null) {
+                                            sectionResult += containerPrefix;
+                                            prefixedRepeats = true;
+                                        }
                                         sectionResult += processXml(
                                             trueBranch,
                                             rowContext((Map<String, Object>) item, wantsRowNumber, rowNumber)
@@ -4692,6 +5329,10 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                             for (Object item : listVal) {
                                 if (item instanceof Map<String, Object>) {
                                     rowNumber++;
+                                    if (containerPrefix != null) {
+                                        sectionResult += containerPrefix;
+                                        prefixedRepeats = true;
+                                    }
                                     sectionResult += processXml(
                                         trueBranch,
                                         rowContext((Map<String, Object>) item, wantsRowNumber, rowNumber)
@@ -4718,6 +5359,19 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
 
                         if (!isTruthy && elseBranch != null) {
                             sectionResult = processXml(elseBranch, data);
+                        }
+                        if (containerPrefix != null && !prefixedRepeats) {
+                            // A single-shot section or else branch gets the prefix once. With
+                            // nothing to render, the text outside the section stays: the prefix,
+                            // then the container's markup after the closing tag.
+                            sectionResult =
+                                containerPrefix +
+                                (sectionResult.length() > 0
+                                    ? sectionResult
+                                    : processXml(xml.substring(closeTagEnd + 1, contentEnd), data));
+                        }
+                        if (compactingExcelSheets && currentTemplateType == 'Excel') {
+                            checkAsyncExcelAppendMemory(output.length(), sectionResult.length());
                         }
                         output += sectionResult;
                     }
@@ -5001,6 +5655,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                         Time timeVal = asTimeValue(val);
                         String strVal;
                         String excelNumber = null;
+                        String excelTyped = null;
                         // Apply formatting if a format specifier was provided
                         if (timeVal != null) {
                             strVal = formatTimeValue(timeVal, dateFormat, tzSpec);
@@ -5048,12 +5703,24 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                             // No format suffix on a DATE field — show a clean locale date (GMT,
                             // no time component) rather than a Datetime's "00:00:00" tail.
                             strVal = ((DateTime) val).formatGmt(getLocaleDatePattern(UserInfo.getLocale()));
+                            // #731: a worksheet gets a real date serial, not locale text.
+                            if (currentTemplateType == 'Excel') {
+                                excelTyped = excelTypedMarker(
+                                    'd',
+                                    String.valueOf(excelDateSerial(((DateTime) val).dateGmt())),
+                                    strVal
+                                );
+                            }
                         } else {
                             strVal = String.valueOf(val);
                             // #639: an unformatted number in a worksheet is marked so
                             // finalizeExcelNumericCells can store it as a numeric cell.
                             if (currentTemplateType == 'Excel') {
                                 excelNumber = toExcelNumberLiteral(val);
+                                // #731: likewise a Datetime, Date or Checkbox value.
+                                if (excelNumber == null) {
+                                    excelTyped = toExcelTypedMarker(val, strVal);
+                                }
                             }
                         }
                         // Rich text HTML — convert to DOCX XML preserving formatting, images, and paragraphs
@@ -5077,6 +5744,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                                 output += strVal.escapeXml();
                             } else if (currentTemplateType == 'Excel' && excelNumber != null) {
                                 output += XL_NUM_OPEN + excelNumber + XL_NUM_CLOSE;
+                            } else if (currentTemplateType == 'Excel' && excelTyped != null) {
+                                output += excelTyped;
                             } else if (currentTemplateType == 'Excel') {
                                 // Excel: literal newlines are valid inside <is><t> — never route
                                 // through convertMultilineToXml, whose <w:r>/<w:br/> Word runs
@@ -5585,6 +6254,11 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             }
             if (v instanceof Map<String, Object>) {
                 Map<String, Object> mv = (Map<String, Object>) v;
+                // Giant Query stand-in: rows not loaded, totalSize is the real count.
+                if (DocGenDataRetriever.isDeferredWrapper(mv)) {
+                    Object total = mv.get('totalSize');
+                    return total != null && Integer.valueOf(String.valueOf(total)) > 0;
+                }
                 // {records:[…], totalSize:N} wrapper — truthy when non-empty
                 if (mv.containsKey('records') && mv.get('records') instanceof List<Object>) {
                     return !((List<Object>) mv.get('records')).isEmpty();
@@ -5716,6 +6390,31 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             result = result.substring(0, blockStart) + result.substring(blockEnd + 11); // </a:extLst>
         }
         return result;
+    }
+
+    /**
+     * The output offset that corresponds to template position `pos`, or -1 when `pos`
+     * lies inside text a merge tag produced. Each entry of xmlStarts/outputStarts marks
+     * the start of a stretch copied unchanged from the template, which runs to the next
+     * '{' (the next tag).
+     */
+    @TestVisible
+    private static Integer verbatimOutputOffset(
+        String xml,
+        List<Integer> xmlStarts,
+        List<Integer> outputStarts,
+        Integer pos
+    ) {
+        for (Integer i = xmlStarts.size() - 1; i >= 0; i--) {
+            if (xmlStarts[i] <= pos) {
+                Integer stretchEnd = xml.indexOf('{', xmlStarts[i]);
+                if (stretchEnd != -1 && pos >= stretchEnd) {
+                    return -1;
+                }
+                return outputStarts[i] + (pos - xmlStarts[i]);
+            }
+        }
+        return -1;
     }
 
     private static Integer lastIndexOfTagStart(String xml, String tagName, Integer fromIndex) {
@@ -6274,18 +6973,25 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 );
             }
         }
-        String result = String.join(pieces, '');
+        // #728: the head and tail are rewritten in their own pieces, before the one
+        // join. Rewriting them in the joined sheet copied the whole sheet twice
+        // more, and those copies pushed an async workbook past the heap limit.
+        // pieces[0] is everything before <sheetData>.
 
         // Ranges after </sheetData> (merges, conditional formatting, data
         // validation, autofilter, hyperlinks, row breaks) and the sheet views
         // before it (frozen panes, selection) follow the moved rows.
         if (rowMap.moved) {
-            Integer tailStart = result.indexOf('</sheetData>');
-            if (tailStart != -1) {
-                result = result.substring(0, tailStart) + remapExcelSheetRanges(result.substring(tailStart), rowMap);
+            for (Integer i = 1; i < pieces.size(); i++) {
+                Integer tailStart = pieces[i].indexOf('</sheetData>');
+                if (tailStart != -1) {
+                    pieces[i] =
+                        pieces[i].substring(0, tailStart) +
+                        remapExcelSheetRanges(pieces[i].substring(tailStart), rowMap);
+                    break;
+                }
             }
-            Integer headEnd = result.indexOf('<sheetData');
-            result = remapExcelSheetViews(result.substring(0, headEnd), rowMap) + result.substring(headEnd);
+            pieces[0] = remapExcelSheetViews(pieces[0], rowMap);
             if (rowMapOut != null) {
                 rowMapOut.add(rowMap);
             }
@@ -6294,19 +7000,48 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         // Extend the <dimension> end row to the last assigned row so readers
         // that trust the hint see the expanded extent.
         if (lastAssigned > 0) {
-            Pattern dimPattern = Pattern.compile('(<dimension ref="[A-Z]+\\d+:[A-Z]+)(\\d+)(")');
-            Matcher dimMatcher = dimPattern.matcher(result);
-            if (dimMatcher.find() && Integer.valueOf(dimMatcher.group(2)) < lastAssigned) {
-                result =
-                    result.substring(0, dimMatcher.start()) +
-                    dimMatcher.group(1) +
-                    lastAssigned +
-                    dimMatcher.group(3) +
-                    result.substring(dimMatcher.end());
-            }
+            pieces[0] = extendExcelDimension(pieces[0], lastAssigned);
         }
 
-        return result;
+        return String.join(pieces, '');
+    }
+
+    /**
+     * Raises the end row of a worksheet's <dimension ref="A1:D2"/> to lastRow.
+     *
+     * #729: <dimension> is optional and, when present, sits in the sheet head
+     * before <sheetData>. The tag is located with indexOf in the head only and the
+     * regex runs on that one tag, never the whole sheet: a regex find() over a
+     * sheet with no <dimension> scans every character, and past about a million
+     * characters Apex throws an uncatchable "Regex too complicated".
+     */
+    private static String extendExcelDimension(String xml, Integer lastRow) {
+        // Called with pieces[0], the sheet head before <sheetData> (#728 keeps it in its
+        // own piece), so a missing <sheetData> means the whole input is the head.
+        Integer headEnd = xml.indexOf('<sheetData');
+        if (headEnd == -1) {
+            headEnd = xml.length();
+        }
+        Integer tagStart = xml.substring(0, headEnd).indexOf('<dimension');
+        if (tagStart == -1) {
+            return xml;
+        }
+        Integer tagEnd = xml.indexOf('>', tagStart);
+        if (tagEnd == -1 || tagEnd > headEnd) {
+            return xml;
+        }
+        String tag = xml.substring(tagStart, tagEnd + 1);
+        Matcher dimMatcher = XL_DIMENSION_REF.matcher(tag);
+        if (!dimMatcher.find() || Integer.valueOf(dimMatcher.group(2)) >= lastRow) {
+            return xml;
+        }
+        return xml.substring(0, tagStart) +
+            tag.substring(0, dimMatcher.start()) +
+            dimMatcher.group(1) +
+            lastRow +
+            dimMatcher.group(3) +
+            tag.substring(dimMatcher.end()) +
+            xml.substring(tagEnd + 1);
     }
 
     /**
@@ -6982,6 +7717,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         return m.matches() ? Integer.valueOf(m.group(4)) : null;
     }
 
+    private static final Pattern XL_DIMENSION_REF = Pattern.compile('(<dimension ref="[A-Z]+\\d+:[A-Z]+)(\\d+)(")');
     private static final Pattern XL_MERGE_CELL = Pattern.compile('<mergeCell\\s+ref="([^"]+)"\\s*/>');
     private static final Pattern XL_RULE_BLOCK = Pattern.compile(
         '(?s)<((?:x14:)?(?:conditionalFormatting|dataValidation))\\b[^>]*?(?:/>|>.*?</\\1>)'
@@ -8136,8 +8872,42 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     }
 
     private static void checkAsyncExcelMemory() {
+        checkAsyncExcelMemory(0L, ASYNC_EXCEL_MEMORY_RATIO);
+    }
+
+    /**
+     * #728: renumberExcelRows builds the sheet again while the caller still holds
+     * it: once as row pieces, once as the joined sheet. Check that peak before the
+     * copy. Past the heap limit the LimitException can't be caught, so the batch
+     * never logs the record and the user gets the platform's raw heap error.
+     *
+     * The copies are freed when renumbering returns, and the budget is checked
+     * again straight after it, so the peak only has to fit under the heap limit
+     * itself. Measuring it against the budget refused workbooks that succeed.
+     */
+    @TestVisible
+    private static void checkAsyncExcelRenumberMemory(String sheetXml) {
+        checkAsyncExcelMemory(ASYNC_EXCEL_RENUMBER_COPIES * sheetXml.length(), 1);
+    }
+
+    /**
+     * #728: appending a finished loop to the merged output builds a new string the
+     * size of both, while the loop's own copy is still held. The loop's checks run
+     * every HEAP_CHECK_EVERY_N_ITERS rows and never count that copy, so a sheet that
+     * ends the loop under the budget could still cross the heap limit here. Measured
+     * on a 6,000-row, 40-column sheet: 14.5 MB before the append, 27.4 MB after it.
+     * Like the renumber copy, it only has to fit under the heap limit itself.
+     */
+    @TestVisible
+    private static void checkAsyncExcelAppendMemory(Integer outputLength, Integer sectionLength) {
+        checkAsyncExcelMemory((Long) outputLength + sectionLength, 1);
+    }
+
+    // pendingBytes: heap the next step allocates before the budget can be checked again.
+    // ratio: the share of the heap limit that heap plus pendingBytes must stay under.
+    private static void checkAsyncExcelMemory(Long pendingBytes, Decimal ratio) {
         Integer heapLimit = Limits.getLimitHeapSize();
-        if (Limits.getHeapSize() >= (Integer) (heapLimit * ASYNC_EXCEL_MEMORY_RATIO)) {
+        if (Limits.getHeapSize() + pendingBytes >= (Long) (heapLimit * ratio)) {
             throw new DocGenException(
                 'This workbook exceeds the asynchronous Excel memory budget. Reduce the rows or columns in the workbook and retry.'
             );
@@ -8216,11 +8986,19 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             listName = path;
         }
 
+        // Excel/PowerPoint Giant Query: this relationship's rows were not loaded (the
+        // browser renders them). Its stand-in carries the real row count.
+        Object listValue = resolveValue(data, listName);
+        Boolean deferred = DocGenDataRetriever.isDeferredWrapper(listValue);
+
         // COUNT doesn't require a field
         if (fn == 'COUNT' && fieldName == null) {
             List<Object> records = getChildRecords(data, listName);
             Integer countNum;
-            if (records != null) {
+            if (deferred) {
+                Object total = ((Map<String, Object>) listValue).get('totalSize');
+                countNum = total == null ? 0 : Integer.valueOf(String.valueOf(total));
+            } else if (records != null) {
                 countNum = records.size();
             } else {
                 // Relationship not pre-loaded — try SOQL COUNT() fallback (mirrors
@@ -8245,6 +9023,18 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         // retains its own WHERE, ordering, and limit. The remaining field path
         // can still be a scalar lookup such as Product2.ListPrice__c.
         List<Object> records = getChildRecords(data, listName);
+        Boolean wantsIso = DocGenCurrency.isCurrencyFormat(numberFormat) && DocGenCurrency.isMultiCurrency();
+        if (deferred) {
+            // Read just this field, with the relationship's own WHERE/ORDER BY/LIMIT,
+            // and feed the rows through the same calculation below.
+            String isoField = wantsIso ? currencyIsoSourceField(numberFormat) : null;
+            List<Object> column = DocGenDataRetriever.loadDeferredChildColumn(
+                listName,
+                fieldName,
+                isoField == null ? new List<String>() : new List<String>{ isoField }
+            );
+            records = column == null ? new List<Object>() : column;
+        }
         Integer nextDot = fieldName.indexOf('.');
         while (records != null && !records.isEmpty() && nextDot > 0) {
             String remaining = fieldName.substring(nextDot + 1);
@@ -8267,7 +9057,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         // populated for currency-formatted aggregates in multi-currency orgs — see
         // applyCurrencySemantics below.
         List<String> rowIsos = new List<String>();
-        Boolean trackCurrency = DocGenCurrency.isCurrencyFormat(numberFormat) && DocGenCurrency.isMultiCurrency();
+        Boolean trackCurrency = wantsIso;
         String isoSourceField = trackCurrency ? currencyIsoSourceField(numberFormat) : null;
 
         for (Object item : records) {
@@ -8635,6 +9425,221 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         return String.join(out, '').replace(XL_NUM_OPEN, '').replace(XL_NUM_CLOSE, '');
     }
 
+    /** #731: Excel's day count for a date: days since 1899-12-30 (the 1900 system). */
+    @TestVisible
+    private static Integer excelDateSerial(Date d) {
+        return Date.newInstance(1899, 12, 30).daysBetween(d);
+    }
+
+    /** #731: wraps a typed worksheet value; display is the text written when it stays text. */
+    private static String excelTypedMarker(String kind, String value, String display) {
+        return XL_TYPED_OPEN +
+            kind +
+            XL_TYPED_SEP +
+            value +
+            XL_TYPED_SEP +
+            display.replace('\r\n', '\n').replace('\r', '\n').escapeXml() +
+            XL_TYPED_CLOSE;
+    }
+
+    /**
+     * #731: marker for an unformatted Checkbox ('b', 1/0), Datetime ('d', serial plus
+     * the time of day in the running user's time zone, matching the text it replaces)
+     * or Date value; null for anything else.
+     */
+    @TestVisible
+    private static String toExcelTypedMarker(Object val, String display) {
+        if (val instanceof Boolean) {
+            return excelTypedMarker('b', (Boolean) val ? '1' : '0', display);
+        }
+        if (val instanceof Datetime) {
+            Datetime dt = (Datetime) val;
+            Decimal dayFraction = Decimal.valueOf(dt.hour() * 3600 + dt.minute() * 60 + dt.second()) / 86400;
+            Decimal serial = excelDateSerial(dt.date()) + dayFraction.setScale(10);
+            return excelTypedMarker('d', serial.stripTrailingZeros().toPlainString(), display);
+        }
+        if (val instanceof Date) {
+            return excelTypedMarker('d', String.valueOf(excelDateSerial((Date) val)), display);
+        }
+        return null;
+    }
+
+    private static final Pattern XL_CELL_STYLE = Pattern.compile('\\ss="(\\d+)"');
+
+    /**
+     * #731: a worksheet cell whose whole text is one typed merge value is retyped:
+     * a Checkbox becomes a boolean cell (t="b"), a Date/Datetime becomes a date
+     * serial, but only when the cell's style is a date format, so a cell the author
+     * left as General keeps the text it always had. Anything else (a value sharing
+     * the cell with other text, a value inside a formula) gets its display text back,
+     * which is exactly the pre-#731 output. Scans with indexOf, as #639 does.
+     */
+    @TestVisible
+    private static String finalizeExcelTypedCells(String xml) {
+        if (xml == null || !xml.contains(XL_TYPED_OPEN)) {
+            return xml;
+        }
+        List<String> out = new List<String>();
+        Integer cursor = 0;
+        while (true) {
+            Integer open = xml.indexOf(XL_TYPED_OPEN, cursor);
+            Integer close = open == -1 ? -1 : xml.indexOf(XL_TYPED_CLOSE, open);
+            if (close == -1) {
+                break;
+            }
+            List<String> parts = xml.substring(open + 1, close).split(XL_TYPED_SEP, 3);
+            String kind = parts[0];
+            String value = parts.size() > 1 ? parts[1] : '';
+            String display = parts.size() > 2 ? parts[2] : '';
+            Integer afterClose = close + 1;
+            Integer cellStart = xml.lastIndexOf('<c ', open);
+            Integer cellTagEnd = cellStart < cursor ? -1 : xml.indexOf('>', cellStart);
+            Boolean wholeCell =
+                cellTagEnd != -1 &&
+                cellTagEnd < open &&
+                xml.substring(cellStart, cellTagEnd).contains(' t="inlineStr"') &&
+                XL_INLINE_TEXT_OPEN.matcher(xml.substring(cellTagEnd + 1, open)).matches() &&
+                xml.substring(afterClose, Math.min(xml.length(), afterClose + XL_INLINE_TEXT_CLOSE.length())) ==
+                XL_INLINE_TEXT_CLOSE;
+            String cellTag = wholeCell ? xml.substring(cellStart, cellTagEnd).replace(' t="inlineStr"', '') : null;
+            String retyped = null;
+            if (wholeCell && kind == 'b') {
+                retyped = cellTag + ' t="b"><v>' + value + '</v></c>';
+            } else if (wholeCell && kind == 'd' && isExcelDateStyledCell(cellTag)) {
+                retyped = cellTag + '><v>' + value + '</v></c>';
+            }
+            if (retyped != null) {
+                out.add(xml.substring(cursor, cellStart));
+                out.add(retyped);
+                cursor = afterClose + XL_INLINE_TEXT_CLOSE.length();
+            } else {
+                out.add(xml.substring(cursor, open));
+                out.add(display);
+                cursor = afterClose;
+            }
+        }
+        out.add(xml.substring(cursor));
+        return String.join(out, '').replace(XL_TYPED_OPEN, '').replace(XL_TYPED_SEP, '').replace(XL_TYPED_CLOSE, '');
+    }
+
+    private static Boolean isExcelDateStyledCell(String cellTag) {
+        if (excelDateStyleIndexes == null || excelDateStyleIndexes.isEmpty()) {
+            return false;
+        }
+        Matcher m = XL_CELL_STYLE.matcher(cellTag);
+        Integer styleIndex = m.find() ? Integer.valueOf(m.group(1)) : 0;
+        return excelDateStyleIndexes.contains(styleIndex);
+    }
+
+    // Built-in number formats that are dates or times (ECMA-376 18.8.30, incl. the CJK ids).
+    private static final Set<Integer> XL_BUILTIN_DATE_FORMATS = new Set<Integer>{
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        45,
+        46,
+        47,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58
+    };
+    private static final Pattern XL_NUMFMT_ID = Pattern.compile('numFmtId="(\\d+)"');
+    private static final Pattern XL_FORMAT_CODE = Pattern.compile('formatCode="([^"]*)"');
+
+    /**
+     * #731: indexes into styles.xml's <cellXfs> whose number format shows a date or
+     * time: a built-in date id, or a custom <numFmt> whose code has a date/time token.
+     */
+    @TestVisible
+    private static Set<Integer> parseExcelDateStyleIndexes(String stylesXml) {
+        Set<Integer> result = new Set<Integer>();
+        if (String.isBlank(stylesXml)) {
+            return result;
+        }
+        Set<Integer> dateFormatIds = new Set<Integer>(XL_BUILTIN_DATE_FORMATS);
+        Integer pos = 0;
+        while (true) {
+            Integer start = stylesXml.indexOf('<numFmt ', pos);
+            if (start == -1) {
+                break;
+            }
+            Integer tagEnd = stylesXml.indexOf('>', start);
+            if (tagEnd == -1) {
+                break;
+            }
+            String tag = stylesXml.substring(start, tagEnd);
+            Matcher id = XL_NUMFMT_ID.matcher(tag);
+            Matcher code = XL_FORMAT_CODE.matcher(tag);
+            if (id.find() && code.find() && isExcelDateFormatCode(code.group(1))) {
+                dateFormatIds.add(Integer.valueOf(id.group(1)));
+            }
+            pos = tagEnd;
+        }
+        Integer xfsStart = stylesXml.indexOf('<cellXfs');
+        Integer xfsEnd = xfsStart == -1 ? -1 : stylesXml.indexOf('</cellXfs>', xfsStart);
+        if (xfsEnd == -1) {
+            return result;
+        }
+        Integer index = 0;
+        pos = stylesXml.indexOf('>', xfsStart) + 1;
+        while (true) {
+            Integer start = stylesXml.indexOf('<xf', pos);
+            if (start == -1 || start >= xfsEnd) {
+                break;
+            }
+            String next = stylesXml.substring(start + 3, start + 4);
+            Integer tagEnd = stylesXml.indexOf('>', start);
+            if (next != ' ' && next != '/' && next != '>') {
+                pos = tagEnd;
+                continue;
+            }
+            Matcher id = XL_NUMFMT_ID.matcher(stylesXml.substring(start, tagEnd));
+            Integer formatId = id.find() ? Integer.valueOf(id.group(1)) : 0;
+            if (dateFormatIds.contains(formatId)) {
+                result.add(index);
+            }
+            index++;
+            pos = tagEnd;
+        }
+        return result;
+    }
+
+    /** #731: true when a custom number format code shows a date or time part. */
+    @TestVisible
+    private static Boolean isExcelDateFormatCode(String formatCode) {
+        if (String.isBlank(formatCode)) {
+            return false;
+        }
+        String code = formatCode.unescapeXml()
+            .replaceAll('"[^"]*"', '') // literal text
+            .replaceAll('\\\\.', '') // escaped characters
+            .replaceAll('\\[[^\\]]*\\]', '') // colors, locales, conditions, elapsed time
+            .replaceAll('[_*].', ''); // padding and fill characters
+        return Pattern.compile('(?i)[dmyhs]').matcher(code).find();
+    }
+
     /**
      * Converts the DOCX runs produced by the rich-text converter into either
      * DrawingML runs (PowerPoint) or SpreadsheetML runs (Excel).
@@ -8803,44 +9808,42 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             .replace('&quot;', '"');
         html = DocGenHtmlRenderer.decodeNumericEntities(html);
 
-        // Split into paragraphs by <p>, <div>, and <br> tags
-        // First, normalize paragraph boundaries: replace </p><p>, </div><div>, <br>, <br/> with a delimiter
-        String delim = '\n__PARA__\n';
-        String normalized = html;
-        normalized = normalized.replaceAll('(?i)</p>\\s*<p[^>]*>', delim);
-        normalized = normalized.replaceAll('(?i)</div>\\s*<div[^>]*>', delim);
-        normalized = normalized.replaceAll('(?i)<br\\s*/?>', delim);
-        normalized = normalized.replaceAll('(?i)</?p[^>]*>', delim);
-        normalized = normalized.replaceAll('(?i)</?div[^>]*>', delim);
-        for (String heading : new List<String>{ 'h1', 'h2', 'h3', 'h4', 'h5', 'h6' }) {
-            normalized = normalized.replaceAll('(?i)<' + heading, delim + '<' + heading);
-            normalized = normalized.replaceAll('(?i)</' + heading + '>', '</' + heading + '>' + delim);
-        }
+        // Split into paragraphs at <p>, <div>, <br> and heading boundaries.
+        String normalized = normalizeRichTextParagraphBoundaries(html);
+        Integer delimLen = RICH_TEXT_PARA_DELIM.length();
 
-        List<String> paragraphs = normalized.split(delim);
-
-        // Build DOCX XML: close current context, emit paragraphs, reopen context
-        String result = '</w:t></w:r>'; // close current run
+        // Build DOCX XML: close current context, emit paragraphs, reopen context.
+        // Collected in a list and joined once: a shared snippet can expand to about
+        // a million characters, and `result +=` per paragraph re-copies everything
+        // built so far, so its cost grows with the square of the document.
+        List<String> parts = new List<String>{ '</w:t></w:r>' }; // close current run
 
         Boolean firstPara = true;
-        for (String para : paragraphs) {
+        Integer cursor = 0;
+        Integer len = normalized.length();
+        while (cursor <= len) {
+            // indexOf, not String.split: split is a regex over the whole body.
+            Integer next = normalized.indexOf(RICH_TEXT_PARA_DELIM, cursor);
+            Integer paraEnd = next == -1 ? len : next;
             // Do not trim pasted paragraph text.  The rich-text editor stores
             // leading/trailing spaces and non-breaking spaces as content.
-            if (para == null || para.length() == 0) {
-                continue;
-            }
+            if (paraEnd > cursor) {
+                if (!firstPara) {
+                    // Let the source/template paragraph styling control spacing;
+                    // adding a fixed 6pt gap changes the pasted layout.
+                    parts.add('</w:p><w:p>'); // new paragraph
+                } else {
+                    // Continue in the same paragraph as the merge tag
+                    firstPara = false;
+                }
 
-            if (!firstPara) {
-                // Let the source/template paragraph styling control spacing;
-                // adding a fixed 6pt gap changes the pasted layout.
-                result += '</w:p><w:p>'; // new paragraph
-            } else {
-                // Continue in the same paragraph as the merge tag
-                firstPara = false;
+                // Process inline content within this paragraph
+                parts.add(processInlineHtml(normalized.substring(cursor, paraEnd), inheritedRunProperties));
             }
-
-            // Process inline content within this paragraph
-            result += processInlineHtml(para, inheritedRunProperties);
+            if (next == -1) {
+                break;
+            }
+            cursor = next + delimLen;
         }
 
         // If we never output anything, just return empty text
@@ -8849,8 +9852,205 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         }
 
         // Reopen run/text context for any content after the merge tag
-        result += '<w:r>' + inheritedRunProperties + '<w:t xml:space="preserve">';
-        return result;
+        parts.add('<w:r>' + inheritedRunProperties + '<w:t xml:space="preserve">');
+        return String.join(parts, '');
+    }
+
+    private static final String RICH_TEXT_PARA_DELIM = '\n__PARA__\n';
+
+    /**
+     * Marks paragraph boundaries in rich-text HTML with RICH_TEXT_PARA_DELIM.
+     *
+     * This replaces a chain of whole-body regexes, and it is a LINEAR SCAN on purpose:
+     *   (?i)</p>\s*<p[^>]*>     -> delim      (?i)</?p[^>]*>    -> delim
+     *   (?i)</div>\s*<div[^>]*> -> delim      (?i)</?div[^>]*>  -> delim
+     *   (?i)<br\s*\/?>          -> delim      (?i)<hN -> delim + '<hN', (?i)</hN> -> '</hN>' + delim
+     * A shared snippet can expand to 1,000,000 characters (DocGenSnippetService.MAX_EXPANDED),
+     * and a Matcher that reads about a megabyte of input throws the uncatchable
+     * `System.LimitException: Regex too complicated`, so every Word template whose snippet
+     * expanded that far failed to generate. The passes run in the same order as the regexes
+     * did, because an earlier pass can consume a '>' that a later `[^>]*>` would otherwise
+     * reach (e.g. an unclosed "<pp" before a <br>). Matching follows Java's (?i) without
+     * UNICODE_CASE, so only ASCII letters fold, and \s is [ \t\n\x0B\f\r].
+     */
+    @TestVisible
+    private static String normalizeRichTextParagraphBoundaries(String html) {
+        String normalized = richTextReplaceClosePairOpen(html, 'p');
+        normalized = richTextReplaceClosePairOpen(normalized, 'div');
+        normalized = richTextReplaceBreaks(normalized);
+        normalized = richTextReplaceOpenOrClose(normalized, 'p');
+        normalized = richTextReplaceOpenOrClose(normalized, 'div');
+        return richTextDelimitHeadings(normalized);
+    }
+
+    /** `(?i)</name>\s*<name[^>]*>` -> delim, by scan. */
+    private static String richTextReplaceClosePairOpen(String s, String name) {
+        String closeTag = '</' + name + '>';
+        String openTag = '<' + name;
+        List<String> parts = new List<String>();
+        Integer copied = 0;
+        Integer i = s.indexOf('<');
+        while (i != -1) {
+            Integer matchEnd = -1;
+            if (richTextStartsWithAscii(s, i, closeTag)) {
+                Integer j = richTextSkipSpace(s, i + closeTag.length());
+                if (richTextStartsWithAscii(s, j, openTag)) {
+                    Integer gt = s.indexOf('>', j + openTag.length());
+                    if (gt != -1) {
+                        matchEnd = gt + 1;
+                    }
+                }
+            }
+            if (matchEnd == -1) {
+                i = s.indexOf('<', i + 1);
+                continue;
+            }
+            parts.add(s.substring(copied, i));
+            parts.add(RICH_TEXT_PARA_DELIM);
+            copied = matchEnd;
+            i = s.indexOf('<', matchEnd);
+        }
+        return richTextFinish(s, parts, copied);
+    }
+
+    /** `(?i)<br\s*\/?>` -> delim, by scan. */
+    private static String richTextReplaceBreaks(String s) {
+        List<String> parts = new List<String>();
+        Integer copied = 0;
+        Integer len = s.length();
+        Integer i = s.indexOf('<');
+        while (i != -1) {
+            Integer matchEnd = -1;
+            if (richTextStartsWithAscii(s, i, '<br')) {
+                Integer j = richTextSkipSpace(s, i + 3);
+                if (j < len && s.charAt(j) == 47) {
+                    j++; // optional '/'
+                }
+                if (j < len && s.charAt(j) == 62) {
+                    matchEnd = j + 1; // '>'
+                }
+            }
+            if (matchEnd == -1) {
+                i = s.indexOf('<', i + 1);
+                continue;
+            }
+            parts.add(s.substring(copied, i));
+            parts.add(RICH_TEXT_PARA_DELIM);
+            copied = matchEnd;
+            i = s.indexOf('<', matchEnd);
+        }
+        return richTextFinish(s, parts, copied);
+    }
+
+    /** `(?i)</?name[^>]*>` -> delim, by scan. Like the regex, "<p" also matches "<pre>". */
+    private static String richTextReplaceOpenOrClose(String s, String name) {
+        List<String> parts = new List<String>();
+        Integer copied = 0;
+        Integer len = s.length();
+        Integer i = s.indexOf('<');
+        while (i != -1) {
+            Integer nameAt = i + 1;
+            if (nameAt < len && s.charAt(nameAt) == 47) {
+                nameAt++; // optional '/'
+            }
+            Integer matchEnd = -1;
+            if (richTextStartsWithAscii(s, nameAt, name)) {
+                Integer gt = s.indexOf('>', nameAt + name.length());
+                if (gt != -1) {
+                    matchEnd = gt + 1;
+                }
+            }
+            if (matchEnd == -1) {
+                i = s.indexOf('<', i + 1);
+                continue;
+            }
+            parts.add(s.substring(copied, i));
+            parts.add(RICH_TEXT_PARA_DELIM);
+            copied = matchEnd;
+            i = s.indexOf('<', matchEnd);
+        }
+        return richTextFinish(s, parts, copied);
+    }
+
+    /**
+     * `(?i)<hN` -> delim + '<hN' and `(?i)</hN>` -> '</hN>' + delim for N = 1..6, in one scan.
+     * The twelve regex passes this replaces matched disjoint text and never re-matched their
+     * own output, so a single pass gives the same result, including the lowercased tag name.
+     */
+    private static String richTextDelimitHeadings(String s) {
+        List<String> parts = new List<String>();
+        Integer copied = 0;
+        Integer len = s.length();
+        Integer i = s.indexOf('<');
+        while (i != -1) {
+            if (i + 2 < len && richTextStartsWithAscii(s, i + 1, 'h') && richTextIsHeadingDigit(s.charAt(i + 2))) {
+                parts.add(s.substring(copied, i));
+                parts.add(RICH_TEXT_PARA_DELIM + '<h' + String.fromCharArray(new List<Integer>{ s.charAt(i + 2) }));
+                copied = i + 3;
+                i = s.indexOf('<', copied);
+                continue;
+            }
+            if (
+                i + 4 < len &&
+                s.charAt(i + 1) == 47 &&
+                richTextStartsWithAscii(s, i + 2, 'h') &&
+                richTextIsHeadingDigit(s.charAt(i + 3)) &&
+                s.charAt(i + 4) == 62
+            ) {
+                parts.add(s.substring(copied, i));
+                parts.add(
+                    '</h' + String.fromCharArray(new List<Integer>{ s.charAt(i + 3) }) + '>' + RICH_TEXT_PARA_DELIM
+                );
+                copied = i + 5;
+                i = s.indexOf('<', copied);
+                continue;
+            }
+            i = s.indexOf('<', i + 1);
+        }
+        return richTextFinish(s, parts, copied);
+    }
+
+    private static String richTextFinish(String s, List<String> parts, Integer copied) {
+        if (parts.isEmpty()) {
+            return s;
+        }
+        parts.add(s.substring(copied));
+        return String.join(parts, '');
+    }
+
+    /** True when `s` has `lowerText` at `pos`, folding only ASCII A-Z (Java's (?i) default). */
+    private static Boolean richTextStartsWithAscii(String s, Integer pos, String lowerText) {
+        Integer n = lowerText.length();
+        if (pos < 0 || pos + n > s.length()) {
+            return false;
+        }
+        for (Integer k = 0; k < n; k++) {
+            Integer c = s.charAt(pos + k);
+            if (c >= 65 && c <= 90) {
+                c += 32;
+            }
+            if (c != lowerText.charAt(k)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Skips regex `\s` ([ \t\n\x0B\f\r]) from `i`. */
+    private static Integer richTextSkipSpace(String s, Integer i) {
+        Integer len = s.length();
+        while (i < len) {
+            Integer c = s.charAt(i);
+            if (c != 32 && (c < 9 || c > 13)) {
+                break;
+            }
+            i++;
+        }
+        return i;
+    }
+
+    private static Boolean richTextIsHeadingDigit(Integer c) {
+        return c >= 49 && c <= 54; // '1'..'6'
     }
 
     /**
@@ -12231,11 +13431,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         // convertToHtml immediately after. Also return the XMLs in the map so async callers
         // (queueables) can re-prime right before their convertToHtml call — statics can
         // silently fail to survive intermediate calls in some async execution contexts.
-        String stylesXml = null;
+        String stylesXml = extractStylesXml(mr);
         String numberingXml = null;
-        if (mr.processedXmlEntries != null && mr.processedXmlEntries.containsKey('word/styles.xml')) {
-            stylesXml = mr.processedXmlEntries.get('word/styles.xml');
-        }
         if (mr.passthroughEntries != null && mr.passthroughEntries.containsKey('word/numbering.xml')) {
             numberingXml = mr.passthroughEntries.get('word/numbering.xml').toString();
         }
@@ -12890,7 +14087,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     //   1. Decode base64 ContentVersion → HTML string
     //   2. Extract <body> content + preserve <style> block
     //   3. Run processXml on body + Header_Html__c + Footer_Html__c fields
-    //   4. Substitute {PageNumber}/{TotalPages} → CSS counter spans
+    //   4. Substitute {PageNumber}/{TotalPages} → CSS counter spans (wrapHtmlForPdf)
     //   5. Wrap with @page margin boxes for Flying Saucer (Blob.toPdf engine)
     //   6. Return MergeResult with full HTML in documentXml; renderPdf() sees
     //      templateType='HTML' and passes documentXml straight to Blob.toPdf.
@@ -13355,16 +14552,14 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
      * Wraps merged body + header + footer into a full HTML document for
      * Flying Saucer PDF rendering.
      *
-     * Page counters ({PageNumber} / {TotalPages}) are only resolvable inside
-     * @page rules, so headers/footers containing those tokens get their text
-     * rendered via @page margin box `content` property with counter(page) /
-     * counter(pages) calls. Side effect: inline markup (images, tables,
-     * formatting) in such a header/footer is flattened to plain text, which
-     * is a Flying Saucer limitation.
+     * Headers/footers use the CSS running element pattern
+     * (position: running(name) + @page { @top-center: element(name) }), which
+     * preserves arbitrary HTML.
      *
-     * Headers/footers without page counters use the CSS running element
-     * pattern (position: running(name) + @page { @top-center: element(name) })
-     * which preserves arbitrary HTML.
+     * Page counters ({PageNumber} / {TotalPages}, any letter case, with
+     * {PageTotal} as an alias) become empty spans filled by
+     * `:before { content: counter(page|pages) }` — Flying Saucer resolves those
+     * per page in running elements and in the body alike (#683).
      */
     public static String wrapHtmlForPdf(String body, String sourceStyles, String header, String footer) {
         return wrapHtmlForPdf(body, sourceStyles, header, footer, true);
@@ -13381,22 +14576,34 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         header = DocGenFontService.expandTags(header);
         footer = DocGenFontService.expandTags(footer);
         sourceStyles = DocGenFontService.expandTags(sourceStyles);
+        // #683 — page counters become empty spans that a `:before { content: counter(...) }`
+        // rule fills in. Blob.toPdf resolves counter(page)/counter(pages) there in a
+        // running header/footer AND in the body, so a band with a counter keeps its
+        // markup (alignment, colour, images) instead of being flattened into an @page
+        // `content:` string, and a counter in the body resolves instead of printing raw.
+        // Matching is case-insensitive like every other merge tag, and {PageTotal} is an
+        // alias of {TotalPages}.
         Boolean headerHasCounters = hasPageCounterTokens(header);
         Boolean footerHasCounters = hasPageCounterTokens(footer);
-        // A header/footer with a page-counter token is serialized through
-        // buildPageMarginContentCss into an @page margin-box CSS `content:` value,
-        // not rendered as normal in-flow HTML — a -pw-font-face binding never
-        // reaches prepare()'s per-element tag walk on that path, so it either
-        // breaks the CSS-content conversion or leaks as an unexpanded marker.
-        if (headerHasCounters && header.contains('-pw-font-face')) {
-            throw new DocGenException(
-                'A font tag cannot share a header with a page-counter token ({PageNumber}/{TotalPages}); move the font tag and the counter into separate elements.'
-            );
+        // Grow the margins from the band as authored, before the default-style wrapper
+        // below adds a block of its own and inflates the line estimate.
+        String growHeader = String.isNotBlank(header) ? header : null;
+        String growFooter = String.isNotBlank(footer) ? footer : null;
+        // A plain-text counter band used to render as centred 9pt #444 text; keep that look
+        // so existing footers do not change. A band the author laid out (images, tables,
+        // styles) renders exactly as authored, like any band without a counter — wrapping
+        // it would leak inherited defaults such as centring into cells they never aligned.
+        // Decided BEFORE the token swap: the counter spans carry a class attribute.
+        Boolean plainHeader = headerHasCounters && isPlainCounterBand(header);
+        Boolean plainFooter = footerHasCounters && isPlainCounterBand(footer);
+        header = toPageCounterSpans(header);
+        footer = toPageCounterSpans(footer);
+        body = toPageCounterSpans(body);
+        if (plainHeader) {
+            header = '<div class="docgen-counter-band" style="' + COUNTER_BAND_STYLE + '">' + header + '</div>';
         }
-        if (footerHasCounters && footer.contains('-pw-font-face')) {
-            throw new DocGenException(
-                'A font tag cannot share a footer with a page-counter token ({PageNumber}/{TotalPages}); move the font tag and the counter into separate elements.'
-            );
+        if (plainFooter) {
+            footer = '<div class="docgen-counter-band" style="' + COUNTER_BAND_STYLE + '">' + footer + '</div>';
         }
         // v1.90 — when the source HTML already declares @page, suppress the engine's
         // size/margin so author CSS wins cleanly. Header/footer margin-box rules are
@@ -13467,8 +14674,6 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         // the document's first section. Word grows the header area and pushes the body
         // down; this is the equivalent.
         Boolean emitMarginsOverSourcePage = false;
-        String growHeader = hasHeader && !headerHasCounters ? header : null;
-        String growFooter = hasFooter && !footerHasCounters ? footer : null;
         if (!sourceHasPageRule) {
             marginsCss = growMarginsForRunningChrome(marginsCss, growHeader, growFooter);
         } else if (growHeader != null || growFooter != null) {
@@ -13503,33 +14708,21 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 css += ' ' + marginsCss + ';';
             }
             if (hasHeader) {
-                if (headerHasCounters) {
-                    css +=
-                        ' @top-center { ' +
-                        buildPageMarginContentCss(header) +
-                        ' vertical-align: bottom; font-family: Arial, Helvetica, "Arial Unicode MS", sans-serif; font-size: 9pt; color: #444; }';
-                } else {
-                    css += ' @top-center { content: element(dgheader); vertical-align: bottom; }';
-                }
+                css += ' @top-center { content: element(dgheader); vertical-align: bottom; }';
             }
             if (hasFooter) {
-                if (footerHasCounters) {
-                    css +=
-                        ' @bottom-center { ' +
-                        buildPageMarginContentCss(footer) +
-                        ' vertical-align: top; font-family: Arial, Helvetica, "Arial Unicode MS", sans-serif; font-size: 9pt; color: #444; }';
-                } else {
-                    css += ' @bottom-center { content: element(dgfooter); vertical-align: top; }';
-                }
+                css += ' @bottom-center { content: element(dgfooter); vertical-align: top; }';
             }
             css += ' }';
         }
-        if (String.isNotBlank(header) && !headerHasCounters) {
+        if (hasHeader) {
             css += ' .docgen-running-header { position: running(dgheader); }';
         }
-        if (String.isNotBlank(footer) && !footerHasCounters) {
+        if (hasFooter) {
             css += ' .docgen-running-footer { position: running(dgfooter); }';
         }
+        css += ' .' + PAGE_NUMBER_CLASS + ':before { content: counter(page); }';
+        css += ' .' + TOTAL_PAGES_CLASS + ':before { content: counter(pages); }';
         css += ' body { font-family: Arial, Helvetica, "Arial Unicode MS", sans-serif; font-size: 11pt; line-height: 1.4; color: #000; margin: 0; }';
         // v1.97 — no global max-width on images; inline width/height takes precedence.
         css += ' table { border-collapse: collapse; }';
@@ -13544,13 +14737,13 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             html += '<style>' + sourceStyles + '</style>';
         }
         html += '</head><body>';
-        if (String.isNotBlank(header) && !headerHasCounters) {
+        if (hasHeader) {
             html +=
                 '<div class="docgen-running-header">' +
                 clampRunningImages(wrapNonLatinGlyphs(addBreaksToLongHyperlinkText(header))) +
                 '</div>';
         }
-        if (String.isNotBlank(footer) && !footerHasCounters) {
+        if (hasFooter) {
             html +=
                 '<div class="docgen-running-footer">' +
                 clampRunningImages(wrapNonLatinGlyphs(addBreaksToLongHyperlinkText(footer))) +
@@ -13988,7 +15181,11 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         if (!needsWrap)
             return s;
 
-        String out = '';
+        // #760 — markup and plain text are copied in ranges and joined once. Appending one
+        // character at a time recopied the whole output on every step, so one non-Latin
+        // letter in a 500 KB statement cost more CPU than a synchronous request has.
+        List<String> parts = new List<String>();
+        Integer plainStart = 0; // start of the text not yet copied, when no run is open
         Integer i = 0;
         Integer runStart = -1;
         List<PdfGlyphStyle> styleStack = new List<PdfGlyphStyle>{ new PdfGlyphStyle('11pt', false) };
@@ -13997,58 +15194,46 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             if (cp == 60) {
                 // '<' — entering markup; close any open run first
                 if (runStart >= 0) {
-                    out +=
-                        '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' +
-                        s.substring(runStart, i) +
-                        '</span>';
+                    parts.add(unicodeFontRun(s.substring(runStart, i)));
                     runStart = -1;
+                    plainStart = i;
                 }
                 Integer tagEnd = s.indexOf('>', i);
                 if (tagEnd < 0) {
-                    out += s.substring(i, i + 1);
                     i++;
                     continue;
                 }
-                String tag = s.substring(i, tagEnd + 1);
-                updatePdfGlyphStyleStack(styleStack, tag);
-                out += tag;
+                updatePdfGlyphStyleStack(styleStack, s.substring(i, tagEnd + 1));
                 i = tagEnd + 1;
                 continue;
             }
             if (codepointNeedsPdfGlyphImage(cp)) {
                 if (runStart >= 0) {
-                    out +=
-                        '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' +
-                        s.substring(runStart, i) +
-                        '</span>';
+                    parts.add(unicodeFontRun(s.substring(runStart, i)));
                     runStart = -1;
+                } else {
+                    parts.add(s.substring(plainStart, i));
                 }
-                out += pdfGlyphImageHtml(cp, styleStack[styleStack.size() - 1]);
-            } else if (codepointNeedsUnicodeFont(cp)) {
-                if (runStart < 0)
+                parts.add(pdfGlyphImageHtml(cp, styleStack[styleStack.size() - 1]));
+                plainStart = i + 1;
+            } else if (codepointNeedsUnicodeFont(cp) || nextCodepointIsCombiningMark(s, i, len)) {
+                if (runStart < 0) {
+                    parts.add(s.substring(plainStart, i));
                     runStart = i;
-            } else if (nextCodepointIsCombiningMark(s, i, len)) {
-                if (runStart < 0)
-                    runStart = i;
-            } else {
-                if (runStart >= 0) {
-                    out +=
-                        '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' +
-                        s.substring(runStart, i) +
-                        '</span>';
-                    runStart = -1;
                 }
-                out += s.substring(i, i + 1);
+            } else if (runStart >= 0) {
+                parts.add(unicodeFontRun(s.substring(runStart, i)));
+                runStart = -1;
+                plainStart = i;
             }
             i++;
         }
-        if (runStart >= 0) {
-            out +=
-                '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' +
-                s.substring(runStart, len) +
-                '</span>';
-        }
-        return out;
+        parts.add(runStart >= 0 ? unicodeFontRun(s.substring(runStart, len)) : s.substring(plainStart, len));
+        return String.join(parts, '');
+    }
+
+    private static String unicodeFontRun(String text) {
+        return '<span style="font-family:\'Arial Unicode MS\', sans-serif;">' + text + '</span>';
     }
 
     private static Boolean nextCodepointIsCombiningMark(String s, Integer i, Integer len) {
@@ -14491,20 +15676,51 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 s = s.replace(token, String.fromCharArray(new List<Integer>{ entityMap.get(name) }));
             }
         }
-        Matcher numeric = Pattern.compile('&#(x[0-9a-fA-F]+|[0-9]+);').matcher(s);
-        String out = '';
+        // #760 — this runs over the whole merged body, so it scans with indexOf rather
+        // than a regex: Apex stops a regex that reads about a megabyte of input with an
+        // uncatchable "Regex too complicated", and any `&amp;` in a large statement got
+        // here. Matches exactly what `&#(x[0-9a-fA-F]+|[0-9]+);` matched.
+        Integer at = s.indexOf('&#');
+        if (at == -1) {
+            return s;
+        }
+        Integer len = s.length();
+        List<String> parts = new List<String>();
         Integer last = 0;
-        while (numeric.find()) {
-            Integer cp = parseHtmlEntityCodepoint(numeric.group(1));
-            if (cp != null && codepointNeedsUnicodeFont(cp)) {
-                out += s.substring(last, numeric.start()) + String.fromCharArray(new List<Integer>{ cp });
-                last = numeric.end();
+        while (at != -1) {
+            Integer digitsStart = at + 2;
+            Boolean hex = digitsStart < len && s.charAt(digitsStart) == 120; // 'x'
+            Integer j = hex ? digitsStart + 1 : digitsStart;
+            while (j < len && (hex ? isHexDigit(s.charAt(j)) : isDecimalDigit(s.charAt(j)))) {
+                j++;
+            }
+            Integer firstDigit = hex ? digitsStart + 1 : digitsStart;
+            if (j > firstDigit && j < len && s.charAt(j) == 59) {
+                // ';'
+                Integer cp = parseHtmlEntityCodepoint(s.substring(digitsStart, j));
+                if (cp != null && codepointNeedsUnicodeFont(cp)) {
+                    parts.add(s.substring(last, at));
+                    parts.add(String.fromCharArray(new List<Integer>{ cp }));
+                    last = j + 1;
+                }
+                at = s.indexOf('&#', j + 1);
+            } else {
+                at = s.indexOf('&#', at + 1);
             }
         }
-        if (last > 0) {
-            s = out + s.substring(last);
+        if (last == 0) {
+            return s;
         }
-        return s;
+        parts.add(s.substring(last));
+        return String.join(parts, '');
+    }
+
+    private static Boolean isDecimalDigit(Integer c) {
+        return c >= 48 && c <= 57;
+    }
+
+    private static Boolean isHexDigit(Integer c) {
+        return isDecimalDigit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
     }
 
     private static Integer parseHtmlEntityCodepoint(String raw) {
@@ -14534,11 +15750,127 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         return value;
     }
 
+    // #683 — page-counter tokens. Case-insensitive and whitespace-tolerant like every
+    // other merge tag ({pagenumber}, { TotalPages }); {PageTotal} is accepted as an
+    // alias of {TotalPages} because the designer's toolbar key suggested that name.
+    // Only real braces match: an author who writes &#123;PageNumber&#125; in the body
+    // is asking for the literal text (header/footer entities are decoded before merge).
+    //
+    // #760 — found with indexOf, never a Pattern. These scans run over the whole merged
+    // body of every HTML and Canvas PDF, and Apex stops any regex that has to read about
+    // a megabyte of input with "Regex too complicated", a LimitException nothing can
+    // catch. A statement with a few thousand rows is that big.
+    // Index 0 is the page number; every other name is the page total.
+    private static final List<String> PAGE_COUNTER_NAMES = new List<String>{ 'PageNumber', 'TotalPages', 'PageTotal' };
+    @TestVisible
+    private static final String PAGE_NUMBER_CLASS = 'docgen-page-number';
+    @TestVisible
+    private static final String TOTAL_PAGES_CLASS = 'docgen-total-pages';
+    // What a plain counter band looked like before #683 flattened it into an @page
+    // margin box — kept as the inherited default so existing footers do not change.
+    private static final String COUNTER_BAND_STYLE = 'text-align: center; font-size: 9pt; color: #444;';
+
+    // Markup that means the author laid the band out themselves.
+    private static final Pattern AUTHORED_BAND_LAYOUT = Pattern.compile(
+        '(?i)<(?:img|table|svg)\\b|\\s(?:style|class|align)\\s*='
+    );
+
     private static Boolean hasPageCounterTokens(String html) {
-        if (String.isBlank(html)) {
-            return false;
+        return String.isNotBlank(html) && mentionsPageCounter(html) && nextPageCounterToken(html, 0) != null;
+    }
+
+    /** Cheap first pass: most bodies never name a counter, so they skip the brace scan. */
+    private static Boolean mentionsPageCounter(String html) {
+        for (String name : PAGE_COUNTER_NAMES) {
+            if (html.containsIgnoreCase(name)) {
+                return true;
+            }
         }
-        return html.contains('{PageNumber}') || html.contains('{TotalPages}');
+        return false;
+    }
+
+    /**
+     * The next `{ name }` page-counter token at or after fromIndex, as
+     * {start, end (exclusive), index into PAGE_COUNTER_NAMES}, or null. Matches what
+     * the #683 pattern `(?i)\{\s*(PageNumber|TotalPages|PageTotal)\s*\}` matched.
+     */
+    private static List<Integer> nextPageCounterToken(String html, Integer fromIndex) {
+        Integer open = html.indexOf('{', fromIndex);
+        while (open >= 0) {
+            Integer nameStart = skipRegexWhitespace(html, open + 1);
+            for (Integer kind = 0; kind < PAGE_COUNTER_NAMES.size(); kind++) {
+                String name = PAGE_COUNTER_NAMES[kind];
+                Integer nameEnd = nameStart + name.length();
+                if (nameEnd <= html.length() && html.substring(nameStart, nameEnd).equalsIgnoreCase(name)) {
+                    Integer close = skipRegexWhitespace(html, nameEnd);
+                    if (close < html.length() && html.charAt(close) == 125) {
+                        return new List<Integer>{ open, close + 1, kind };
+                    }
+                }
+            }
+            open = html.indexOf('{', open + 1);
+        }
+        return null;
+    }
+
+    /** First index at or after i that is not regex `\s` whitespace (space, tab, LF, VT, FF, CR). */
+    @TestVisible
+    private static Integer skipRegexWhitespace(String text, Integer i) {
+        while (i < text.length()) {
+            Integer c = text.charAt(i);
+            if (c != 32 && (c < 9 || c > 13)) {
+                break;
+            }
+            i++;
+        }
+        return i;
+    }
+
+    /** Last index at or before i that is not regex `\s` whitespace; -1 when there is none. */
+    @TestVisible
+    private static Integer skipRegexWhitespaceBack(String text, Integer i) {
+        while (i >= 0) {
+            Integer c = text.charAt(i);
+            if (c != 32 && (c < 9 || c > 13)) {
+                break;
+            }
+            i--;
+        }
+        return i;
+    }
+
+    /** Regex `\w`: ASCII letters, digits and underscore. */
+    @TestVisible
+    private static Boolean isRegexWordChar(Integer c) {
+        return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+    }
+
+    /** True when a counter band is plain text in simple wrappers — no images, tables or styling. */
+    private static Boolean isPlainCounterBand(String html) {
+        return !AUTHORED_BAND_LAYOUT.matcher(html).find();
+    }
+
+    /** Replaces every page-counter token with the span its `:before` counter rule fills. */
+    @TestVisible
+    private static String toPageCounterSpans(String html) {
+        if (String.isBlank(html) || !mentionsPageCounter(html)) {
+            return html;
+        }
+        List<String> parts = new List<String>();
+        Integer last = 0;
+        List<Integer> token = nextPageCounterToken(html, 0);
+        while (token != null) {
+            String cls = token[2] == 0 ? PAGE_NUMBER_CLASS : TOTAL_PAGES_CLASS;
+            parts.add(html.substring(last, token[0]));
+            parts.add('<span class="' + cls + '"></span>');
+            last = token[1];
+            token = nextPageCounterToken(html, last);
+        }
+        if (parts.isEmpty()) {
+            return html;
+        }
+        parts.add(html.substring(last));
+        return String.join(parts, '');
     }
 
     // v1.90 — detect an author-declared @page rule in concatenated <style> blocks.
@@ -14672,65 +16004,5 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         if (v > 3.0)
             return 3.0;
         return v;
-    }
-
-    /**
-     * Converts a user-authored header/footer HTML fragment containing
-     * {PageNumber} / {TotalPages} tokens into a Flying Saucer @page margin
-     * box `content` property value.
-     *
-     * HTML tags are stripped (flattened to plain text) because @page content
-     * only accepts strings + counter() functions. Tokens become counter(page)
-     * / counter(pages) calls; surrounding text becomes CSS string literals.
-     *
-     * Example:
-     *   "<div>Page {PageNumber} of {TotalPages}</div>"
-     *     → content: "Page " counter(page) " of " counter(pages);
-     */
-    private static String buildPageMarginContentCss(String html) {
-        String text = html == null ? '' : decodeBraceEntities(html).replaceAll('<[^>]+>', '');
-        text = text.replace('&nbsp;', ' ')
-            .replace('&amp;', '&')
-            .replace('&lt;', '<')
-            .replace('&gt;', '>')
-            .replace('&quot;', '"')
-            .replace('&#39;', '\'');
-
-        List<String> parts = new List<String>();
-        Integer cursor = 0;
-        while (cursor < text.length()) {
-            Integer pnIdx = text.indexOf('{PageNumber}', cursor);
-            Integer tpIdx = text.indexOf('{TotalPages}', cursor);
-
-            Integer next = -1;
-            String counterFn = null;
-            if (pnIdx != -1 && (tpIdx == -1 || pnIdx < tpIdx)) {
-                next = pnIdx;
-                counterFn = 'counter(page)';
-            } else if (tpIdx != -1) {
-                next = tpIdx;
-                counterFn = 'counter(pages)';
-            }
-
-            if (next == -1) {
-                if (cursor < text.length()) {
-                    parts.add('"' + escapeForCssString(text.substring(cursor)) + '"');
-                }
-                break;
-            }
-            if (next > cursor) {
-                parts.add('"' + escapeForCssString(text.substring(cursor, next)) + '"');
-            }
-            parts.add(counterFn);
-            cursor = next + 12; // both tokens are 12 chars ({PageNumber}, {TotalPages})
-        }
-        if (parts.isEmpty()) {
-            parts.add('""');
-        }
-        return 'content: ' + String.join(parts, ' ') + ';';
-    }
-
-    private static String escapeForCssString(String s) {
-        return s.replace('\\', '\\\\').replace('"', '\\"');
     }
 }

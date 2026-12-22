@@ -15,6 +15,8 @@ import getSignatureCertificate from '@salesforce/apex/DocGenSignatureController.
 import saveCompositedSignedPdf from '@salesforce/apex/DocGenSignatureController.saveCompositedSignedPdf';
 import savePdfSignature from '@salesforce/apex/DocGenSignatureController.savePdfSignature';
 import declineSignature from '@salesforce/apex/DocGenSignatureController.declineSignature';
+import verifyConsentText from '@salesforce/apex/DocGenSignatureController.verifyConsentText';
+import CONSENT_DEFAULT from '@salesforce/label/c.DocGenSigner_ConsentDefault';
 import {
     parseToken,
     classifyStatus,
@@ -29,6 +31,8 @@ import {
     formatPickedDate,
     validateFormValues,
     formFieldNeedles,
+    formFieldDisplay,
+    hitToPdfRect,
     restoreLostMarks,
     initialsOf,
     safeColor,
@@ -39,13 +43,13 @@ import {
 } from './signerCore';
 import { createDrawPad } from './drawPad';
 
-// Same wording as the signing page, so the legal text is identical.
-const CONSENT_TEXT =
-    'I agree to sign this document electronically. I understand that my typed name constitutes my legal ' +
-    'electronic signature, and I consent to conducting this transaction electronically.';
+// #719 — the consent sentence comes from the server (the template's, else the org default,
+// else the built-in label CONSENT_DEFAULT), the same text every signing page shows. The label
+// is only the placeholder until validateToken answers.
+const CONSENT_CHANGED_MESSAGE = 'The agreement text was updated. Please read it and tick the box again to sign.';
 const MAX_PAGE_SCALE = 1.8;
 const DEFAULT_BRAND = '#0176d3';
-const CHIP_LABEL = { Full: 'SIGN HERE', Initials: 'INITIAL HERE', Date: 'DATE', DatePick: 'DATE' };
+const CHIP_LABEL = { Full: 'SIGN HERE', Initials: 'INITIAL HERE', Date: 'DATE', DatePick: 'DATE', Title: 'TITLE' };
 // Signed-field look, matching the signing page's .spot-chip.signed: the mark on a green line with a
 // small green check tab above it, and a drawn mark capped at the page's 26px height.
 const SIGNED_GREEN = '#2e844a';
@@ -59,7 +63,7 @@ const SCRIPT_FONT = "'Segoe Script','Brush Script MT','Snell Roundhand',cursive"
  * it calls the same signing server code (DocGenSignatureController @AuraEnabled methods) in the same
  * order, so the audit trail is identical: same audit row, SHA-256 of the composited bytes,
  * immutability triggers, Certificate of Completion, completion emails. Covered, as on the page:
- * guided on-document fields (Full, Initials, Date, DatePick), draw or type, type-only mode, signer
+ * guided on-document fields (Full, Initials, Date, DatePick, Title), draw or type, type-only mode, signer
  * form fields, the email-PIN step, decline, branding, multi-signer progress, returning signers, and
  * documents with no fields (typed-name signing). The one thing it refuses is a prepared uploaded
  * PDF (see signerCore.assessSupport).
@@ -161,6 +165,9 @@ export default class DocGenFlowSigner extends LightningElement {
     _token;
     _status;
     _signerData;
+    // #719 — the server-resolved consent text and its fingerprint (see verifyConsentText).
+    _consentText;
+    _consentHash;
     _sourceBytes;
     _spots = [];
     _pagesByNum = {};
@@ -288,13 +295,16 @@ export default class DocGenFlowSigner extends LightningElement {
     get isDatePick() {
         return !!this.activeSpot && this.activeSpot.placement.type === 'DatePick';
     }
+    get isTitle() {
+        return !!this.activeSpot && this.activeSpot.placement.type === 'Title';
+    }
     get typeOnly() {
         return !!(this._signerData && this._signerData.typeOnly);
     }
     // A signature or initials field offers the draw pad AND the typed field together (as the signing
     // page does); a drawn mark wins when present. Type-only requests never offer the pad.
     get showPad() {
-        return !!this.activeSpot && !this.isDatePick && !this.typeOnly;
+        return !!this.activeSpot && !this.isDatePick && !this.isTitle && !this.typeOnly;
     }
     get showTyped() {
         return !!this.activeSpot && !this.isDatePick;
@@ -302,19 +312,32 @@ export default class DocGenFlowSigner extends LightningElement {
     get captureTitle() {
         if (!this.activeSpot) return '';
         if (this.isDatePick) return 'Select a Date';
+        if (this.isTitle) return 'Add Title';
         return this.activeSpot.placement.type === 'Initials' ? 'Add Initials' : 'Sign Here';
     }
     get captureSubtitle() {
         if (!this.activeSpot) return '';
         if (this.isDatePick) return 'Choose the date for this field.';
+        if (this.isTitle) return 'Enter your title or role for this field.';
         return this.activeSpot.placement.type === 'Initials'
             ? 'Type your initials for this field.'
             : 'Type your full name to sign this field.';
     }
     get typedLabel() {
+        if (this.isTitle) return 'Title';
         return this.activeSpot && this.activeSpot.placement.type === 'Initials'
             ? 'Your initials'
             : 'Type your full name to sign';
+    }
+    get typedPlaceholder() {
+        if (this.isTitle) return 'e.g., Director of Operations';
+        return this.activeSpot && this.activeSpot.placement.type === 'Initials' ? 'e.g., JS' : 'e.g., John Smith';
+    }
+    get typedAutocomplete() {
+        return this.isTitle ? 'organization-title' : 'name';
+    }
+    get typedMaxLength() {
+        return this.isTitle ? 255 : 60;
     }
     get saveDisabled() {
         if (this.captureBusy) return true;
@@ -331,7 +354,7 @@ export default class DocGenFlowSigner extends LightningElement {
         );
     }
     get consentText() {
-        return CONSENT_TEXT;
+        return this._consentText || CONSENT_DEFAULT;
     }
     get submitDisabled() {
         return !this.consentChecked;
@@ -434,6 +457,8 @@ export default class DocGenFlowSigner extends LightningElement {
                 return;
             }
             this._signerData = signerData;
+            this._consentText = signerData.consentText || CONSENT_DEFAULT;
+            this._consentHash = signerData.consentHash || null;
             this.signerName = signerData.signerName || '';
             this.roleName = signerData.roleName || '';
             this.documentTitle = signerData.documentTitle || 'Document';
@@ -742,11 +767,25 @@ export default class DocGenFlowSigner extends LightningElement {
             isPicklist: type === 'picklist',
             isInput: type !== 'checkbox' && type !== 'picklist',
             htmlType: type === 'number' ? 'number' : type === 'date' ? 'date' : 'text',
-            options: (d.choices || []).map((c) => ({ label: c, value: c })),
-            value: '',
-            checked: false,
+            options: this._fieldOptions(d),
+            // #601 — pre-filled from the related record (the input's Mapped Field); editable.
+            value: type === 'checkbox' || !this._hasValue(d.value) ? '' : String(d.value),
+            checked: type === 'checkbox' && (d.value === true || d.value === 'true'),
             error: ''
         };
+    }
+
+    _hasValue(v) {
+        return v !== undefined && v !== null && v !== '';
+    }
+
+    // Picklist choices, plus the pre-filled record value when it is not one of them.
+    _fieldOptions(d) {
+        const opts = (d.choices || []).map((c) => ({ label: c, value: c }));
+        if (d.type === 'picklist' && this._hasValue(d.value) && !opts.some((o) => o.value === String(d.value))) {
+            opts.push({ label: String(d.value), value: String(d.value) });
+        }
+        return opts;
     }
 
     async _renderPage(pageNum) {
@@ -794,9 +833,49 @@ export default class DocGenFlowSigner extends LightningElement {
         if (!res.valid) return;
         this._formValues = res.values;
         this._formFieldJson = JSON.stringify(res.values);
+        this._showAnswersOnDocument();
         this.formStep = false;
         // Fields are collected up front, before any signing; carry straight on into signing.
         if (!this.legacy && this._firstPending()) this.handleStart();
+    }
+
+    // #601 — show the signer's answers on the document as soon as they are entered, like a signature
+    // or date preview: at the same @@FF-key@@ anchors and text size compositeSignedPdf stamps them
+    // with, so the preview matches the finished PDF. Display only; the submitted values are unchanged.
+    _showAnswersOnDocument() {
+        (this._ffAnswerEls || []).forEach((el) => el.remove());
+        this._ffAnswerEls = [];
+        const byKey = {};
+        this._formDefs.forEach((d) => {
+            byKey[d.key] = d;
+        });
+        for (const h of this._ffHits || []) {
+            const key = h.needle.substring(5, h.needle.length - 2); // strip "@@FF-" and "@@"
+            const def = byKey[key];
+            const pg = this._pagesByNum[h.page];
+            if (!def || !pg) continue;
+            const text = formFieldDisplay(def, this._formValues ? this._formValues[key] : undefined);
+            if (!text) continue;
+            const r = hitToPdfRect(h, this._pagesByNum);
+            if (!r) continue;
+            const scale = pg.viewport.scale; // screen px per PDF point
+            const fontPx = (r.h >= 6 ? Math.max(Math.min(r.h, 12), 8) : 10) * scale;
+            // The PDF draws the text's baseline 1pt above the anchor's bottom.
+            const baseline = h.box.y + h.box.h - scale;
+            const el = document.createElement('div');
+            el.textContent = text;
+            el.style.cssText =
+                'position:absolute;white-space:nowrap;font-family:Helvetica,Arial,sans-serif;line-height:1;' +
+                'color:#000;pointer-events:none;z-index:4;left:' +
+                h.box.x +
+                'px;top:' +
+                (baseline - fontPx * 0.8) +
+                'px;font-size:' +
+                fontPx +
+                'px;';
+            pg.wrap.appendChild(el);
+            this._ffAnswerEls.push(el);
+        }
     }
 
     // ---------------------------------------------------------------- spots (the on-document fields)
@@ -886,7 +965,7 @@ export default class DocGenFlowSigner extends LightningElement {
         const t = document.createElement('span');
         t.textContent = spot.value || spot.placement.signedValue || '';
         t.style.cssText =
-            type === 'Date' || type === 'DatePick'
+            type === 'Date' || type === 'DatePick' || type === 'Title'
                 ? 'font:600 12px/1.2 Arial,sans-serif;color:#161616;'
                 : 'font-family:' + SCRIPT_FONT + ';font-size:17px;font-weight:400;line-height:1.1;color:#16324f;';
         chip.appendChild(t);
@@ -965,7 +1044,13 @@ export default class DocGenFlowSigner extends LightningElement {
         this.padInked = false;
         this.dateValue = '';
         const name = this.signerName || '';
-        this.typedValue = spot.placement.type === 'Initials' ? initialsOf(name) : name;
+        const spotType = spot.placement.type;
+        this.typedValue =
+            spotType === 'Title'
+                ? spot.value || spot.placement.signedValue || ''
+                : spotType === 'Initials'
+                  ? initialsOf(name)
+                  : name;
         this._padNeedsResize = true;
         this._scrollTo(spot);
     }
@@ -1060,13 +1145,18 @@ export default class DocGenFlowSigner extends LightningElement {
             const typed = (this.typedValue || '').trim();
             if (!typed) {
                 this.captureError =
-                    'Please draw or type your ' + (spot.placement.type === 'Initials' ? 'initials.' : 'name.');
+                    spot.placement.type === 'Title'
+                        ? 'Enter your title.'
+                        : 'Please draw or type your ' + (spot.placement.type === 'Initials' ? 'initials.' : 'name.');
                 return;
             }
             if (!isWinAnsiSafe(typed)) {
-                this.captureError = this.typeOnly
-                    ? "These characters can't be placed on the PDF. Please use only Latin letters."
-                    : 'These characters cannot be placed on the PDF. Please draw your signature instead.';
+                // A Title field never offers the draw pad (see showPad), so "draw it instead" would be
+                // advice the signer cannot follow — Title gets the Latin-letters message too.
+                this.captureError =
+                    this.typeOnly || this.isTitle
+                        ? "These characters can't be placed on the PDF. Please use only Latin letters."
+                        : 'These characters cannot be placed on the PDF. Please draw your signature instead.';
                 return;
             }
             serverValue = typed;
@@ -1132,11 +1222,31 @@ export default class DocGenFlowSigner extends LightningElement {
         this.legacyName = e.target.value;
     }
 
+    /**
+     * #719 — just before saving, confirms the consent text on screen is still the one the
+     * server resolves. If an admin changed it after this signer opened the document, shows
+     * the new text, clears the checkbox and returns false: the signer agrees again. The save
+     * records the server's text either way, never text sent from here.
+     */
+    async _consentStillCurrent() {
+        const res = await verifyConsentText({ token: this._token, consentHash: this._consentHash || '' });
+        if (res && res.current === true) return true;
+        if (res && res.consentText) {
+            this._consentText = res.consentText;
+            this._consentHash = res.consentHash || null;
+        }
+        this.consentChecked = false;
+        this.state = 'ready';
+        this.bannerText = CONSENT_CHANGED_MESSAGE;
+        return false;
+    }
+
     async handleFinish() {
         if (!this.allSigned || !this.consentChecked || this.state !== 'ready') return;
         this.state = 'submitting';
         this.bannerText = '';
         try {
+            if (!(await this._consentStillCurrent())) return;
             // Fail closed: without the certificate roster we cannot know whether this signer
             // completes the request, and a completing signer's PDF must carry the certificate page.
             const cert = await getSignatureCertificate({ token: this._token });
@@ -1184,6 +1294,7 @@ export default class DocGenFlowSigner extends LightningElement {
         this.state = 'submitting';
         this.bannerText = '';
         try {
+            if (!(await this._consentStillCurrent())) return;
             const res = await savePdfSignature({
                 token: this._token,
                 typedName: this.legacyName.trim(),

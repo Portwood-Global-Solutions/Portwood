@@ -1,4 +1,4 @@
-# Portwood 3.66.0 authoring and workflow context
+# Portwood 3.68.0 authoring and workflow context
 
 Use this reference with the data shape from Copy AI Prompt. Ask for the template type, output format, generation entry point, selected fields and relationship aliases. For signing, ask for the roles, audience and delivery route. Use fictional values for examples. Preserve existing bindings on edits.
 
@@ -1069,6 +1069,8 @@ Edit labels or mappings under **Fillable Fields** and use **Save Mapping**. If y
 
 Portwood reads actual PDF form fields; it does not recognize a printed blank line as a field. Standard AcroForm PDFs are the intended format. XFA-only, encrypted, or unusual forms may need a different source file.
 
+A PDF with no form fields, such as one with only typed text or merge tags, is rejected at upload with **PDF has no fillable fields**, and the file is not saved. Add form fields in a PDF editor and upload it again, or use a Word or HTML template for a document with merge tags.
+
 Generated fields remain editable unless you turn on flattening.
 
 Bulk generation supports these templates as **Individual Files**. Combined-PDF modes are not supported for fillable PDF templates.
@@ -1095,7 +1097,7 @@ If you want only the values with no boxes, draw the boxes as part of each form f
 
 - **Generation stops with a message about compressed object streams.** The PDF stores its pages in a compressed form that Portwood cannot rewrite. Upload the same PDF again as a new version, then generate again. Or turn off **Flatten PDF on generation** for this template.
 - **The option is missing.** Check that **Type** is **PDF**. If it still does not appear, you lack edit access to the **Flatten PDF on Generation** field. The **DocGen_Admin** permission set includes it; an admin using a custom permission set must grant access to that field.
-- **A value is missing.** Check that the field is mapped under **Fillable Fields** and that the record has a value. Unmapped fields keep their original appearance.
+- **A value is missing.** Check that the field is mapped under **Fillable Fields** and that the record has a value. Explicitly mapped fields clear to blank (or unchecked) when the Salesforce value is null or empty so template sample text is never carried over, while unmapped fields keep their original text and appearance.
 
 Try the [unfilled service acceptance form](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/docs/knowledgebase/examples/acceptance/acceptance-form.pdf) with the Account **Name** field. Compare your result with the [flattened sample](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/docs/knowledgebase/examples/acceptance/flattened-acceptance.pdf). Both display in a PDF reader. Only the source contains an editable Name widget.
 
@@ -1155,6 +1157,22 @@ Macro-enabled templates retain `.xlsm` output. Microsoft Excel may block macros 
 
 For a large workbook, run a small batch first and open every worksheet. Check that the expected names appear on the detail sheet as well as the cover. Keep the .xlsm format if the workbook uses macros. If the job reports a size error, reduce its rows or columns and retry.
 
+#### Generate a workbook or deck with thousands of related records
+
+Use **Portwood Runner** on the record page. When a related list is too large to merge in one request, for example an Account with 12,000 Opportunities, the runner reads the records in pages of 500 and fills in the loop row in your browser. Keep the page open until the file downloads or is saved to the record. Smaller lists merge on the server as before.
+
+Set the template up like this:
+
+- **Excel:** put `{#Opportunities}` and `{/Opportunities}` in the same worksheet row, for example in its first and last cells, with no other loop in that row. Formulas, totals, merged cells, filters, tables, named ranges and the print area follow the new rows as described above.
+- **PowerPoint:** put the loop in a table row to get one table row per record. A loop inside a text box repeats the text between its tags. The slide repeats until every record fits, with the title and the table's heading rows on each copy and any total row on the last one. Expect many slides: 1,800 records at about 17 rows a slide make more than 100.
+- In the loop row, use plain field tags such as `{Name}` and `{Amount}`. A cell that holds only one number field becomes a real number. `:currency` prints US dollars, and other format suffixes print the raw value; format the cell in Excel instead. Dates are written as text such as `2026-12-10`, and checkboxes as `true` or `false`. Images, nested loops and conditions in the loop row are not filled in.
+
+Tags outside the loop still work. `{Opportunities.totalSize}` and `{COUNT:Opportunities}` print the number of records. `{SUM:Opportunities.Amount}`, `AVG`, `MIN` and `MAX` use the list's own filter. Each of those reads every record, so in a large workbook prefer an Excel formula such as `=SUM(D5:D5)` below the loop row; it grows to cover every row. A chart over the large list counts every related record unless the chart has its own `where=`.
+
+You are done when the file opens and the last record, the totals row and anything below it appear at the bottom of the sheet or table.
+
+If generation stops with a message about the loop row, move the opening and closing tags into one row and remove any second loop from that row. A worksheet holds at most 1,048,576 rows; a larger list is refused before generation starts. This browser path is not available from Flow or Apex.
+
 #### Make a PowerPoint template
 
 1. Add field tags to a copy of a `.pptx` deck.
@@ -1166,7 +1184,7 @@ Basic fields, parent lookups, formats, and supported loops can be used. Complex 
 
 #### Choose the right output
 
-Excel templates produce Excel files; PowerPoint templates produce PowerPoint files. These templates cannot produce a combined PDF in bulk generation. Choose **Individual Files** for bulk Office output.
+Word templates can output either PDF or editable Word (`.docx`) files, and both output formats support **Merge in Browser** in bulk generation. Excel templates produce Excel files; PowerPoint templates produce PowerPoint files. Excel and PowerPoint templates cannot produce a combined PDF or Word file in bulk generation — choose **Individual Files** for bulk Excel or PowerPoint output.
 
 <a id="ai-authoring"></a>
 
@@ -1204,7 +1222,7 @@ Check field names, opening and closing tags, page size, images, long text, and p
 
 #### Give your assistant the right fields and examples
 
-Download the [Portwood authoring and automation context](https://portwood.dev/demos/studio/portwood-authoring-context.md) and attach it to your assistant along with **Copy AI Prompt** from the actual template. The download combines tag syntax, CSS, complete example HTML, Flow contracts and signing recipes. The copied prompt supplies your template's data shape. Add the approved snippet keys, font tags, signer roles, output format and generation entry point you intend to use.
+Download the [Portwood authoring and automation context](https://portwood.dev/demos/studio/portwood-authoring-context.md) and attach it to your assistant along with **Copy AI Prompt** from the actual template. The download combines tag syntax, CSS, complete example HTML, Flow contracts and signing recipes. The copied prompt supplies your template's data shape. Add the approved snippet keys, signer roles, output format and generation entry point you intend to use.
 
 Try this request: “Build a two-page service review. Use the Account and Opportunities fields in my query. Keep the totals together, use our approved handoff snippet, and give me the body and footer separately. Then show how to pass the single signer's returned URL to a Screen Flow.” Check the PDF with zero rows and again with enough rows to cross a page. Test the Flow separately with an authorized practice signer.
 
@@ -1512,9 +1530,9 @@ Use **Revision history** to inspect an earlier version. **Restore as new revisio
 
 Use HTML body fragments with paragraphs, headings, lists, tables, links, alignment, page breaks, and inline styles. The editor keeps the content inside its frame when switching between Write, HTML source, and Preview. Pasted text keeps its meaningful spacing and paragraph breaks.
 
-Approved custom font tags can be used inside the fragment. PDF preview and generated PDF output use the approved embedded font. Native Word, Excel, and PowerPoint output carries the font family and formatting; recipients need the font installed in their Office application for the same typeface to display.
+Custom fonts are retired, so don't add font tags to a fragment. A fragment that already contains one keeps printing with that face in PDF output. Native Word, Excel, and PowerPoint output carries the font family and formatting; recipients need the font installed in their Office application for the same typeface to display.
 
-Images and other reusable assets can be referenced with their normal asset tags. Copy the real image or font tag from Assets rather than typing an unapproved key.
+Images and other reusable assets can be referenced with their normal asset tags. Copy the real image tag from Assets rather than typing an unapproved key.
 
 #### Supported templates and output
 
@@ -1672,33 +1690,39 @@ Generate the actual output format. Confirm chart labels are legible and totals m
 
 <a id="custom-fonts"></a>
 
-## Use custom PDF fonts
+## Custom PDF fonts (retired)
 
-Use your organization's approved font in generated PDFs.
+Custom fonts are retired. Portwood no longer lets you upload, approve, or choose a custom font for new work. Use the built-in PDF fonts instead.
 
-**Before you start:** You need Portwood Admin access or **Manage Portwood Fonts**. You also need a static `.ttf` font and permission to host and embed it.
+#### What changed
 
-#### Upload and approve
+- **Assets** no longer has a **Custom Fonts** tab. Where the **Portwood Font Library** component was already placed on a Lightning page, it now shows a notice instead of the font library.
+- The font pickers in **Canvas** and the **HTML designer** list only the built-in fonts.
+- Text pasted in a custom font's family no longer picks up that font.
+- The AI prompt from **Copy AI Prompt** and **Generate with Agentforce** no longer suggests font tags.
 
-1. Open **Portwood → Assets → Custom Fonts**.
-2. Choose **Upload font** for one face, or **Bulk upload fonts** for several.
-3. Upload the static TrueType file and confirm its usage rights.
-4. Set a clear font key using lowercase letters, numbers, and hyphens.
-5. Set a unique **font tag API name** for this face, such as `poppins-bold`. Reuse this API name when moving the same face to another environment.
-6. Open the face and generate its **native PDF specimen**.
-7. Check the letters, numbers, accents, symbols, weight, and spacing your documents need.
-8. Confirm you reviewed the specimen, then **Approve** the face.
+#### Templates that already use a custom font
 
-Only approved faces become available for new selections. Upload regular, bold, and italic faces separately when your documents need them.
+They keep working. A template that already uses an approved face, through the font picker or a `{%font:…}` tag in its HTML, keeps printing with that face. While you edit it, the font picker still shows that face for the text that uses it.
 
-![The Custom Fonts workspace explains upload, specimen review, and approval before use](docs/images/userguide/v3.60/custom-fonts.png)
+To move a template to a built-in font:
 
-#### Use the font
+1. Open the template in the designer.
+2. Select the text that uses the custom font and choose a built-in font. In HTML source, remove the `{%font:…}` tag from the element's `style` attribute instead.
+3. Save the template and generate a test document.
 
-- **Canvas:** Select the text box and choose the face in **PDF font**.
-- **HTML designer:** Select the face in the font picker.
-- **HTML source:** Copy the face's verified font tag from its detail panel and use it in a quoted inline `style` attribute. API-name tags such as `{%font:poppins-bold}` remain portable across environments.
-- **Imported Word/HTML:** Portwood can match an approved face to the declared family, weight, and style. Check the generated PDF to confirm the match.
+You are done when the generated PDF shows the built-in font. Don't delete a face's font records while any template still uses it.
+
+#### Choose a built-in font
+
+| Font      | Use it for                                                         |
+| --------- | ------------------------------------------------------------------ |
+| Helvetica | The default. Clean sans-serif body text                            |
+| Times     | Formal documents                                                   |
+| Courier   | Codes, reference numbers, and aligned figures                      |
+| Unicode   | International text, symbols, and CJK characters (Arial Unicode MS) |
+
+Built-in fonts don't cover every character. Use **Unicode** for text outside Western European languages, and test the actual text in a generated PDF.
 
 #### Fonts from a Static Resource in the Designer preview
 
@@ -1708,21 +1732,13 @@ An imported HTML template can load a font from your org's Static Resources with 
 - The preview does not load font addresses that point at another org or an outside website. It shows a fallback font for those instead.
 - Embedded `data:` fonts and relative `/resource/...` addresses load as before.
 
-The preview only shows how the page looks. Check the generated PDF too, and use an approved face when the PDF must use the font.
+The preview only shows how the page looks. Check the generated PDF too, because it can use a fallback font.
 
-#### Replace or stop using a face
+#### If a template with a custom font stops generating
 
-Retire a face to remove it from new selections while preserving existing template revisions. Retired faces can be deleted when they are no longer needed. Do not delete one until you have checked the templates that depend on it.
+A template can fail if the face it uses was deleted or its `{%font:…}` tag is malformed. The error names the problem. Remove the font tag, or choose a built-in font for that text, and generate again.
 
-#### If the upload is rejected or the PDF uses another font
-
-Use a static TrueType face. Variable fonts, color fonts, font collections, unsupported Unicode coverage, or malformed files may be rejected. The supported font character map is limited to the Unicode Basic Multilingual Plane.
-
-A font also needs the glyphs your text uses. Preview a document containing those actual characters. If an approved face cannot be loaded, Portwood can continue using a fallback instead of stopping the whole document.
-
-Bulk upload accepts up to **25 individual files** or a ZIP of up to **200 TTF files / 25 MB**. A document can use up to **16 distinct approved faces**.
-
-This feature controls native PDF output and previews. It does not install fonts on a recipient's computer or embed this font registry into native Excel or PowerPoint files.
+Custom fonts controlled native PDF output only. They never installed fonts on a recipient's computer or embedded fonts into native Word, Excel, or PowerPoint files.
 
 <a id="add-to-record-page"></a>
 
@@ -1788,6 +1804,8 @@ Make a document for the Salesforce record you are looking at.
 
 Your page may show only one destination. Your administrator can hide choices the team does not need.
 
+A template set to **HTML** output offers **Download** only. You get the merged `.html` file to edit before making the PDF; see [PDF or HTML output](#choose-format).
+
 ![The record runner offers the Account Brief template and Save and Download, Download, or Save to Record](docs/images/userguide/v3.60/record-runner.png)
 
 #### Find a saved file
@@ -1837,7 +1855,7 @@ This does not require a template. It is useful for collecting a finished proposa
 
 #### Add an attachment after a generated document
 
-For a PDF template, use **Combine with existing PDFs on this record** if offered. Choose the PDFs to append, then generate.
+For a PDF template, use **Combine with existing PDFs on this record** if offered. Choose the PDFs to append, then generate. Turning **Combine with existing PDFs on this record** off or switching to a different template clears the checked attachment list so the checkboxes, Create button file count, and generated PDF pages always match.
 
 Packets and PDF combines are download workflows. If the result also belongs on the record, upload the finished packet to Files.
 
@@ -1978,7 +1996,7 @@ Make one document per record without opening every record yourself.
 8. Click **Run Bulk Generation**.
 9. Review the job and its files when processing finishes.
 
-To use a saved report, choose **Salesforce report**, search by name, and select a tabular report containing the template object's record ID column. Click **Preview Report Records** to see the number of distinct eligible records after the template filter. If Salesforce truncates the report, you can narrow its filters or confirm generation from the first 2,000 rows. Choose **Merge PDFs in Browser** to stream those records into one PDF.
+To use a saved report, choose **Salesforce report**, search by name, and select a tabular report containing the template object's record ID column. Click **Preview Report Records** to see the number of distinct eligible records after the template filter. If Salesforce truncates the report, you can narrow its filters or confirm generation from the first 2,000 rows. Choose **Merge in Browser** to stream those records into one PDF or Word (`.docx`) download.
 
 The condition is the filter only. Do not start it with `SELECT` or the word `WHERE`.
 
@@ -1997,23 +2015,39 @@ Filters can traverse supported standard lookups as well as custom relationships.
 
 #### Choose the right output
 
-| Mode                      | Use it when…                                           |
-| ------------------------- | ------------------------------------------------------ |
-| **Individual Files**      | Each record needs its own file                         |
-| **Print-Ready Packet**    | You want one PDF covering the selected records         |
-| **Combined + Individual** | You need the individual files and a combined PDF       |
-| **Merge PDFs in Browser** | You want one download from a large set of private PDFs |
+| Mode                                    | Use it when…                                                                   |
+| --------------------------------------- | ------------------------------------------------------------------------------ |
+| **Individual Files**                    | Each record needs its own file                                                 |
+| **Print-Ready Packet**                  | You want one PDF covering the selected records                                 |
+| **Combined + Individual**               | You need the individual files and a combined PDF                               |
+| **Merge in Browser**                    | You want one download from a large set of private PDFs or Word (`.docx`) files |
+| **Merge in Browser + Individual Files** | You want one large download and each record's document saved to that record    |
 
-Word, HTML, and supported Canvas PDF workflows can be used for PDF documents. Native Excel and PowerPoint output and fillable PDF forms require **Individual Files**. Follow any compatibility message shown for the selected template.
+Word (with PDF or Word output), HTML, and supported Canvas workflows can be used with both browser-merge modes. Server-side **Print-Ready Packet** and **Combined + Individual** produce PDF packets; native Excel and PowerPoint output and fillable PDF forms require **Individual Files**. Follow any compatibility message shown for the selected template.
 
-#### Download a large merged PDF
+#### Download a large merged PDF or Word file
 
-1. Select a PDF template and choose **Merge PDFs in Browser**.
+1. Select a supported PDF or native Word template and choose **Merge in Browser**.
 2. Start the run. Portwood makes a private PDF for each selected record in the background.
 3. Open the completed job from its notification or Recent Jobs, then choose **Download merged PDF**.
 4. Keep the browser open while it assembles and saves the PDF. If the connection drops or the page closes, reopen the same job in the same browser profile to resume.
 
-Use a current desktop browser that supports browser-managed file storage. The mode supports up to 100,000 source records and up to 1 MiB per generated PDF. Each source PDF uses Salesforce File storage. The browser needs space for the merged PDF on the device. If some statements fail, review the job and choose **Retry missing PDFs** when available before downloading.
+Use a current desktop browser that supports browser-managed file storage. The mode supports up to 100,000 source records and up to 5.5 MiB (5,767,168 bytes) per generated PDF. Each source PDF uses Salesforce File storage. The browser needs space for the merged PDF on the device. If some statements fail, review the job and choose **Retry missing PDFs** when available before downloading.
+
+Large images are the usual reason a generated PDF is big. PDFs up to 1 MiB download in small groups. A larger PDF downloads on its own, so a run with many large PDFs takes longer to assemble. A record whose PDF is over 5.5 MiB fails, and the job lists it as `Source N: PDF exceeds the 5.5 MiB per-source limit for browser downloads.` Make the template's images smaller, then choose **Retry missing PDFs**. You can also run those records with **Individual Files** instead.
+
+To keep each record's document as well, choose **Merge in Browser + Individual Files**. It runs as one job. Each record's document is saved to that record's **Notes & Attachments** and listed in the job's **Files**, and the job still offers the merged download. The same 5.5 MiB limit applies. Anyone who can see the job can open the files listed on it, as with the other Individual Files modes.
+
+You can also download the merged file from the job record when your administrator has added **Portwood Job Actions** to the job page. See [Read job status and recover failures](#job-history).
+
+#### Cancel a running job
+
+1. Choose **Cancel Job** on the job status card, or **Cancel** next to the job in **Recent Jobs**.
+2. Confirm.
+
+The job's status changes to **Cancelled**. A record that is already rendering finishes, and no new records start. Portwood then deletes every document the job generated, including documents already saved to records and listed in the job's **Files**. Files the job did not create stay. Large jobs take a few moments to clean up.
+
+A cancelled job cannot be restarted or retried. Start a new job with a narrower filter instead. Cancel appears while a job is **Queued**, **Processing**, or **Recovering**, for the person who started it and for Portwood administrators. It does not appear during the final **Merging** step.
 
 #### Put the documents in order
 
@@ -2021,7 +2055,7 @@ Choose **Sort By** and **Direction** before running. This controls processing an
 
 #### Print double-sided
 
-For Print-Ready Packet, Combined + Individual, or Merge PDFs in Browser, turn on **Duplex Padding** when each document should start on the front of a sheet. Portwood adds a blank page after odd-length documents in the combined packet. Individual files are left unpadded.
+For Print-Ready Packet, Combined + Individual, or PDF **Merge in Browser**, turn on **Duplex Padding** when each document should start on the front of a sheet. Portwood adds a blank page after odd-length documents in the combined PDF packet. Duplex Padding is not used for Word (`.docx`) browser merges, and individual files are left unpadded.
 
 Server-side duplex packets have a size estimate based on the sample record. Large images or embedded fonts can reduce how many documents fit in one packet. Split large runs or choose Individual Files when the estimate or job asks for it.
 
@@ -2050,8 +2084,30 @@ Open **Portwood → Bulk Generation** and its job-history area. Open the job to 
 | **Completed**             | Review the files and counts                                         |
 | **Completed with Errors** | Read the errors and identify which records still need work          |
 | **Failed**                | Read the error before starting another run                          |
+| **Cancelled**             | Someone stopped the job; its generated documents were deleted       |
 
 ![The practice bulk job completed with three successful records and zero errors](docs/images/userguide/v3.60/bulk-completed.png)
+
+#### Act from the job record
+
+Add **Portwood Job Actions** to the Portwood Job record page once:
+
+1. Open any Portwood Job record.
+2. Choose the gear icon, then **Edit Page**.
+3. Drag **Portwood Job Actions** onto the page.
+4. Choose **Save**, then **Activate**.
+
+The component shows only the actions that apply to the job:
+
+- **Download merged PDF** when every PDF of a browser merge is ready, for the person who started the job.
+- **Retry missing PDFs** when some browser-merge PDFs failed.
+- **Cancel Job** while the job is running, for the person who started it and for Portwood administrators.
+
+It refreshes while the job runs.
+
+#### Cancel a job
+
+Cancel stops the job and deletes every document it generated, including documents saved to records. A cancelled job cannot be restarted or retried. See [Make documents for many records](#bulk-generation).
 
 #### Check a partially successful job
 
@@ -2103,13 +2159,13 @@ Uploaded PDFs use **sequential** signing: the second person waits for the first,
 
 1. In **Assign fields to**, select the recipient.
 2. Choose **Signature**, then click the PDF where that person's signature belongs.
-3. Add **Initials**, **Date signed**, or **Date picker** fields if needed.
+3. Add **Initials**, **Date signed**, **Date picker**, or **Title** fields if needed.
 4. Repeat for every recipient.
 5. Use the page controls to inspect every PDF page.
 
 Drag a field to move it. Select it to change **Width** and **Height**, move it with arrow keys, or remove it. Every recipient needs at least one Signature field. Keep all fields inside their pages; the request supports up to **100 fields**.
 
-**Date signed** fills automatically. **Date picker** asks the signer to choose a date.
+**Date signed** fills automatically. **Date picker** asks the signer to choose a date. **Title** asks the signer to type their title or role as plain text.
 
 ![PDF preparation shows fields assigned to Jordan Rivera and placed on the document](docs/images/userguide/v3.60/signature-fields.png)
 
@@ -2165,7 +2221,7 @@ The role **Customer** must match the signer's role in the request. Keep each sig
 
 If the agreement uses a shared clause, place the snippet tag in the template, then add each signing field directly below or beside it in the template body. Check the field count when you select the template in Signature Sender. [Copy a clause with initials and a signature](#shared-content)
 
-Use `Initials` for initials and `DatePick` for a date the signer chooses. Use `:inline` as a final suffix when you intentionally want a compact mark instead of the default signature card.
+Use `Initials` for initials, `DatePick` for a date the signer chooses, and `Title` for a plain-text title or role the signer enters. Use `:inline` as a final suffix when you intentionally want a compact mark instead of the default signature card.
 
 In **Edit Template**, set a default signing order, signed document title, or link expiration for single-template requests. The sender can change any of these when preparing a request. Leave the title blank to use the template name, or leave expiration blank to use the organization setting.
 
@@ -2227,7 +2283,7 @@ If email verification is required, request the code, check the intended inbox, a
 
 On the signing page you can edit the typed name with ink still on the pad. The drawing takes precedence when ink is present. Clear the pad to use the typed name. If the org or template requires typed signatures, type both signatures and initials.
 
-**Date signed** fields fill automatically. A **Date picker** field needs a date you select.
+**Date signed** fields fill automatically. A **Date picker** field needs a date you select. A **Title** field lets you type your title or role as plain text.
 
 ![The signer can type or draw in the signature dialog before moving to the next field](docs/images/userguide/v3.60/signer-enter-signature.png)
 
@@ -2259,7 +2315,7 @@ Some signing flows allow you to leave and resume through the same link while it 
 
 Ask the sender to check whether it expired, was revoked, was replaced by a resend, or has already been completed. Use the newest link after a resend. On a sequential request, your turn may not have started yet.
 
-The signing viewer redraws visible pages when you zoom. Korean and other non-Latin signer names and dates are supported in the signed PDF and certificate. The decline, waiting and final confirmation cards use a plain layout.
+The signing viewer redraws visible pages when you zoom. Korean and other non-Latin signer names, typed signatures, initials, and dates are embedded with standards-compliant font subsets so they render reliably in the signed PDF and completion certificate. The decline, waiting and final confirmation cards use a plain layout.
 
 <a id="event-signing-journey"></a>
 
@@ -2347,6 +2403,21 @@ Completed or cancelled requests do not offer the same resend/revoke actions. If 
 
 An administrator can turn on **Allow Typed Signatures Only** in **Portwood → Signatures** for the whole org, or on an individual template. When enabled, signers type signatures and initials; the draw pad and its Clear button are hidden. The org setting still applies when the template setting is off. Both settings are off by default.
 
+#### Set the consent text
+
+Before signing, every signer ticks a box next to a consent statement. By default it reads: "I agree to sign this document electronically. I understand that my typed name constitutes my legal electronic signature, and I consent to conducting this transaction electronically."
+
+You can replace that statement, for example with your legal team's wording:
+
+- **For the whole org:** an administrator enters it under **Signer Consent Text** in **Portwood → Signatures** and saves. Saving needs the **Customize Application** permission; the new text reaches signing pages within a minute. An administrator can also edit it in **Setup → Custom Metadata Types → Portwood Signature Consent → Org_Default**.
+- **For one template:** enter **Signer Consent Text** in the template's signature settings. It replaces the org statement for that template's requests.
+
+Portwood uses the template's statement if it has one, then the org statement, then the built-in one. A request covering several templates uses the statement of its main template. A PDF sent without a template uses the org statement.
+
+The statement is shown as plain text, so any HTML in it appears as typed. If the statement changes while someone is signing, they see the new statement and tick the box again before they can finish. The statement each signer agreed to is saved on their signature audit record, where it can't be changed, and printed on the certificate.
+
+The built-in statement says "typed name". If your signers draw their signatures, consider wording that also covers a drawn signature.
+
 #### Set expiration and reminders
 
 An administrator sets the default in **Portwood → Signatures**. A send can override expiration within the supported **1–365 day** range. A later change to the org default does not rewrite the signing window on a request already sent.
@@ -2364,6 +2435,12 @@ Open **Files** on the related record and inspect the signed PDF. Guided signing 
 An image merged into an ordinary document is not a completed Portwood signing request and does not create the same signing audit trail.
 
 On **Recent requests**, **Resend** and **Revoke** appear beside **View** for **Sent** and **In Progress**. Revocation still takes effect if no Org-Wide Email Address is configured. Check email status before assuming anyone received the notice. Declined recipients can also receive it if they have not signed.
+
+#### Manage requests on a record page
+
+In Lightning App Builder, add **Portwood Signature Requests** to a record page. A user with **Portwood Admin** can view the latest 100 requests for that record and resend or revoke active requests.
+
+Choose **Correct email** next to an unsigned signer to replace a mistyped address. Confirm the new address before saving. Portwood replaces the signing link, resets email verification, and records the previous address, new address, acting user, and timestamp in **Portwood Signer Email Changes**. An email already delivered cannot be recalled. A later signer on a sequential request gets their new link when their turn arrives. If the signer already completed a signature field, revoke and recreate the request to avoid carrying over that person's entry.
 
 <a id="setup-signatures"></a>
 
@@ -2504,13 +2581,14 @@ If your data comes from a JSON file or another Flow, [build the illustrated Gene
 
 5. For a record-triggered summary, set these inputs.
 
-| Input                      | Example                                                     |
-| -------------------------- | ----------------------------------------------------------- |
-| **Template API Name**      | `Opportunity_Summary` — use your template's actual API Name |
-| **Record ID**              | `{!$Record.Id}`                                             |
-| **Save to Record**         | `True`                                                      |
-| **Document Title**         | An optional title you build from the record                 |
-| **Output Format Override** | Leave blank for the template's default                      |
+| Input                            | Example                                                     |
+| -------------------------------- | ----------------------------------------------------------- |
+| **Template API Name**            | `Opportunity_Summary` — use your template's actual API Name |
+| **Record ID**                    | `{!$Record.Id}`                                             |
+| **Save to Record**               | `True`                                                      |
+| **Document Title**               | An optional title you build from the record                 |
+| **Output Format Override**       | Leave blank for the template's default                      |
+| **Additional Merge Data (JSON)** | Optional flat JSON such as `{"DocHeading":"Summary"}`       |
 
 6. Store **Success**, **Error Message**, **Content Document ID**, and **Content Version ID** outputs.
 7. Add a Decision: continue only when **Success = True**.
@@ -2518,6 +2596,10 @@ If your data comes from a JSON file or another Flow, [build the illustrated Gene
 9. Debug with a test Opportunity, then activate after checking the saved document.
 
 **You are done when:** One qualifying change creates the intended file, and an unrelated later edit does not create another copy.
+
+#### Pass extra Flow values without replacing record data
+
+Fill in **Additional Merge Data (JSON)** when a Flow needs to supply runtime values — such as a custom heading, approver note, or run flag — while still letting the template query Salesforce fields and child loops from **Record ID** (or combine them with **JSON Data**). Pass a flat JSON object whose values are strings, numbers, booleans, or `null` (for example `{"DocHeading":"Executive Brief","Rush":true}`). Reference those keys in your template or **Document Title** format as `{Input.DocHeading}` and `{Input.Rush}`. Inside a child loop, wrap the tag with a root anchor (`{~Root}{Input.DocHeading}{/Root}`) to read `{Input.*}` from the parent context. Nested objects/arrays or records that already have an `Input` field or relationship return a clear **Error Message**.
 
 #### Keep one file and add a new version each time
 
@@ -2543,7 +2625,7 @@ The action returns the same **Content Document ID** and the **Content Version ID
 
 Use the returned **Content Version ID** with the supported attachment input of Salesforce's Send Email action. Verify the attachment ID type expected by that action. Preview and test with an inbox you control before enabling customer delivery.
 
-**Save to Record = False** avoids linking the file to the source record; the Generate Document action still creates a standalone Salesforce File. It is not a storage-free PDF action.
+**Save to Record = False** avoids linking the file to the source record; the Generate Document action still creates a standalone Salesforce File. It is not a storage-free PDF action. When **JSON Data** is supplied with **Save to Record = True**, you must still pass a **Record ID** so the action knows which record's Files list should receive the generated file.
 
 #### When the data can be large
 
@@ -2564,7 +2646,7 @@ Schedule a document run instead of starting it by hand.
 1. Create the automation that should launch the run, such as one scheduled Flow.
 2. Add **Generate Bulk Documents** from Portwood.
 3. Set **Template API Name** or **Template ID**.
-4. Supply a **WHERE Condition** or a **Record IDs** collection.
+4. Supply a **WHERE Condition**, a **Record IDs** collection, or a **Report ID**.
 5. Set the job label, output options, batch size, and sort order.
 
 Example inputs for the downloadable Account Brief template:
@@ -2581,6 +2663,12 @@ Example inputs for the downloadable Account Brief template:
 
 Use your own filter for real work. **Sort Order** contains field names and direction, without the words `ORDER BY`.
 
+#### Use a saved report as the record source
+
+Set **Report ID** to the ID of a saved tabular report, the same report you would choose under **Salesforce Report** in Bulk Generation. The report must include the record ID column of the template's object, for example **Account ID** for an Account template. Add a **WHERE Condition** to filter the report's records further. **Report ID** cannot be combined with **Record IDs**.
+
+The report runs as the Flow user when the action starts, so the job uses the report's current results. Records the user cannot access and records outside the template's filter are skipped. Salesforce returns at most 2,000 report rows. If the report has more, the action returns an error unless **Allow Truncated Report** is **True**, in which case it generates from the first 2,000 rows. A report works with every output, including **Merge in Browser**.
+
 #### Avoid launching the same run repeatedly
 
 If a scheduled Flow starts once per matching record, adding a bulk action that already queries all records can launch the entire run many times. Design one launch per intended batch, or pass the intended record IDs with a deliberate batching strategy.
@@ -2595,7 +2683,9 @@ When producing a combined PDF for double-sided printing, the action's **Duplex P
 
 #### Offer a browser download from Flow
 
-Set **Merge PDFs in Browser** to **True** and enable **Duplex Padding** if each document should start on the front of a sheet. Store **Job ID** and **Merged PDF Download URL** from the result. The URL opens the authenticated download page for the job. The job and private PDFs belong to the Flow running user. Start the job in the user context intended to receive the download. Give that user the link after the job is ready so they can open it in a browser, assemble the pages, and save the PDF. The other bulk output settings apply to the existing server-side modes.
+Set **Merge in Browser** to **True** (and enable **Duplex Padding** for PDF templates when each document should start on the front of a sheet; ignored for Word `.docx` output). Store **Job ID** and **Merged PDF Download URL** from the result. The URL opens the authenticated download page for the job, where the browser assembles either the combined PDF or combined Word (`.docx`) document from private per-record files owned by the Flow running user. Start the job in the user context intended to receive the download, and give that user the link after the job is ready. The other bulk output settings apply to the existing server-side modes.
+
+To also save each record's document, set **Also Keep Individual Files** to **True** as well. The action still creates one job. Each record's document is attached to that record's **Notes & Attachments** and listed in the job's **Files**, and the merged download works as before. **Combined PDF Only** applies only to the server-side modes.
 
 <a id="flow-signatures"></a>
 
@@ -3096,6 +3186,17 @@ If your automation uses **Signing Order = Single**, also confirm **Single** exis
 
 If scripts create versions without setting Type, check whether **Word** is still an old picklist default on Portwood Template Version. Set Type explicitly in automation; remove a stale default deliberately if needed.
 
+When upgrading from 3.66 or earlier, add these values if they are missing. Until you do, the feature that needs them stops with a "bad value for restricted picklist field" error:
+
+| Object                       | Field          | API value   | Needed for                                         |
+| ---------------------------- | -------------- | ----------- | -------------------------------------------------- |
+| Portwood Template            | Output Format  | `HTML`      | Saving a template with HTML output                 |
+| Portwood Template Version    | Output Format  | `HTML`      | Saving a template with HTML output                 |
+| Portwood Signature Placement | Placement Type | `Title`     | Sending a document with a Title field              |
+| Portwood Job                 | Status         | `Cancelled` | Filtering reports and list views on cancelled jobs |
+
+Cancelling a bulk job works without the `Cancelled` value; add it so reports and list views can filter on it.
+
 #### After upgrading
 
 - Generate and inspect the representative documents.
@@ -3129,8 +3230,9 @@ Choose a format and run size that fit the document. Test representative data bef
 | PowerPoint / Excel template output         | Native Office file; no conversion to PDF                                                                 |
 | Bulk native Office or fillable PDF form    | Use **Individual Files**                                                                                 |
 | Large native Office save                   | May require downloading and then using the shown drag-to-attach uploader                                 |
+| Excel / PowerPoint with a very large list  | Runner builds it in the browser; up to **1,048,576** worksheet rows; not from Flow or Apex               |
 | Duplex combined packet                     | Size-dependent estimate; split the run or use Individual Files if it exceeds the available budget        |
-| Custom fonts per document                  | Up to **16 distinct approved faces**                                                                     |
+| Custom fonts per document                  | Retired; templates that already use them keep up to **16 distinct faces**                                |
 
 #### Large data is not the same as a large file
 
@@ -3144,7 +3246,7 @@ Portwood has background paths and browser assembly for supported scenarios, but 
 - Fillable PDF templates are **in testing**.
 - Excel and PowerPoint templates are **Alpha**.
 - Modern web CSS and inline SVG do not have the same support in Salesforce's PDF renderer as in a browser.
-- Built-in PDF fonts do not cover every character. Use a supported, approved face and test the actual text.
+- Built-in PDF fonts do not cover every character. Use the **Unicode** font for international text and test the actual text.
 
 Start with a small run and increase it only after inspecting output and job results. Use [job history](#job-history) and [document troubleshooting](#fix-document) when a size-related error appears.
 
@@ -3186,6 +3288,7 @@ There is no single fixed list of every Salesforce field tag. Your org supplies s
 | Format money, numbers, dates, percent, checkbox, or picklist labels        | `{Amount:currency}`, `{CloseDate:MMMM d, yyyy}`, `{StageName:label}` | [Fields and formatting](#tag-fields)                       |
 | Print a Salesforce Custom Label in the running user's language             | `{!$Label.Payment_Terms}`                                            | This article's Custom Labels section                       |
 | Print today's date, the current time, or the person preparing the document | `{Today}`, `{Now}`, `{RunningUser.Name}`                             | [Built-in and user tags](#tag-fields)                      |
+| Print extra Flow-supplied JSON values alongside record queries             | `{Input.DocHeading}`, `{~Root}{Input.DocLabel}{/Root}`               | [Generate from Flow](#flow-generate)                       |
 | Repeat one row per related record                                          | `{#Contacts}…{/Contacts}`                                            | [Loops](#tag-loops)                                        |
 | Number rows, group by a field, or use root data from inside a loop         | `{RowNumber}`, `{#GroupBy … by …}`, `{~Root}…{/Root}`                | [Grouping and scope](#tag-loops)                           |
 | Show optional content or one of two messages                               | `{#IF Amount > 10000}…{:else}…{/IF}`                                 | [Conditions](#tag-conditions)                              |
@@ -3199,7 +3302,7 @@ There is no single fixed list of every Salesforce field tag. Your org supplies s
 | Number PDF pages                                                           | `{PageNumber}`, `{TotalPages}` in Header/Footer HTML                 | [Page headers and footers](#running-headers-footers)       |
 | Collect an answer from the signer                                          | `{?poNumber}`, `{?poNumber\|N/A}`                                    | [Signer inputs and writeback](#signer-inputs)              |
 | Customize a signing email                                                  | `{SignerName}`, `{SignatureUrl}`, `{VerificationCode}`               | [Email tokens by type](#email-tokens)                      |
-| Use an approved custom PDF font                                            | `{%font:api-name}` or `{%font:asset-key:revision}` inside `style`    | [Font tags](#tag-media) and [font approval](#custom-fonts) |
+| Keep an existing custom PDF font (retired; no new use)                     | `{%font:api-name}` or `{%font:asset-key:revision}` inside `style`    | [Font tags](#tag-media) and [retired fonts](#custom-fonts) |
 
 #### Check the output path
 
@@ -3426,7 +3529,7 @@ Works in sync generation, bulk runs, giant-query PDFs (headers/footers/title blo
 
 #### Checkmarks & symbols (PDF-safe)
 
-Salesforce's PDF engine (Flying Saucer) only ships with four fonts (Helvetica, Times, Courier, Arial Unicode MS) and does not render arbitrary Wingdings or Symbol glyphs. Approved custom static TrueType faces are supported through **Assets → Custom Fonts**. Most "decorative" Word symbols (Wingdings checkboxes, custom dingbats) silently render as a blank box.
+Salesforce's PDF engine (Flying Saucer) only ships with four fonts (Helvetica, Times, Courier, Arial Unicode MS) and does not render arbitrary Wingdings or Symbol glyphs. Custom fonts are retired, so use one of those four. Most "decorative" Word symbols (Wingdings checkboxes, custom dingbats) silently render as a blank box.
 
 Portwood handles this for you in two ways:
 
@@ -3512,7 +3615,7 @@ Or in tabular form for surveys / inspection forms (the inverse section `{^Field}
 
 - **Wingdings / Webdings glyphs** other than checkboxes — Flying Saucer can't render them at all. Portwood translates the common checkbox/check codepoints (Wingdings F0A8, F0FE, F0FD, F0FB, F0FC, F0A2; Wingdings 2 F050–F053, F0A3, F0A4); anything else falls back to a neutral □ placeholder.
 - **Emoji** (😀 🎉 etc.) — out of Arial Unicode MS coverage, render as tofu in PDF. Use the Unicode symbols above instead.
-- **Unapproved or unsupported fonts** — use an approved static TrueType face for PDF, or native DOCX output where the recipient has the font installed. See [custom fonts](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/UserGuide.md#custom-fonts).
+- **Unsupported fonts** — use a built-in PDF font, or native DOCX output where the recipient has the font installed. See [custom fonts](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/UserGuide.md#custom-fonts).
 
 <a id="tag-loops"></a>
 
@@ -4213,7 +4316,7 @@ A size token must contain an `x` (the width × height separator); a bare number 
 
 **Permissions:** administrators (Portwood Admin) create and manage assets; standard Portwood users get read-only access, which is all that is needed to generate documents that reference them.
 
-This article covers shared **image** assets. Shared fonts and reusable HTML sections have their own workflows: [Upload and approve a custom font](#custom-fonts) and [Reuse terms and HTML snippets](#shared-content). A snippet is a versioned body fragment, not an image asset.
+This article covers shared **image** assets. Reusable HTML sections have their own workflow: [Reuse terms and HTML snippets](#shared-content). A snippet is a versioned body fragment, not an image asset. Custom fonts are retired; see [Custom PDF fonts (retired)](#custom-fonts).
 
 #### Sizing images in HTML → PDF
 
@@ -4309,20 +4412,20 @@ Other limitations (apply to both options):
 - **Text watermarks** ("DRAFT", "CONFIDENTIAL" via Word's text watermark option) are not supported. Use a picture watermark with the text rendered into a PNG.
 - **DOCX output preserves whatever Word would render natively** — these constraints only apply to PDF output.
 
-#### Approved PDF font tags
+#### Existing PDF font tags (retired)
 
-Use the stable `{%font:api-name}` form for portable templates. Set the API name on the approved face and reuse it when importing that face into another environment. Existing `{%font:asset-key:revision}` tags remain supported for backward compatibility.
+Custom fonts are retired, so don't add new font tags. A template that already contains one keeps printing with that face. These rules still apply when you edit such a template.
 
-Use `{%font:asset-key:revision}` only inside a quoted inline `style` attribute, as a complete style declaration. Copy the real tag from the approved face in **Assets → Custom Fonts**; the revision pins the exact face instead of choosing a mutable latest font.
+A font tag takes one of two forms: the portable `{%font:api-name}` or the older revision-pinned `{%font:asset-key:revision}`. Either form goes only inside a quoted inline `style` attribute, as a complete style declaration.
 
 ```html
-<!-- Illustrative key/revision only: replace with the tag copied from your approved face. -->
+<!-- Illustrative key/revision only: an existing template carries its own tag. -->
 <p style="{%font:brand-body:0123456789abcdef};font-size:12pt;color:#193b57;">Prepared for {Name}</p>
 ```
 
-Use one font tag per element. Do not write `font-family:{%font:…}` or combine it with another font-family/weight/style override; the tag supplies those declarations. You can add font size, color, and other non-font-face styling. The face must have passed native PDF review; a missing, ambiguous, or unapproved revision can fail validation. Test retired/deleted font dependencies before changing them.
+Use one font tag per element. Do not write `font-family:{%font:…}` or combine it with another font-family/weight/style override; the tag supplies those declarations. You can add font size, color, and other non-font-face styling. A missing, ambiguous, or unapproved revision can fail validation; remove the tag to fall back to a built-in font.
 
-For page furniture, use [CSS page-counter spans](#running-headers-footers) rather than putting a font tag and literal page-number tokens in the same header/footer. This registry controls native PDF rendering, not a recipient's Office font installation. See [Upload and approve a custom font](#custom-fonts).
+For page furniture, use [CSS page-counter spans](#running-headers-footers) rather than putting a font tag and literal page-number tokens in the same header/footer. Font tags controlled native PDF rendering, not a recipient's Office font installation. See [Custom PDF fonts (retired)](#custom-fonts).
 
 <a id="tag-signatures"></a>
 
@@ -4346,13 +4449,14 @@ See [§10](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/UserG
 {@Signature_Buyer:1:Date:local}     v3 — signed date in each signer's own format ("13 November 2026" in the UK)
 {@Signature_Buyer:1:Date:en-GB}     v3 — signed date in one fixed format for every signer
 {@Signature_Buyer:1:DatePick}       v3 — user-chosen date
+{@Signature_Buyer:1:Title}          v3 — signer's title or role (plain text)
 {@Signature_Loan_Officer:2:Full}    Role names with underscores for multi-word
 {@Signature_Buyer:1:Full:inline}    v3 — compact in-place mark, no stamp card (tight layouts)
 ```
 
 - **Role**: any string (Buyer, Seller, Witness, Loan_Officer, etc.). Underscores become spaces in the UI.
 - **Order**: sequence number per-role (optional, defaults to 1). Used for sequential signing and multi-placement per signer.
-- **Type**: `Full` | `Initials` | `Date` | `DatePick` (optional, defaults to `Full`).
+- **Type**: `Full` | `Initials` | `Date` | `DatePick` | `Title` (optional, defaults to `Full`).
 - **Style** (optional): add `:inline` as a final suffix (e.g. `{@Signature_Buyer:1:Full:inline}`, `{@Signature_Buyer:1:Date:inline}`) to render a **compact in-place mark** instead of the stamp card. See [§10.7.2](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/UserGuide.md#1072-stamp-card-vs-inline--how-a-signature-renders).
 - **Date format** (optional, `Date` only): the signed date is always the signer's own calendar day, in their time zone. A suffix chooses how it is written:
 
@@ -4972,6 +5076,8 @@ global Id templateId
 global String templateApiName
 global String queryCondition
 global List<String> recordIds
+global String reportId
+global Boolean allowTruncatedReport
 global String sortOrder
 global String jobLabel
 global Boolean combinedPdfOnly
@@ -5079,6 +5185,7 @@ global String documentTitle
 global String outputFormatOverride
 global String jsonData
 global String saveAsNewVersionOf
+global String additionalDataJson
 global class Response
 global Id contentDocumentId
 global Id contentVersionId
@@ -5527,13 +5634,30 @@ Ask a signer for a PO number, selected date, acknowledgement, or other informati
 1. Open the template editor and choose **Signer Inputs**.
 2. Click **Add Field**.
 3. Set the **Label** and **Type**: text, number, date, checkbox, or picklist. Supply choices for a picklist.
-4. Choose **Required** if the signer must answer.
-5. Set the **Merge Tag Key** or keep the generated key, then copy the tag. Keys must be unique and use letters, numbers, and underscores.
-6. Choose **On Certificate** if the answer should appear on the completion certificate.
-7. To update Salesforce after signing, select a suitable **Mapped Field** on the related record and enable **Write Back**.
-8. Save the intended version and test a practice signing request.
+4. Under **Signer**, choose who fills the input: a signer role found in the template's signature tags, or a position in the signing order. The default is **Signer 1**, the first signer.
+5. Choose **Required** if the signer must answer.
+6. Set the **Merge Tag Key** or keep the generated key, then copy the tag. Keys must be unique and use letters, numbers, and underscores.
+7. Choose **On Certificate** if the answer should appear on the completion certificate.
+8. To pre-fill the input from Salesforce and save the signer's answer back after signing, select a **Mapped Field** on the related record and enable **Write Back**.
+9. Save the intended version and test a practice signing request.
 
-The **Label** is what signers see. Changing it keeps the merge tag intact. If you change the **Merge Tag Key**, use **Save as New Version**. Portwood updates references in HTML and Canvas drafts. For a template uploaded in another format, update the tags in the source file and upload it before saving. Open signing requests keep their original field definitions.
+#### Assign inputs on multi-signer requests
+
+Each input belongs to exactly one signer. Only that signer sees it, only that signer's **Required** setting applies, and its `{?key}` tag shows that signer's answer. Other signers never see or overwrite it.
+
+To collect the same kind of answer from several signers, add one input per signer, assign each to its signer, and place each tag near that signer's signature. Placing the same tag twice shows the same answer in both places.
+
+#### Inputs that are not placed
+
+An input whose tag is not in the document is not shown to the signer, so an input you added but never placed does not appear. This holds whatever its **Required**, **Write Back**, and **On Certificate** settings: an unplaced input is never asked for, written back, or listed on the certificate. To collect an answer, place its tag in the document. Requests sent with a template that uses only the `{#Signatures}` loop show every input.
+
+If an input's assigned role or position is not on a request, the input goes to the first signer.
+
+#### Pre-fill from the record
+
+When an input has a **Mapped Field** with **Write Back** on, the signer sees the related record's current value already filled in and can change it. The final answer is saved to the field. A blank field is left empty for the signer to fill, and clearing a pre-filled value does not blank the record field. Inputs without **Write Back** start empty, so a mapped field is never shown to an external signer unless its answer is meant to update the record. Only the value is sent to the signing page, never the field name.
+
+The **Label** is what signers see. Changing it keeps the merge tag intact. If you change the **Merge Tag Key**, use **Save as New Version**. Portwood updates references in HTML and Canvas drafts. For a template uploaded in another format, update the tags in the source file and upload it before saving. Open signing requests keep their original field definitions, including which signer each input is assigned to.
 
 #### Place the answer
 
@@ -5550,7 +5674,7 @@ The signer fills these fields during signing. Answers can appear in the finished
 
 Writeback runs after the completed signed PDF is saved. It updates only fields explicitly mapped and enabled in the template configuration. The guest does not receive general permission to edit the related Account, Opportunity, or other base record.
 
-**Writeback supports single-signer requests.** With several signers, answers are captured and attributed on the certificate, but record writeback is skipped because there is no unambiguous single answer for a shared field. Do not design a multi-signer packet expecting the last answer to overwrite Salesforce.
+Writeback works on single-signer and multi-signer requests. Each input has one assigned signer, so each mapped field receives one answer. Clearing a pre-filled value does not blank the field on the record.
 
 Field access, supported value conversion, and validation rules still apply. A failed record update is logged; it does not undo a completed signing request. Check the related record and **Portwood Signature Audits** for writeback failures rather than treating a Signed status as proof of a successful field update.
 
@@ -5576,7 +5700,7 @@ Signing-email tokens belong to the **Email Templates** editor. They are not the 
 
 #### Choose the email before choosing a token
 
-Open **Portwood → Email Templates**, pick the **Brand**, then the email type. The editor offers these insertable tokens for each type:
+Open **Portwood → Email Templates**, pick the **Brand**, then the email type. Under **Merge tokens for this email**, the editor lists clickable token badges for that email type along with inline guidance showing widget tokens (`{ActionButton}`, `{DocumentInfo}`, `{SecurityNote}`, `{VerificationCode}`) and, when **Layout** is **Full custom HTML**, branding tokens (`{CompanyName}`, `{BrandColor}`). The editor offers these insertable tokens for each type:
 
 | Email                     | Editor tokens                                                                                                                                                                                           |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -6341,7 +6465,7 @@ The main stylesheet supplies `content: counter(page)` and `counter(pages)` on th
 | Design request                       | Technique to try                                                                                                                                 | Inspect in the PDF                                                                             |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
 | Full-page stationery                 | Upload page-sized artwork in **Watermark / Background**. Choose **Original** for opaque artwork. Use a 816 × 1056 px image for Letter at 96 DPI. | Artwork reaches the edges while the body stays inside its margins. [Page layout](#page-layout) |
-| Branded headings                     | Apply the approved face's copied font tag inside a quoted inline style. Test each weight and script with real text.                              | Compare the glyphs and line breaks. [Custom fonts](#custom-fonts)                              |
+| Branded headings                     | Use a built-in font with size, weight, and color in an inline style. Custom fonts are retired. Test each weight and script with real text.       | Compare the glyphs and line breaks. [Built-in fonts](#custom-fonts)                            |
 | Side-by-side summary cards           | Build one table row with separately colored cells. Use solid hex fills, cell padding and a narrow gutter cell.                                   | Both cards fit at their longest values.                                                        |
 | Rounded badges, a gradient or a seal | Put that artwork in a sized image asset. Keep changing text in adjacent HTML.                                                                    | Edges stay crisp at actual print size. [Images and assets](#images-and-assets)                 |
 | A very long unbroken reference       | Insert break opportunities in the source value or give the identifier its own line.                                                              | Long strings fit without overwriting the next cell.                                            |

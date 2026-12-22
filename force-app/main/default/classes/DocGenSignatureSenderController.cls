@@ -117,7 +117,7 @@ public with sharing class DocGenSignatureSenderController {
         @AuraEnabled
         public Integer sequence;
         @AuraEnabled
-        public String placementType; // Full, Initials, Date, DatePick
+        public String placementType; // Full, Initials, Date, DatePick, Title
         @AuraEnabled
         public String tagText; // Original tag for reference
         // true → render a compact in-place mark (no DocuSign stamp card) regardless of
@@ -196,19 +196,29 @@ public with sharing class DocGenSignatureSenderController {
         // Role-scoped tags first ({@Signature_Role[:order:type]}), in document order — this is
         // the placement set createGuidedPdfSignatureRequest sentinel-indexes. Only when none
         // exist does the bare {@Signature} fallback apply (mirrors parseSignaturePlacements).
+        // #763 — found with indexOf rather than a regex: this runs over a whole merged
+        // document, and Apex stops a regex that reads about a megabyte with an uncatchable
+        // "Regex too complicated". Matches what `\{@Signature_[^}]*\}` and `\{@Signature\}`
+        // matched.
         List<String> tagsInOrder = new List<String>();
-        Matcher roleMatch = Pattern.compile('\\{@Signature_[^}]*\\}').matcher(body);
-        while (roleMatch.find()) {
-            tagsInOrder.add(roleMatch.group());
+        Integer at = body.indexOf('{@Signature_');
+        while (at != -1) {
+            Integer close = body.indexOf('}', at + 12);
+            if (close == -1) {
+                break;
+            }
+            tagsInOrder.add(body.substring(at, close + 1));
+            at = body.indexOf('{@Signature_', close + 1);
         }
         if (tagsInOrder.isEmpty()) {
-            Matcher bareMatch = Pattern.compile('\\{@Signature\\}').matcher(body);
-            while (bareMatch.find()) {
-                tagsInOrder.add(bareMatch.group());
+            Integer bare = body.indexOf('{@Signature}');
+            while (bare != -1) {
+                tagsInOrder.add('{@Signature}');
+                bare = body.indexOf('{@Signature}', bare + 12);
             }
         }
         for (Integer i = 0; i < tagsInOrder.size(); i++) {
-            body = body.replaceFirst(Pattern.quote(tagsInOrder[i]), '@@SIG-' + i + '@@');
+            body = DocGenSignatureService.replaceFirstLiteral(body, tagsInOrder[i], '@@SIG-' + i + '@@');
         }
         return body;
     }
@@ -262,7 +272,9 @@ public with sharing class DocGenSignatureSenderController {
                 WITH USER_MODE
                 LIMIT 1
             ];
-            return htmlCvs.isEmpty() || htmlCvs[0].VersionData == null ? null : htmlCvs[0].VersionData.toString();
+            return htmlCvs.isEmpty() || htmlCvs[0].VersionData == null
+                ? null
+                : expandSnippetsForPlacementScan(htmlCvs[0].VersionData.toString());
         }
 
         String xmlPrefix = 'docgen_tmpl_xml_' + activeVersion.Id + '_';
@@ -302,7 +314,50 @@ public with sharing class DocGenSignatureSenderController {
         while (wtMatch.find()) {
             plainText += wtMatch.group(1);
         }
-        return plainText;
+        return expandSnippetsForPlacementScan(plainText);
+    }
+
+    /**
+     * #587: signing tags placed inside a shared snippet ({%snippet:key}) only exist
+     * after expansion. Placement discovery must scan the same expanded content that
+     * generation produces; otherwise those tags get no placement (Initials/DatePick
+     * stay literal text) and the tag-less fallback's synthetic Full + Date tags are
+     * substituted at the snippet's first matching occurrence.
+     *
+     * A missing or inactive snippet keeps the unexpanded text: generation raises the
+     * real error, and the Sender can still list the template's own roles.
+     */
+    @TestVisible
+    private static String expandSnippetsForPlacementScan(String text) {
+        if (text == null || !text.toLowerCase().contains('{%snippet:')) {
+            return text;
+        }
+        try {
+            return DocGenSnippetService.expand(text);
+        } catch (DocGenException e) {
+            return text;
+        }
+    }
+
+    /**
+     * The placement types a signing tag may name, keyed lower-case → exact picklist value
+     * (DocGen_Signature_Placement__c.Placement_Type__c).
+     */
+    private static final Map<String, String> PLACEMENT_TYPES = new Map<String, String>{
+        'full' => 'Full',
+        'initials' => 'Initials',
+        'date' => 'Date',
+        'datepick' => 'DatePick',
+        'title' => 'Title'
+    };
+
+    /**
+     * Returns the exact picklist value for a tag's type token, or null when it is not a
+     * recognised type. Case-insensitive: ":title" and ":Title" both give "Title".
+     */
+    @TestVisible
+    private static String knownPlacementType(String raw) {
+        return String.isBlank(raw) ? null : PLACEMENT_TYPES.get(raw.trim().toLowerCase());
     }
 
     /**
@@ -334,10 +389,11 @@ public with sharing class DocGenSignatureSenderController {
                 pType = typeParts[0].trim();
             }
 
-            // Normalize type
-            if (pType != 'Full' && pType != 'Initials' && pType != 'Date' && pType != 'DatePick') {
-                pType = 'Full';
-            }
+            // Normalize type to its exact picklist spelling; an unrecognised type becomes Full.
+            // Apex string comparison ignores case, so without this a hand-typed ":title" would pass
+            // a != check but reach the sender LWC as "title", which its case-sensitive lookups miss.
+            String knownType = knownPlacementType(pType);
+            pType = knownType != null ? knownType : 'Full';
 
             String dateFormat = null;
             for (Integer ti = 1; ti < typeParts.size(); ti++) {
@@ -513,6 +569,11 @@ public with sharing class DocGenSignatureSenderController {
             // chip only cares about the base placement type.
             String pTypeRaw = sigMatch.group(3) != null ? sigMatch.group(3) : 'Full';
             String pType = pTypeRaw.contains(':') ? pTypeRaw.substringBefore(':').trim() : pTypeRaw.trim();
+            // Exact spelling for known types, so data-type matches the signing page's CSS selectors.
+            String knownType = knownPlacementType(pType);
+            if (knownType != null) {
+                pType = knownType;
+            }
             matchData.add(new List<String>{ role, order, pType, sigMatch.group(0) });
         }
 
@@ -532,6 +593,8 @@ public with sharing class DocGenSignatureSenderController {
                 label = 'INITIAL HERE';
             else if (pType == 'Date' || pType == 'DatePick')
                 label = 'DATE';
+            else if (pType == 'Title')
+                label = 'TITLE';
             else
                 label = 'SIGN HERE';
 
@@ -1325,10 +1388,62 @@ public with sharing class DocGenSignatureSenderController {
         if (String.isBlank(viewingHtml) || !viewingHtml.contains('{?')) {
             return viewingHtml;
         }
-        return viewingHtml.replaceAll(
-            '\\{\\?([A-Za-z0-9_]+)(?:\\|[^}]*)?\\}',
-            '<span style="color:#ffffff">@@FF-$1@@</span>'
-        );
+        // #601 — the sentinel is drawn at 1px so nothing lingers under the stamped
+        // value (at full size the hidden white text showed up as a highlighted bar
+        // behind the answer whenever the PDF text was selected or searched). An
+        // empty inline-block keeps the horizontal room the full-size sentinel used to
+        // take, so a stamped answer still does not run into the text that follows.
+        //
+        // #763 — scanned with indexOf, not a regex: the viewing html is the whole merged
+        // document, and Apex stops a regex that reads about a megabyte with an uncatchable
+        // "Regex too complicated". Matches what `\{\?([A-Za-z0-9_]+)(?:\|[^}]*)?\}` matched.
+        Integer len = viewingHtml.length();
+        List<String> parts = new List<String>();
+        Integer last = 0;
+        Integer open = viewingHtml.indexOf('{?');
+        while (open != -1) {
+            Integer keyEnd = open + 2;
+            while (keyEnd < len && isFormFieldKeyChar(viewingHtml.charAt(keyEnd))) {
+                keyEnd++;
+            }
+            Integer close = -1;
+            if (keyEnd > open + 2 && keyEnd < len) {
+                Integer c = viewingHtml.charAt(keyEnd);
+                if (c == 125) {
+                    // '}'
+                    close = keyEnd;
+                } else if (c == 124) {
+                    // '|' fallback text runs to the next '}'
+                    close = viewingHtml.indexOf('}', keyEnd + 1);
+                    if (close == -1) {
+                        break; // no '}' left, so no later tag can close either
+                    }
+                }
+            }
+            if (close == -1) {
+                open = viewingHtml.indexOf('{?', open + 1);
+                continue;
+            }
+            String key = viewingHtml.substring(open + 2, keyEnd);
+            Decimal roomEm = Math.max(6.0, (key.length() + 7) * 0.55).setScale(1);
+            parts.add(viewingHtml.substring(last, open));
+            parts.add(
+                '<span style="color:#ffffff;font-size:1px">@@FF-' +
+                    key +
+                    '@@</span><span style="display:inline-block;width:' +
+                    roomEm +
+                    'em;height:1em"></span>'
+            );
+            last = close + 1;
+            open = viewingHtml.indexOf('{?', last);
+        }
+        parts.add(viewingHtml.substring(last));
+        return String.join(parts, '');
+    }
+
+    /** Form-field key characters: `[A-Za-z0-9_]`, the grammar of DocGenFieldWritebackService. */
+    private static Boolean isFormFieldKeyChar(Integer c) {
+        return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
     }
 
     // 5-arg overload — existing Apex/test/script callers. No send-time message/subject
@@ -1600,7 +1715,8 @@ public with sharing class DocGenSignatureSenderController {
         for (Integer i = 0; i < placements.size(); i++) {
             String sentinel = '@@SIG-' + i + '@@';
             sentinels.add(sentinel);
-            frozenBody = frozenBody.replaceFirst(Pattern.quote(placements[i].tagText), sentinel);
+            // #763 — literal, not a regex over the whole merged body (see replaceFirstLiteral).
+            frozenBody = DocGenSignatureService.replaceFirstLiteral(frozenBody, placements[i].tagText, sentinel);
         }
 
         // Freeze the sentinel body so completion re-renders + stamps it (per type).
@@ -1872,7 +1988,7 @@ public with sharing class DocGenSignatureSenderController {
                 allSentinels.add(sentinel);
                 allPlacementInfos.add(placements[i]);
                 placementDocIdx.add(docIdx);
-                frozenBody = frozenBody.replaceFirst(Pattern.quote(placements[i].tagText), sentinel);
+                frozenBody = DocGenSignatureService.replaceFirstLiteral(frozenBody, placements[i].tagText, sentinel);
             }
 
             Map<String, Object> frozenMerge = new Map<String, Object>(mergeData);
@@ -2937,6 +3053,7 @@ public with sharing class DocGenSignatureSenderController {
             WHERE Id = :requestId
             WITH SYSTEM_MODE
             LIMIT 1
+            FOR UPDATE
         ];
 
         if (req.Status__c == 'Signed' || req.Status__c == 'Cancelled') {
@@ -3057,6 +3174,7 @@ public with sharing class DocGenSignatureSenderController {
             WHERE Id = :requestId
             WITH SYSTEM_MODE
             LIMIT 1
+            FOR UPDATE
         ];
 
         if (req.Status__c == 'Signed') {

@@ -4,7 +4,7 @@ Generate PDF, Word, Excel, and PowerPoint documents from any Salesforce record. 
 
 [Join the Community Channel](https://portwood.dev/community) | [Website](https://portwood.dev) | [Roadmap](https://portwood.dev/roadmap)
 
-[![Version](https://img.shields.io/badge/version-3.66.0-blue.svg)](#install)
+[![Version](https://img.shields.io/badge/version-3.68.0-blue.svg)](#install)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Salesforce-00A1E0.svg)](https://www.salesforce.com)
 [![Namespace](https://img.shields.io/badge/namespace-portwoodglobal-purple.svg)](#install)
@@ -17,7 +17,7 @@ Generate PDF, Word, Excel, and PowerPoint documents from any Salesforce record. 
 
 ## Install
 
-[Get the managed package on Salesforce AppExchange](https://appexchange.salesforce.com/appxListingDetail?listingId=5a580bd8-2745-41e5-b62c-c495957857d3). Choose your production org or sandbox during installation. [3.66 release notes and install links](https://github.com/Portwood-Global-Solutions/Portwood/releases/tag/v3.66.0).
+[Get the managed package on Salesforce AppExchange](https://appexchange.salesforce.com/appxListingDetail?listingId=5a580bd8-2745-41e5-b62c-c495957857d3). Choose your production org or sandbox during installation. [3.68 release notes and install links](https://github.com/Portwood-Global-Solutions/Portwood/releases/tag/v3.68.0).
 
 **Then:** Assign **Portwood Admin** permission set | Enable **Blob.toPdf() Release Update** | Open the **Portwood** app
 
@@ -477,12 +477,14 @@ Decompress → Merge XML tags → Recompress
 
 ## Releases
 
-Portwood ships **every two weeks, on a Friday**. Next release: **2026-12-18**, then 2027-01-01, 01-15.
+Portwood ships **every two weeks, on a Friday**. Next release: **2027-01-01**, then 01-15, 01-29.
 
 Milestones on the issue board are release dates rather than version numbers, so you can see when a fix or a merged PR would actually ship. Bug reports are welcome at any time and don't wait for a release — they're triaged as they arrive.
 
 | Version     | Headline                                                                                                                                            |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **v3.68.0** | Large PDFs, Word-to-PDF and signature documents work again at a megabyte and more, and typed-name signatures complete                               |
+| **v3.67.0** | Signature requests on the record page, cancellable bulk jobs, larger Excel and PowerPoint files with real dates, and custom fonts retired           |
 | **v3.66.0** | Large-document signing, browser-merged bulk PDFs, PDF attachments on templates, and Excel formulas that follow loop rows                            |
 | **v3.65.0** | iPhone Screen Flow signing and a declarative font loader for Korean signatures                                                                      |
 | **v3.64.0** | Sign inside a Screen Flow, flatten fillable PDFs on generation, configuration migration between orgs, and signing in Korean and other languages     |
@@ -509,6 +511,10 @@ Milestones on the issue board are release dates rather than version numbers, so 
 
 <details>
 <summary>Longer narrative of recent releases</summary>
+
+**v3.68.0 — Large-document reliability and typed-name signing**: documents whose merged content reaches about a megabyte, such as a statement with a couple of thousand rows, generate again. In 3.67 they could stop with `Regex too complicated` when generating a PDF, converting a Word document to PDF, expanding a large shared snippet, or sending and completing a signature, including in bulk and **Merge in Browser** jobs. Typed-name signatures on template signature requests now complete and are marked **Signed**, and a `$` or `\` in a signed value prints exactly as typed. No setup changes are needed after upgrading. Requests left **In Progress** by the typed-name problem before this update stay as they are; their signed PDFs are already on their records.
+
+**v3.67.0 — Signature request management, cancellable bulk jobs, and Excel accuracy**: Portwood Admins can see and manage a record's signature requests from the record page, and correct a mistyped signer email without revoking the request; every correction is recorded. Signer inputs work on documents with more than one signer, a **Title** placement lets a signer enter their job title, the consent text can be set per template, and signing tags inside shared snippets become signing fields. Bulk jobs can be cancelled, **Merge in Browser** works for Word and can also keep each record's own file, and large merged downloads resume where they stopped. Excel and PowerPoint documents whose related list is too large for one request are now built in the browser, and Excel cells get real dates, checkboxes and numbers. HTML and Canvas templates can produce an editable HTML file, page numbers work in headers, footers and the body, and Word-to-PDF keeps serif fonts and paragraph styles. **Custom fonts are retired**: new work uses the built-in PDF fonts, and templates that already use a custom font keep printing with it. Things you may notice after upgrading: a date or checkbox in a date-formatted Excel cell is now a real Excel date or TRUE/FALSE, a PDF template with no fillable fields is refused at upload, and the custom-font upload screens are gone. **Upgrade step:** Salesforce does not add new values to existing picklists during an upgrade, so add `HTML` to Output Format on Portwood Template and Portwood Template Version, `Title` to Placement Type on Portwood Signature Placement, and `Cancelled` to Status on Portwood Job (see the upgrade guide). HTML output and Title fields need them.
 
 **v3.66.0 — Large-document signing, browser-merged bulk PDFs, and Excel formulas that follow loop rows**: large documents now open and sign on the signing page, and every send path refuses a document over 8 MB with a clear reason. Bulk Generation can merge a large run into one PDF in the browser and can run from a saved Salesforce report, and its filters accept child-record subqueries and record type conditions. A template can attach standard PDFs before or after the generated document, set defaults for signature requests, and be edited from its own record page. The **Generate Document** Flow action can save its output as a new version of an existing file. Time fields take formats and a `:tz=` time-zone suffix, currency fields can print their ISO code, totals over nested loops add up correctly, and Excel formulas, merges and print areas follow the rows a loop adds. Word templates keep a rich-text field's template styling and every floating text box, V3 queries can join children through a parent lookup, repeating table rows survive editing in the HTML Designer, and Button Builder lists every active record type. Things you may notice after upgrading: a bare Time tag such as `{Start_Time__c}` now prints a readable time in the user's locale instead of `14:30:00.000Z`; the automatic signed date is the signer's local day rather than the GMT day; an unknown `:tz=` zone stops generation with an error instead of printing GMT; and documents over 8 MB can no longer be sent for signature.
 
@@ -631,7 +637,9 @@ The optional **Portwood Agentforce Extension** versions independently: **v1.1.0*
 
 | Version | Channel                                 | Package ID           |
 | ------- | --------------------------------------- | -------------------- |
-| v3.66.0 | **Latest (Released)**                   | `04tVx000001GPRhIAO` |
+| v3.68.0 | **Latest (Released)**                   | `04tVx000001HlefIAC` |
+| v3.67.0 | Released                                | `04tVx000001HaOHIA0` |
+| v3.66.0 | Released                                | `04tVx000001GPRhIAO` |
 | v3.65.0 | Released                                | `04tVx000001FJD3IAO` |
 | v3.64.0 | Released                                | `04tVx000001FBU1IAO` |
 | v3.63.0 | Released                                | `04tVx000001CfejIAC` |

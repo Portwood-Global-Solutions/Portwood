@@ -3,7 +3,7 @@
 | **Active template**                 | A template offered for use, subject to its visibility rules                    |
 | **Active version**                  | The saved document body used for generation                                    |
 | **API Name**                        | A stable template key for buttons and automations, such as `Account_Brief`     |
-| **Asset**                           | A reusable image or approved font managed in Portwood                          |
+| **Asset**                           | A reusable image or snippet managed in Portwood                                |
 | **Base object**                     | The type of record a template starts from                                      |
 | **Brand**                           | A reusable company identity for signing, including sender, logo, and color     |
 | **Bulk job**                        | A run that makes documents for many records                                    |

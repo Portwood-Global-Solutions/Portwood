@@ -61,6 +61,94 @@ export function downloadBase64(base64Data, fileName, mimeType) {
     downloadBlob(new Blob([bytes], { type: blobType }), fileName);
 }
 
+/** Decodes base64 holding UTF-8 text (e.g. a merged HTML document). */
+export function base64ToUtf8(base64Data) {
+    const binaryString = atob(base64Data || '');
+    const bytes = new Uint8Array(binaryString.length);
+    for (let i = 0; i < binaryString.length; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+    }
+    return new TextDecoder('utf-8').decode(bytes);
+}
+
+/** Encodes text as UTF-8 base64, in chunks so a large document never overflows the call stack. */
+export function utf8ToBase64(text) {
+    const bytes = new TextEncoder().encode(text || '');
+    const CHUNK = 0x8000;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += CHUNK) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+    }
+    return btoa(binary);
+}
+
+/**
+ * MIME type of a file from its first bytes. Covers the images and web fonts a
+ * Portwood HTML document references; anything else is application/octet-stream.
+ */
+export function mimeFromBase64(base64Data) {
+    let head = '';
+    try {
+        head = atob((base64Data || '').slice(0, 24));
+    } catch {
+        return 'application/octet-stream';
+    }
+    const starts = (sig) => head.startsWith(sig);
+    if (starts('\x89PNG')) return 'image/png';
+    if (starts('\xFF\xD8\xFF')) return 'image/jpeg';
+    if (starts('GIF8')) return 'image/gif';
+    if (starts('RIFF') && head.slice(8, 12) === 'WEBP') return 'image/webp';
+    if (starts('BM')) return 'image/bmp';
+    if (starts('wOFF')) return 'font/woff';
+    if (starts('wOF2')) return 'font/woff2';
+    if (starts('OTTO')) return 'font/otf';
+    if (starts('\x00\x01\x00\x00') || starts('true')) return 'font/ttf';
+    const text = head.replace(/^﻿|^\xEF\xBB\xBF/, '').trimStart();
+    if (text.startsWith('<svg') || text.startsWith('<?xml')) return 'image/svg+xml';
+    return 'application/octet-stream';
+}
+
+// A Salesforce file URL, relative or absolute: /sfc/servlet.shepherd/version/download/068…
+const SALESFORCE_FILE_URL =
+    /(?:https?:\/\/[^\s"'()<>]+)?\/sfc\/servlet\.shepherd\/version\/download\/(068[A-Za-z0-9]{12}(?:[A-Za-z0-9]{3})?)(?:\?[^\s"'()<>]*)?/g;
+
+/**
+ * #718 — makes a downloaded HTML document self-contained: every Salesforce file
+ * URL (pictures, a watermark, custom fonts) becomes an embedded data: URI, so the
+ * file shows its pictures offline, on another computer, or in a browser that
+ * blocks Salesforce's login cookie. The browser cannot fetch those URLs itself
+ * (cross-origin), so loadBase64 reads each file through Apex, one call per file.
+ * A file that cannot be read keeps its URL rather than failing the download.
+ *
+ * @param {string} html The merged HTML document
+ * @param {(contentVersionId: string) => Promise<string>} loadBase64 Returns the file's base64
+ * @returns {Promise<{html: string, embedded: number, failed: number}>}
+ */
+export async function embedSalesforceFiles(html, loadBase64) {
+    const ids = new Set();
+    for (const match of (html || '').matchAll(SALESFORCE_FILE_URL)) {
+        ids.add(match[1]);
+    }
+    if (ids.size === 0) {
+        return { html, embedded: 0, failed: 0 };
+    }
+    const dataUris = new Map();
+    await Promise.all(
+        Array.from(ids).map(async (id) => {
+            try {
+                const base64 = await loadBase64(id);
+                if (base64) {
+                    dataUris.set(id, `data:${mimeFromBase64(base64)};base64,${base64}`);
+                }
+            } catch {
+                // Left as a link; counted below.
+            }
+        })
+    );
+    const out = html.replace(SALESFORCE_FILE_URL, (url, id) => dataUris.get(id) || url);
+    return { html: out, embedded: dataUris.size, failed: ids.size - dataUris.size };
+}
+
 /**
  * Converts a Query_Config__c JSON's report filters or bulkWhereClause
  * into a SOQL WHERE clause string.

@@ -15,13 +15,14 @@ If your data comes from a JSON file or another Flow, [build the illustrated Gene
 
 5. For a record-triggered summary, set these inputs.
 
-| Input                      | Example                                                     |
-| -------------------------- | ----------------------------------------------------------- |
-| **Template API Name**      | `Opportunity_Summary` — use your template's actual API Name |
-| **Record ID**              | `{!$Record.Id}`                                             |
-| **Save to Record**         | `True`                                                      |
-| **Document Title**         | An optional title you build from the record                 |
-| **Output Format Override** | Leave blank for the template's default                      |
+| Input                            | Example                                                     |
+| -------------------------------- | ----------------------------------------------------------- |
+| **Template API Name**            | `Opportunity_Summary` — use your template's actual API Name |
+| **Record ID**                    | `{!$Record.Id}`                                             |
+| **Save to Record**               | `True`                                                      |
+| **Document Title**               | An optional title you build from the record                 |
+| **Output Format Override**       | Leave blank for the template's default                      |
+| **Additional Merge Data (JSON)** | Optional flat JSON such as `{"DocHeading":"Summary"}`       |
 
 6. Store **Success**, **Error Message**, **Content Document ID**, and **Content Version ID** outputs.
 7. Add a Decision: continue only when **Success = True**.
@@ -29,6 +30,10 @@ If your data comes from a JSON file or another Flow, [build the illustrated Gene
 9. Debug with a test Opportunity, then activate after checking the saved document.
 
 **You are done when:** One qualifying change creates the intended file, and an unrelated later edit does not create another copy.
+
+#### Pass extra Flow values without replacing record data
+
+Fill in **Additional Merge Data (JSON)** when a Flow needs to supply runtime values — such as a custom heading, approver note, or run flag — while still letting the template query Salesforce fields and child loops from **Record ID** (or combine them with **JSON Data**). Pass a flat JSON object whose values are strings, numbers, booleans, or `null` (for example `{"DocHeading":"Executive Brief","Rush":true}`). Reference those keys in your template or **Document Title** format as `{Input.DocHeading}` and `{Input.Rush}`. Inside a child loop, wrap the tag with a root anchor (`{~Root}{Input.DocHeading}{/Root}`) to read `{Input.*}` from the parent context. Nested objects/arrays or records that already have an `Input` field or relationship return a clear **Error Message**.
 
 #### Keep one file and add a new version each time
 
@@ -54,7 +59,7 @@ The action returns the same **Content Document ID** and the **Content Version ID
 
 Use the returned **Content Version ID** with the supported attachment input of Salesforce's Send Email action. Verify the attachment ID type expected by that action. Preview and test with an inbox you control before enabling customer delivery.
 
-**Save to Record = False** avoids linking the file to the source record; the Generate Document action still creates a standalone Salesforce File. It is not a storage-free PDF action.
+**Save to Record = False** avoids linking the file to the source record; the Generate Document action still creates a standalone Salesforce File. It is not a storage-free PDF action. When **JSON Data** is supplied with **Save to Record = True**, you must still pass a **Record ID** so the action knows which record's Files list should receive the generated file.
 
 #### When the data can be large
 

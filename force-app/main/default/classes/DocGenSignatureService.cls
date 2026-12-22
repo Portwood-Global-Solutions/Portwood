@@ -91,9 +91,52 @@ public without sharing class DocGenSignatureService {
      */
     @TestVisible
     private static void assertNoUnresolvedSignatureSentinels(String outputHtml) {
-        if (String.isNotBlank(outputHtml) && Pattern.compile('@@SIG-\\d+@@').matcher(outputHtml).find()) {
+        if (String.isNotBlank(outputHtml) && containsSignatureSentinel(outputHtml)) {
             throw new SignatureException('Signed document still contains an unresolved signature field.');
         }
+    }
+
+    /**
+     * True when the text holds a `@@SIG-<digits>@@` sentinel. #763 — found with indexOf, not
+     * a regex: after stamping there is usually no sentinel left, so a regex reads the whole
+     * signed document, and Apex stops one that reads about a megabyte with an uncatchable
+     * "Regex too complicated". Matches what `@@SIG-\d+@@` matched.
+     */
+    @TestVisible
+    private static Boolean containsSignatureSentinel(String text) {
+        Integer at = text.indexOf('@@SIG-');
+        while (at != -1) {
+            Integer j = at + 6;
+            while (j < text.length() && text.charAt(j) >= 48 && text.charAt(j) <= 57) {
+                j++;
+            }
+            if (j > at + 6 && j + 1 < text.length() && text.charAt(j) == 64 && text.charAt(j + 1) == 64) {
+                return true;
+            }
+            at = text.indexOf('@@SIG-', at + 1);
+        }
+        return false;
+    }
+
+    /**
+     * Replaces the first occurrence of `target` in `text` with `replacement`, both taken as
+     * plain text. Returns `text` unchanged when `target` is empty or absent.
+     *
+     * #763 — every signature tag and sentinel swap goes through here instead of
+     * `replaceFirst(Pattern.quote(target), replacement)`. That form ran a regex over the
+     * whole document, which Apex stops at about a megabyte with an uncatchable "Regex too
+     * complicated", and it read the replacement as regex syntax: a `$` in a signed value
+     * threw "Illegal group reference" and a `\` was silently dropped from the signed PDF.
+     */
+    public static String replaceFirstLiteral(String text, String target, String replacement) {
+        if (text == null || String.isEmpty(target)) {
+            return text;
+        }
+        Integer at = text.indexOf(target);
+        if (at == -1) {
+            return text;
+        }
+        return text.substring(0, at) + (replacement == null ? '' : replacement) + text.substring(at + target.length());
     }
 
     /**
@@ -183,14 +226,25 @@ public without sharing class DocGenSignatureService {
                     'Signature_Request__c'
                 }
             );
+            // #719 — advisory: a field added in an upgrade must not drop the audit block.
+            DocGenFlsGuard.advisoryAssertAccessible(
+                DocGen_Signature_Audit__c.sObjectType,
+                new Set<String>{ 'Consent_Text__c' }
+            );
             /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
             List<DocGen_Signature_Audit__c> audits = [
-                SELECT Signer__c, IP_Address__c, User_Agent__c, Signed_Date__c, Consent_Captured__c
+                SELECT Signer__c, IP_Address__c, User_Agent__c, Signed_Date__c, Consent_Captured__c, Consent_Text__c
                 FROM DocGen_Signature_Audit__c
                 WHERE Signature_Request__c = :requestId AND Signer__c != NULL
                 WITH SYSTEM_MODE
             ]; // NOPMD
             for (DocGen_Signature_Audit__c a : audits) {
+                // A signer can have more than one audit row (an in-person PIN bypass
+                // writes its own). Keep the signing row that recorded the consent text.
+                DocGen_Signature_Audit__c kept = signerAuditMap.get(a.Signer__c);
+                if (kept != null && String.isNotBlank(kept.Consent_Text__c) && String.isBlank(a.Consent_Text__c)) {
+                    continue;
+                }
                 signerAuditMap.put(a.Signer__c, a);
             }
         } catch (Exception e) {
@@ -292,6 +346,13 @@ public without sharing class DocGenSignatureService {
                 }
                 if (audit.Consent_Captured__c) {
                     html += '<span style="color:#2e844a;">&#10003; Consent captured</span><br/>';
+                    // #719 — the exact sentence the signer agreed to, as plain text.
+                    if (String.isNotBlank(audit.Consent_Text__c)) {
+                        html +=
+                            '<span style="color:#555;font-style:italic;">Agreed to: &quot;' +
+                            audit.Consent_Text__c.escapeHtml4() +
+                            '&quot;</span><br/>';
+                    }
                 }
             }
             if (s.PIN_Verified_At__c != null) {
@@ -305,9 +366,9 @@ public without sharing class DocGenSignatureService {
         }
 
         // Form Field Responses — list configured fields flagged listOnCertificate,
-        // attributed PER SIGNER. Each signer fills the same template-scoped fields
-        // independently (their values live on DocGen_Signer__c.Field_Data_Json__c), so
-        // the certificate shows each signer's own answers. Single signer → a flat
+        // attributed PER SIGNER. Each input is owned by one signer (#601) and their
+        // values live on DocGen_Signer__c.Field_Data_Json__c, so the certificate
+        // shows each signer's own answers. Single signer → a flat
         // label:value list with no signer header (unchanged appearance). Multiple
         // signers → a per-signer sub-heading before each set. The merged formValues
         // param is intentionally not used here (it would be ambiguous across signers).
@@ -357,7 +418,15 @@ public without sharing class DocGenSignatureService {
                             who.escapeHtml4() +
                             '</td></tr>';
                     }
+                    String signerRows = '';
                     for (DocGenFieldWritebackService.FormFieldDef def : shown) {
+                        // #601 — list only the inputs this signer was given (their saved
+                        // payload carries exactly those keys). An input owned by another
+                        // signer, or one hidden because its {?key} tag is not placed in
+                        // the document, is not listed.
+                        if (!sVals.containsKey(def.key)) {
+                            continue;
+                        }
                         Object raw = sVals.get(def.key);
                         String display;
                         if (def.type == 'checkbox') {
@@ -369,13 +438,16 @@ public without sharing class DocGenSignatureService {
                             display = raw == null ? '' : String.valueOf(raw);
                         }
                         String fieldLabel = String.isNotBlank(def.label) ? def.label : def.key;
-                        fieldRows +=
+                        signerRows +=
                             '<tr><td style="width:140px;padding:3px 0;font-weight:bold;color:#555;vertical-align:top;">' +
                             fieldLabel.escapeHtml4() +
                             ':</td>';
-                        fieldRows += '<td style="padding:3px 0;">' + display.escapeHtml4() + '</td></tr>';
+                        signerRows += '<td style="padding:3px 0;">' + display.escapeHtml4() + '</td></tr>';
                     }
-                    anyRendered = true;
+                    if (signerRows.length() > 0) {
+                        fieldRows += signerRows;
+                        anyRendered = true;
+                    }
                 }
                 if (anyRendered) {
                     html += '<tr><td colspan="2" style="padding-top:16px;padding-bottom:6px;font-size:10pt;font-weight:bold;border-bottom:1px solid #ddd;">Form Field Responses</td></tr>';
@@ -1062,7 +1134,7 @@ public without sharing class DocGenSignatureService {
                 String replacement = buildPlacementText(plc);
                 if (documentXml.contains(plc.Tag_Text__c)) {
                     // Replace only the FIRST occurrence of this exact tag
-                    documentXml = documentXml.replaceFirst(Pattern.quote(plc.Tag_Text__c), escapeXml(replacement));
+                    documentXml = replaceFirstLiteral(documentXml, plc.Tag_Text__c, escapeXml(replacement));
                 }
             }
         }
@@ -1081,7 +1153,7 @@ public without sharing class DocGenSignatureService {
                 continue;
 
             if (html.contains(plc.Tag_Text__c)) {
-                html = html.replaceFirst(Pattern.quote(plc.Tag_Text__c), buildPlacementText(plc).escapeHtml4());
+                html = replaceFirstLiteral(html, plc.Tag_Text__c, buildPlacementText(plc).escapeHtml4());
             }
         }
         return html;
@@ -1090,17 +1162,22 @@ public without sharing class DocGenSignatureService {
     /**
      * Builds the replacement text for a signed placement based on its type.
      */
+    @TestVisible
     private static String buildPlacementText(DocGen_Signature_Placement__c plc) {
         String value = plc.Signed_Value__c;
         String pType = plc.Placement_Type__c;
+        // #617 — a drawn mark is stored as a marker, not a name. Never print the marker itself.
+        Boolean drawn = value == DocGenSignatureController.DRAWN_MARKER;
 
         if (pType == 'Full') {
             String dateStr = plc.Signed_At__c != null
                 ? plc.Signed_At__c.format('yyyy-MM-dd HH:mm:ss z')
                 : System.now().format('yyyy-MM-dd HH:mm:ss z');
-            return 'Electronically signed by ' + value + ' on ' + dateStr;
+            return drawn
+                ? 'Electronically signed on ' + dateStr
+                : 'Electronically signed by ' + value + ' on ' + dateStr;
         } else if (pType == 'Initials') {
-            return value; // Just the initials
+            return drawn ? 'Initialed' : value; // Just the initials
         } else if (pType == 'Date') {
             // signPlacement already stamped the date in the signer's time zone and format (#549).
             // Re-formatting Signed_At__c here would use whichever user runs finalization (often the
@@ -1110,8 +1187,8 @@ public without sharing class DocGenSignatureService {
             }
             DateTime dt = plc.Signed_At__c != null ? plc.Signed_At__c : System.now();
             return dt.format('MMMM d, yyyy');
-        } else if (pType == 'DatePick') {
-            return value; // Signer-picked date string
+        } else if (pType == 'DatePick' || pType == 'Title') {
+            return value != null ? value : ''; // Signer-entered date or title string
         }
         return value != null ? value : '';
     }
@@ -1895,12 +1972,16 @@ public without sharing class DocGenSignatureService {
                 );
                 /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
                 Database.insert(new List<DocGen_Signature_Audit__c>{ errAudit }, false, AccessLevel.SYSTEM_MODE);
+                // Reset the status on a fresh record. `req` may already carry the completion
+                // fields (Signed, protected document, cleared snapshot) from an update that was
+                // rejected; writing them again with Viewed was rejected too and left the
+                // request stuck In Progress.
                 // CxSAST: FLS enforced by Portwood permission sets; package-internal custom objects
-                req.Status__c = 'Viewed';
+                DocGen_Signature_Request__c reset = new DocGen_Signature_Request__c(Id = req.Id, Status__c = 'Viewed');
                 // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Update").
-                DocGenFlsGuard.assertUpdateable(req, new Set<String>{ 'Status__c' });
+                DocGenFlsGuard.assertUpdateable(reset, new Set<String>{ 'Status__c' });
                 /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-                Database.update(req, false, AccessLevel.SYSTEM_MODE);
+                Database.update(reset, false, AccessLevel.SYSTEM_MODE);
             } finally {
                 // resolveFormFields is process-static — always reset so a later
                 // send-time merge in this transaction never resolves {?key} early.

@@ -581,6 +581,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         DocGenService.beginChartContext(chartCvMap, chartBucketMap);
         try {
             return DocGenService.generateDocumentParts(templateId, recordId);
+        } catch (HeapPressureException hp) {
+            // #730: no switch to the giant-query path happens on this route, so the raw
+            // "switching to giant-query path" text, wrapped as a template problem, misled.
+            throw DocGenService.ahe(hp.userMessage());
         } catch (Exception e) {
             throw DocGenService.ahe(e, 'Error generating document parts. Please check the template configuration.');
         } finally {
@@ -1221,6 +1225,11 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 throw new DocGenException('Unable to access template. Verify it exists and you have permission.');
             }
             DocGen_Template__c template = templates[0];
+            // #718 — both branches below save a file (a PDF or DOCX job, or
+            // generateDocument), and an .html file is a download only.
+            if (template.Output_Format__c == 'HTML') {
+                throw new DocGenException(DocGenService.HTML_OUTPUT_ONLY_MESSAGE);
+            }
             String queryConfig = template.Query_Config__c;
 
             // Scout child counts (works for V1 flat strings AND V3 JSON)
@@ -1233,8 +1242,12 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
 
             Integer configVersion = DocGenDataRetriever.getConfigVersion(queryConfig);
 
+            // #730: the scout now counts nested lists, but the giant batch harvests
+            // "lookup = recordId" and so finds none of a nested list's rows. Nested lists
+            // stay on normal generation, exactly as they did when the scout counted them 0.
+            Map<String, String> nestedLists = DocGenDataRetriever.nestedListParents(queryConfig);
             for (String relName : counts.keySet()) {
-                if (counts.get(relName) > threshold) {
+                if (!nestedLists.containsKey(relName) && counts.get(relName) > threshold) {
                     giantRelationship = relName;
                     break;
                 }
@@ -1256,7 +1269,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                                 : (String) n.get('relationshipName');
                             if (
                                 giantRelationship.equals(effectiveKey) &&
-                                DocGenDataRetriever.supportsGiantQueryCollection(n)
+                                DocGenDataRetriever.isGiantQueryCandidate(n, nodesJson)
                             ) {
                                 giantNodeConfig = n;
                                 break;
@@ -1603,6 +1616,33 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
     }
 
     /**
+     * Giant Query parts for Excel and PowerPoint templates: the merged workbook or
+     * deck with the giant loop's row replaced by a placeholder, plus that row for
+     * the browser to render once per child record. See
+     * DocGenService.generateOfficePartsGiantQuery.
+     * @param rowCount Number of child records the client fetched and will render
+     */
+    @AuraEnabled
+    public static Map<String, Object> generateOfficePartsGiantQuery(
+        Id templateId,
+        Id recordId,
+        String giantRelationshipName,
+        Integer rowCount
+    ) {
+        // CxSAST: SOQL injection — giantRelationshipName is not used in SOQL; it only locates the loop tag in the template XML
+        try {
+            return DocGenService.generateOfficePartsGiantQuery(
+                templateId,
+                recordId,
+                String.escapeSingleQuotes(giantRelationshipName),
+                rowCount
+            );
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error generating large-dataset document parts.');
+        }
+    }
+
+    /**
      * Deletes the fragment ContentVersions for a Giant Query job after client-side
      * DOCX assembly is complete. Cleans up intermediate storage.
      * @param jobId The DocGen_Job__c record ID
@@ -1788,6 +1828,9 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         result.put('childNodes', new Map<String, Map<String, Object>>());
         result.put('heapEstimates', new Map<String, Integer>());
         result.put('useGiantPath', new Map<String, Boolean>());
+        // #730: nested list key -> key of the list it sits inside. The runner never hands
+        // these to the Giant Query path, which can only harvest lists directly on the record.
+        result.put('nestedLists', new Map<String, String>());
         result.put('heapLimitBytes', DocGenGiantQueryRouter.SYNC_HEAP_LIMIT);
 
         if (recordId == null || templateId == null) {
@@ -1823,13 +1866,14 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             Map<String, Object> config = (Map<String, Object>) JSON.deserializeUntyped(trimmed);
             List<Object> nodes = (List<Object>) config.get('nodes');
             if (nodes != null) {
+                result.put('nestedLists', DocGenDataRetriever.nestedListParents(trimmed));
                 for (Object nodeObj : nodes) {
                     Map<String, Object> n = (Map<String, Object>) nodeObj;
                     String relName = (String) n.get('relationshipName');
                     if (
                         String.isNotBlank(relName) &&
                         n.get('parentNode') != null &&
-                        DocGenDataRetriever.supportsGiantQueryCollection(n)
+                        DocGenDataRetriever.isGiantQueryCandidate(n, nodes)
                     ) {
                         String alias = (String) n.get('alias');
                         childNodes.put(
@@ -2776,7 +2820,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 'Flatten_PDF__c',
                 'Default_Signing_Order__c',
                 'Default_Signed_Title__c',
-                'Default_Signature_Expiry_Days__c'
+                'Default_Signature_Expiry_Days__c',
+                'Signer_Consent_Text__c'
             }
         );
         /* code-analyzer-suppress ApexFlsViolation */
@@ -2816,6 +2861,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 Default_Signing_Order__c,
                 Default_Signed_Title__c,
                 Default_Signature_Expiry_Days__c,
+                Signer_Consent_Text__c,
                 CreatedDate,
                 LastModifiedDate,
                 (SELECT ContentDocumentId FROM ContentDocumentLinks ORDER BY ContentDocument.CreatedDate DESC LIMIT 1)
@@ -2848,6 +2894,11 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
     private static Boolean canWriteTemplateField(Schema.SObjectField field, Boolean forCreate) {
         Schema.DescribeFieldResult d = field.getDescribe();
         return (forCreate ? d.isCreateable() : d.isUpdateable()) || Test.isRunningTest();
+    }
+
+    // #719 — blank means "use the org default"; otherwise trimmed and capped.
+    private static String normalizeConsentText(Object value) {
+        return DocGenSignerConsent.normalize(value == null ? null : String.valueOf(value));
     }
 
     private static Boolean canWriteFlattenPdf(Boolean forCreate) {
@@ -2899,7 +2950,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 'Flatten_PDF__c',
                 'Default_Signing_Order__c',
                 'Default_Signed_Title__c',
-                'Default_Signature_Expiry_Days__c'
+                'Default_Signature_Expiry_Days__c',
+                'Signer_Consent_Text__c'
             }
         );
         /* code-analyzer-suppress ApexFlsViolation */
@@ -2939,6 +2991,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 Default_Signing_Order__c,
                 Default_Signed_Title__c,
                 Default_Signature_Expiry_Days__c,
+                Signer_Consent_Text__c,
                 Brand__c,
                 CreatedDate,
                 LastModifiedDate,
@@ -3050,7 +3103,13 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             if (templateId != null) {
                 /* code-analyzer-suppress ApexFlsViolation */
                 List<DocGen_Template__c> qCur = [
-                    SELECT Query_Config__c, Page_Orientation__c, Page_Size__c, Page_Margins__c, Custom_Margins__c
+                    SELECT
+                        Type__c,
+                        Query_Config__c,
+                        Page_Orientation__c,
+                        Page_Size__c,
+                        Page_Margins__c,
+                        Custom_Margins__c
                     FROM DocGen_Template__c
                     WHERE Id = :templateId
                     WITH SYSTEM_MODE
@@ -3076,6 +3135,13 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             // Update Output Format if provided
             if (fields.containsKey('Output_Format__c')) {
                 template.Output_Format__c = (String) fields.get('Output_Format__c');
+                // #718 — only an HTML-backed template has a merged .html file to hand over.
+                String typeForFormat = String.isNotBlank(template.Type__c)
+                    ? template.Type__c
+                    : (existingTemplate == null ? null : existingTemplate.Type__c);
+                if (template.Output_Format__c == 'HTML' && !DocGenService.isHtmlBacked(typeForFormat)) {
+                    throw new DocGenException(DocGenService.HTML_OUTPUT_TYPES_MESSAGE);
+                }
             }
             // 1.47 — runner visibility & sort fields (only set when key is present so partial saves still work)
             if (fields.containsKey('Sort_Order__c')) {
@@ -3178,6 +3244,14 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 canWriteTemplateField(DocGen_Template__c.Default_Signed_Title__c, false)
             ) {
                 template.Default_Signed_Title__c = (String) fields.get('Default_Signed_Title__c');
+            }
+            // #719 — per-template consent text (blank = the org default). Written only
+            // when the user can edit it, like the other fields added in an upgrade.
+            if (
+                fields.containsKey('Signer_Consent_Text__c') &&
+                canWriteTemplateField(DocGen_Template__c.Signer_Consent_Text__c, false)
+            ) {
+                template.Signer_Consent_Text__c = normalizeConsentText(fields.get('Signer_Consent_Text__c'));
             }
             if (
                 fields.containsKey('Default_Signature_Expiry_Days__c') &&
@@ -5448,14 +5522,18 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         result.put('extendedStatus', job.ExtendedStatus);
 
         if (job.Status == 'Completed' && job.NumberOfErrors == 0) {
-            Datetime floor = requestedAt == null ? Datetime.now().addMinutes(-10) : requestedAt.addSeconds(-5);
+            // The file THIS job saved, found by the label DocGenPdfSaveQueueable puts
+            // on it (#664). Not "the newest PDF on the record since requestedAt": two
+            // generations on one record at once both matched that, so both callers
+            // downloaded whichever file finished last. requestedAt is no longer read;
+            // it stays in the signature for existing callers.
+            String jobMarker = DocGenPdfSaveQueueable.jobMarker(jobId);
             /* code-analyzer-suppress ApexFlsViolation */
             List<ContentVersion> generated = [
                 SELECT Id, Title, CreatedDate
                 FROM ContentVersion
-                WHERE FirstPublishLocationId = :recordId AND FileExtension = 'pdf' AND CreatedDate >= :floor
+                WHERE FirstPublishLocationId = :recordId AND FileExtension = 'pdf' AND ReasonForChange = :jobMarker
                 WITH SYSTEM_MODE
-                ORDER BY CreatedDate DESC
                 LIMIT 1
             ];
             if (!generated.isEmpty()) {
@@ -5498,6 +5576,50 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 return heapPressureSignal(null);
             }
             throw DocGenService.ahe(e, 'Error generating PDF document. Please check the template configuration.');
+        } finally {
+            DocGenService.endChartContext();
+        }
+    }
+
+    /** ~6 MB Aura response ceiling; base64 inflates 4/3. Same cap as previewDraftPdfData. */
+    @TestVisible
+    private static final Integer MAX_HTML_DOWNLOAD_BYTES = 4000000;
+
+    /**
+     * #718 — the merged .html file of an HTML or Canvas template set to HTML
+     * output, for the record-page runner to download. Nothing is saved: the
+     * file is meant to be edited and then turned into a PDF by the user.
+     * Charts get the same pre-aggregated context generatePdf receives.
+     *
+     * @return Map with keys: base64 (the UTF-8 HTML), title (file name without extension)
+     */
+    @AuraEnabled
+    public static Map<String, Object> generateHtmlDocument(
+        Id templateId,
+        Id recordId,
+        Map<String, String> chartCvMap,
+        Map<String, String> chartBucketMap
+    ) {
+        DocGenService.beginChartContext(chartCvMap, chartBucketMap);
+        try {
+            Map<String, Object> result = DocGenService.generateHtmlFile(templateId, recordId);
+            Blob htmlBlob = Blob.valueOf((String) result.get('html'));
+            if (htmlBlob.size() > MAX_HTML_DOWNLOAD_BYTES) {
+                throw new DocGenException(
+                    'The merged HTML is ' +
+                        (Decimal.valueOf(htmlBlob.size()) / 1000000).setScale(1) +
+                        ' MB, above the 4 MB the record page can download. ' +
+                        'Set the template\'s Output Format to PDF to generate this record.'
+                );
+            }
+            return new Map<String, Object>{
+                'base64' => EncodingUtil.base64Encode(htmlBlob),
+                'title' => (String) result.get('title')
+            };
+        } catch (DocGenException e) {
+            throw DocGenService.ahe(e);
+        } catch (Exception e) {
+            throw DocGenService.ahe(e, 'Error generating the HTML document.');
         } finally {
             DocGenService.endChartContext();
         }
@@ -8372,7 +8494,8 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     'Flatten_PDF__c',
                     'Default_Signing_Order__c',
                     'Default_Signed_Title__c',
-                    'Default_Signature_Expiry_Days__c'
+                    'Default_Signature_Expiry_Days__c',
+                    'Signer_Consent_Text__c'
                 }
             );
             /* code-analyzer-suppress ApexFlsViolation */
@@ -8410,6 +8533,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     Default_Signing_Order__c,
                     Default_Signed_Title__c,
                     Default_Signature_Expiry_Days__c,
+                    Signer_Consent_Text__c,
                     Form_Fields_Config__c,
                     (
                         SELECT
@@ -8479,6 +8603,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             tmplData.put('Default_Signing_Order__c', tmpl.Default_Signing_Order__c);
             tmplData.put('Default_Signed_Title__c', tmpl.Default_Signed_Title__c);
             tmplData.put('Default_Signature_Expiry_Days__c', tmpl.Default_Signature_Expiry_Days__c);
+            tmplData.put('Signer_Consent_Text__c', tmpl.Signer_Consent_Text__c);
             tmplData.put('Form_Fields_Config__c', tmpl.Form_Fields_Config__c);
             bundle.put('template', tmplData);
 
@@ -8759,6 +8884,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 tmpl.Default_Signature_Expiry_Days__c = parseDefaultSignatureExpiry(
                     tmplData.get('Default_Signature_Expiry_Days__c')
                 );
+            }
+            // #719 — older bundles have no key and import with the org default.
+            if (canWriteTemplateField(DocGen_Template__c.Signer_Consent_Text__c, true)) {
+                tmpl.Signer_Consent_Text__c = normalizeConsentText(tmplData.get('Signer_Consent_Text__c'));
             }
             tmpl.Form_Fields_Config__c = (String) tmplData.get('Form_Fields_Config__c');
             // API_Name__c is unique — keep it (the whole point is a stable key

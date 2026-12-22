@@ -20,7 +20,7 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
         @InvocableVariable(
             label='Record ID'
             required=false
-            description='The source record ID to merge data from. Required unless JSON Data is supplied.'
+            description='The source record ID. Used to merge data (unless JSON Data is supplied) and as the record the file is attached to when Save to Record is true. Required if JSON Data is blank, and always required when Save to Record is true.'
         )
         global Id recordId;
 
@@ -57,6 +57,13 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
             description='Optional. The ID of an existing file (ContentDocument ID, starts with 069; a ContentVersion ID starting with 068 also works). When filled in, the generated document is saved as a new version of that file instead of a new file, and Content Version ID returns the new version. Leave blank to create a new file (default). The running user needs edit access to the file (owner or Collaborator).'
         )
         global String saveAsNewVersionOf;
+
+        @InvocableVariable(
+            label='Additional Merge Data (JSON)'
+            required=false
+            description='Optional. Flat JSON object of extra merge values (strings, numbers, or booleans) added alongside Record ID query results under {Input.<key>} (or {~Tag}{Input.<key>}{/Tag} inside loops) without replacing queried fields or child loops.'
+        )
+        global String additionalDataJson;
     }
 
     global class Response {
@@ -97,8 +104,19 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
                 if (!useDataMap && req.recordId == null) {
                     throw new DocGenException('Either Record ID or JSON Data must be supplied.');
                 }
+                if (req.saveToRecord == true && req.recordId == null) {
+                    throw new DocGenException(
+                        'Record ID is required when Save to Record is true, even when JSON Data is supplied.'
+                    );
+                }
                 // #593 — validate before rendering so a bad ID fails fast and clearly.
                 Id versionOfDocId = resolveVersionTarget(req.saveAsNewVersionOf);
+                // #707 — validate supplemental Flow JSON before rendering and attach
+                // under {Input.*} without replacing Record ID query results.
+                Map<String, Object> supplementalData = DocGenService.parseAdditionalDataJson(req.additionalDataJson);
+                if (supplementalData != null) {
+                    DocGenService.supplementalDataOverride = supplementalData;
+                }
 
                 Id docId;
                 if (useDataMap) {
@@ -183,6 +201,14 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
                 res.contentDocumentId = docId;
                 res.success = true;
                 docIdsByIndex.put(i, docId);
+            } catch (HeapPressureException hp) {
+                // #730: the raw text says Portwood is switching to the giant-query path,
+                // which this action never does.
+                res.errorMessage =
+                    hp.userMessage() +
+                    ' For a large list directly on the record, the "Generate Document (Auto Giant Query)" ' +
+                    'action can build the document in the background.';
+                res.success = false;
             } catch (Exception e) {
                 res.errorMessage = e.getMessage();
                 res.success = false;
@@ -190,6 +216,7 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
                 // One-shot settings: never let one request's state reach the next.
                 DocGenService.saveAsNewVersionOf = null;
                 DocGenService.lastSavedContentVersionId = null;
+                DocGenService.supplementalDataOverride = null;
             }
             responses.add(res);
         }
@@ -228,7 +255,7 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
         for (Integer i = 0; i < requests.size(); i++) {
             Request req = requests[i];
             Id docId = docIdsByIndex.get(i);
-            if (req.saveToRecord == true && docId != null && responses[i].success == true) {
+            if (req.saveToRecord == true && req.recordId != null && docId != null && responses[i].success == true) {
                 linkDocIds.add(docId);
                 saveToRecordByIndex.put(i, req.recordId);
             }

@@ -33,6 +33,17 @@ If your automation uses **Signing Order = Single**, also confirm **Single** exis
 
 If scripts create versions without setting Type, check whether **Word** is still an old picklist default on Portwood Template Version. Set Type explicitly in automation; remove a stale default deliberately if needed.
 
+When upgrading from 3.66 or earlier, add these values if they are missing. Until you do, the feature that needs them stops with a "bad value for restricted picklist field" error:
+
+| Object                       | Field          | API value   | Needed for                                         |
+| ---------------------------- | -------------- | ----------- | -------------------------------------------------- |
+| Portwood Template            | Output Format  | `HTML`      | Saving a template with HTML output                 |
+| Portwood Template Version    | Output Format  | `HTML`      | Saving a template with HTML output                 |
+| Portwood Signature Placement | Placement Type | `Title`     | Sending a document with a Title field              |
+| Portwood Job                 | Status         | `Cancelled` | Filtering reports and list views on cancelled jobs |
+
+Cancelling a bulk job works without the `Cancelled` value; add it so reports and list views can filter on it.
+
 #### After upgrading
 
 - Generate and inspect the representative documents.

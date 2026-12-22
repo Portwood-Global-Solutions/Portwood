@@ -40,6 +40,10 @@
                 <behavior>Edit</behavior>
                 <field>Merge_Only__c</field>
             </layoutItems>
+            <layoutItems>
+                <behavior>Readonly</behavior>
+                <field>Keep_Individual_Files__c</field>
+            </layoutItems>
         </layoutColumns>
         <style>TwoColumnsLeftToRight</style>
     </layoutSections>

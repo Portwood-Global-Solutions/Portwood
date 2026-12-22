@@ -172,13 +172,24 @@
                                         </p>
                                         <button class="transparent-btn" onclick={pollJob}>Refresh Now</button>
                                     </div>
+                                    <template lwc:if={jobCanCancel}>
+                                        <lightning-button
+                                            label="Cancel Job"
+                                            icon-name="utility:close"
+                                            variant="inverse"
+                                            data-jobid={jobId}
+                                            onclick={handleCancelJob}
+                                            disabled={isCancellingJob}
+                                            class="slds-var-m-top_small slds-show"
+                                        ></lightning-button>
+                                    </template>
                                 </div>
                             </template>
 
                             <template if:true={isJobFinished}>
                                 <template lwc:if={jobBrowserActions.downloadReady}>
                                     <lightning-button
-                                        label="Download merged PDF"
+                                        label={jobBrowserActions.downloadLabel}
                                         icon-name="utility:download"
                                         variant="brand"
                                         data-jobid={jobId}
@@ -189,7 +200,7 @@
                                 </template>
                                 <template lwc:elseif={jobBrowserActions.retryReady}>
                                     <lightning-button
-                                        label="Retry missing PDFs"
+                                        label={jobBrowserActions.retryLabel}
                                         variant="inverse"
                                         data-jobid={jobId}
                                         onclick={handleRetryBrowserMerge}
@@ -537,7 +548,7 @@
                             options={outputModeOptions}
                             onchange={handleOutputModeChange}
                             disabled={isProcessing}
-                            field-level-help="Individual Files saves one file per record. Print-Ready Packet builds a single PDF. Combined + Individual produces both."
+                            field-level-help="Individual Files saves one file per record. Print-Ready Packet builds a single PDF. Combined + Individual produces both. Merge PDFs in Browser + Individual Files saves each record's PDF to the record and the job, and merges them in your browser — one job."
                         >
                         </lightning-combobox>
                     </div>
@@ -570,9 +581,15 @@
 
                 <template lwc:if={browserMerge}>
                     <p class="slds-text-body_small slds-text-color_weak slds-var-m-top_small">
-                        Each source PDF can be up to 1 MiB. Open the completed job to merge and save the PDFs in your
+                        Each source PDF can be up to 5.5 MiB. Open the completed job to merge and save the PDFs in your
                         browser.
                     </p>
+                    <template lwc:if={keepIndividualFiles}>
+                        <p class="slds-text-body_small slds-text-color_weak">
+                            Each record's PDF is also saved to that record (Notes &amp; Attachments) and to the job's
+                            Files.
+                        </p>
+                    </template>
                 </template>
 
                 <div class="slds-align_absolute-center slds-var-m-top_large">
@@ -624,11 +641,12 @@
                                     >
                                 </template>
                                 <template lwc:if={rj.isRunning}>
-                                    <lightning-spinner
-                                        alternative-text="Running"
-                                        size="xx-small"
-                                        class="slds-var-m-left_small"
-                                    ></lightning-spinner>
+                                    <span class="row-spinner slds-var-m-left_small">
+                                        <lightning-spinner
+                                            alternative-text="Running"
+                                            size="xx-small"
+                                        ></lightning-spinner>
+                                    </span>
                                 </template>
                             </div>
                             <div class="slds-col slds-text-align_right slds-text-body_small">
@@ -641,7 +659,7 @@
                                 <span class="slds-text-color_weak slds-var-m-left_medium">{rj.date}</span>
                                 <template lwc:if={rj.downloadReady}>
                                     <lightning-button
-                                        label="Download merged PDF"
+                                        label={rj.downloadLabel}
                                         icon-name="utility:download"
                                         variant="base"
                                         data-jobid={rj.id}
@@ -652,11 +670,22 @@
                                 </template>
                                 <template lwc:elseif={rj.retryReady}>
                                     <lightning-button
-                                        label="Retry missing PDFs"
+                                        label={rj.retryLabel}
                                         variant="base"
                                         data-jobid={rj.id}
                                         onclick={handleRetryBrowserMerge}
                                         disabled={isBrowserRetryDisabled}
+                                        class="slds-var-m-left_medium"
+                                    ></lightning-button>
+                                </template>
+                                <template lwc:if={rj.canCancel}>
+                                    <lightning-button
+                                        label="Cancel"
+                                        icon-name="utility:close"
+                                        variant="destructive-text"
+                                        data-jobid={rj.id}
+                                        onclick={handleCancelJob}
+                                        disabled={isCancellingJob}
                                         class="slds-var-m-left_medium"
                                     ></lightning-button>
                                 </template>

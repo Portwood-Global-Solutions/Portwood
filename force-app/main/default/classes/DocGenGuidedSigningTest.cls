@@ -13,6 +13,11 @@ private class DocGenGuidedSigningTest {
 
     // HTML template with three placement tags (initials / full / date).
     private static Id createTaggedTemplate() {
+        return createTaggedTemplate('');
+    }
+
+    // extraBody is added to the template body, e.g. a {?key} signer input tag.
+    private static Id createTaggedTemplate(String extraBody) {
         DocGen_Template__c tmpl = new DocGen_Template__c(
             Name = 'Guided ' + Datetime.now().getTime(),
             Type__c = 'HTML',
@@ -28,6 +33,7 @@ private class DocGenGuidedSigningTest {
             '<p>Initials: {@Signature_Member:1:Initials}</p>' +
             '<p>Signature: {@Signature_Member:2:Full}</p>' +
             '<p>Date: {@Signature_Member:3:Date}</p>' +
+            extraBody +
             '</body></html>';
         ContentVersion cv = new ContentVersion(
             Title = tmpl.Name + ' Body',
@@ -295,7 +301,9 @@ private class DocGenGuidedSigningTest {
         // it must publish DocGen_Field_Writeback__e itself. Before the fix it didn't, so
         // signer form-field writeback silently no-op'd for every drawn signature. Driving
         // the real save method inside start/stopTest flushes the event through the trigger.
-        Id tplId = createTaggedTemplate();
+        // The {?wbdesc} tag is placed in the document: an input whose tag is not placed
+        // is hidden from the signer and so is never written back (#601).
+        Id tplId = createTaggedTemplate('<p>Note: {?wbdesc}</p>');
         update new DocGen_Template__c(
             Id = tplId,
             Form_Fields_Config__c = '{"formFields":[{"key":"wbdesc","fieldApiName":"Description","type":"text","writeback":true}]}'
@@ -491,6 +499,11 @@ private class DocGenGuidedSigningTest {
         System.assert(out.contains('@@FF-favColor@@'), 'locatable form-field sentinel present');
         System.assert(out.contains('@@FF-size@@'), 'fallback variant reduces to the bare-key sentinel');
         System.assert(out.contains('color:#ffffff'), 'sentinel wrapped white (invisible in the viewing PDF)');
+        // #601 — 1px sentinel so no hidden text lingers under the stamped answer,
+        // with an empty inline-block keeping the answer's horizontal room.
+        System.assert(out.contains('font-size:1px'), 'sentinel drawn at 1px');
+        System.assert(out.contains('display:inline-block;width:'), 'room reserved for the stamped answer');
+        System.assert(!out.contains('{?'), 'no raw signer-input tag left in the viewing html');
     }
 
     @IsTest
@@ -760,5 +773,209 @@ private class DocGenGuidedSigningTest {
             p.Signed_At__c = System.now();
         }
         update plcs;
+    }
+
+    // ---- #763: literal swaps and whole-body scans on the signing path ----
+
+    /** About 1.3 MB of statement rows: past the size where Apex stops a regex. */
+    private static String largeBody() {
+        String row =
+            '<tr><td style="padding:3px 6px;border-bottom:1px solid #dddddd">Statementline 00042</td>' +
+            '<td>Senior Accounts Payable Lead</td><td>Monthly service charge and adjustments</td></tr>\n';
+        List<String> rows = new List<String>();
+        for (Integer i = 0; i < 7500; i++) {
+            rows.add(row);
+        }
+        String body = String.join(rows, '');
+        System.assert(body.length() > 1300000, 'the body is past the regex limit: ' + body.length());
+        return body;
+    }
+
+    private static DocGen_Signature_Placement__c signedPlacement(String type, String tag, String value) {
+        return new DocGen_Signature_Placement__c(
+            Status__c = 'Signed',
+            Placement_Type__c = type,
+            Tag_Text__c = tag,
+            Signed_Value__c = value,
+            Signed_At__c = System.now()
+        );
+    }
+
+    @IsTest
+    static void replaceFirstLiteral_takesTargetAndReplacementAsPlainText() {
+        System.assertEquals(
+            'a $1 b @@x@@',
+            DocGenSignatureService.replaceFirstLiteral('a @@x@@ b @@x@@', '@@x@@', '$1')
+        );
+        System.assertEquals('Sales\\Ops', DocGenSignatureService.replaceFirstLiteral('@@x@@', '@@x@@', 'Sales\\Ops'));
+        System.assertEquals(
+            '$0 \\\\ ${g}',
+            DocGenSignatureService.replaceFirstLiteral('@@x@@', '@@x@@', '$0 \\\\ ${g}')
+        );
+        System.assertEquals('a.b(c)', DocGenSignatureService.replaceFirstLiteral('a.b{@T.x}', '{@T.x}', '(c)'));
+        System.assertEquals('no tag', DocGenSignatureService.replaceFirstLiteral('no tag', '@@x@@', 'y'));
+        System.assertEquals(
+            'ab',
+            DocGenSignatureService.replaceFirstLiteral('ab', '', 'y'),
+            'an empty target changes nothing'
+        );
+        System.assertEquals('ab', DocGenSignatureService.replaceFirstLiteral('a@@x@@b', '@@x@@', null));
+        System.assertEquals(null, DocGenSignatureService.replaceFirstLiteral(null, '@@x@@', 'y'));
+    }
+
+    @IsTest
+    static void stamp_keepsDollarAndBackslashInSignedValues() {
+        // A `$` threw "Illegal group reference" (completion failed after everyone signed);
+        // a `\` was dropped from the signed PDF without any error.
+        List<DocGen_Signature_Placement__c> plcs = new List<DocGen_Signature_Placement__c>{
+            signedPlacement('Title', '@@SIG-0@@', 'VP, $ Revenue'),
+            signedPlacement('Title', '@@SIG-1@@', 'Sales\\Ops lead'),
+            signedPlacement('Initials', '@@SIG-2@@', '$0\\'),
+            signedPlacement('Full', '@@SIG-3@@', 'Sam $1 Signer')
+        };
+        String source = '<p>@@SIG-0@@|@@SIG-1@@|@@SIG-2@@|@@SIG-3@@</p>';
+
+        Test.startTest();
+        String html = DocGenSignatureService.stampSignaturesInHtml(source, plcs);
+        String xml = DocGenSignatureService.stampSignaturesInXml(source, null, null, null, plcs).documentXml;
+        Test.stopTest();
+
+        for (String out : new List<String>{ html, xml }) {
+            System.assert(out.contains('VP, $ Revenue|Sales\\Ops lead|$0\\|'), 'values stamped exactly: ' + out);
+            System.assert(
+                out.contains('Electronically signed by Sam $1 Signer on '),
+                'typed name stamped exactly: ' + out
+            );
+            System.assert(!out.contains('@@SIG-'), 'every sentinel replaced: ' + out);
+        }
+    }
+
+    @IsTest
+    static void stampAndIntegrityCheck_finishOnALargeDocument() {
+        String body = largeBody() + '<p>Signed: @@SIG-0@@ on @@SIG-1@@</p>';
+        List<DocGen_Signature_Placement__c> plcs = new List<DocGen_Signature_Placement__c>{
+            signedPlacement('Full', '@@SIG-0@@', 'Sam Signer'),
+            signedPlacement('Date', '@@SIG-1@@', 'December 19, 2026')
+        };
+
+        Test.startTest();
+        String html = DocGenSignatureService.stampSignaturesInHtml(body, plcs);
+        DocGenSignatureService.assertNoUnresolvedSignatureSentinels(html);
+        Test.stopTest();
+
+        System.assert(html.endsWith('on December 19, 2026</p>'), 'both placements stamped at the end');
+        System.assert(html.contains('Electronically signed by Sam Signer on '), 'the signature is stamped');
+    }
+
+    @IsTest
+    static void sentinelCheck_matchesTheRegexItReplaced() {
+        Pattern old = Pattern.compile('@@SIG-\\d+@@');
+        for (
+            String s : new List<String>{
+                'clean',
+                '@@SIG-0@@',
+                'x @@SIG-12@@ y',
+                '@@SIG-@@',
+                '@@SIG-1@',
+                '@@SIG-1',
+                '@@SIG-x@@',
+                '@@SIG-@@SIG-3@@',
+                '@@@SIG-7@@',
+                '@@sig-1@@',
+                '@@SIG-1 @@'
+            }
+        ) {
+            System.assertEquals(
+                old.matcher(s).find(),
+                DocGenSignatureService.containsSignatureSentinel(s),
+                'same verdict as the regex for: ' + s
+            );
+        }
+        System.assert(!DocGenSignatureService.containsSignatureSentinel(largeBody()), 'a large clean body scans');
+    }
+
+    @IsTest
+    static void resentinel_matchesTheRegexItReplacedAndFinishesOnALargeDocument() {
+        for (
+            String s : new List<String>{
+                'A {@Signature_Buyer} B {@Signature_Seller:2:Initials} C {@Signature_Buyer}',
+                'nested {@Signature_A {@Signature_B} after',
+                'unclosed {@Signature_A then nothing',
+                'bare {@Signature} and {@Signature} twice',
+                'role wins {@Signature_X} over {@Signature}',
+                'neither {@Sig} nor {@signature_x}'
+            }
+        ) {
+            String expected = s;
+            List<String> tags = new List<String>();
+            Matcher m = Pattern.compile('\\{@Signature_[^}]*\\}').matcher(s);
+            while (m.find()) {
+                tags.add(m.group());
+            }
+            if (tags.isEmpty()) {
+                Matcher b = Pattern.compile('\\{@Signature\\}').matcher(s);
+                while (b.find()) {
+                    tags.add(b.group());
+                }
+            }
+            for (Integer i = 0; i < tags.size(); i++) {
+                expected = expected.replaceFirst(Pattern.quote(tags[i]), '@@SIG-' + i + '@@');
+            }
+            System.assertEquals(expected, DocGenSignatureSenderController.resentinelSignatureBody(s), 'for: ' + s);
+        }
+
+        String out = DocGenSignatureSenderController.resentinelSignatureBody(
+            largeBody() + '{@Signature_Customer:1:Full}'
+        );
+        System.assert(out.endsWith('@@SIG-0@@'), 'the tag at the end of a large body is swapped');
+    }
+
+    /** What applyFormFieldViewingSentinels returned with its regex, for small inputs. */
+    private static String regexViewingSentinels(String html) {
+        Matcher m = Pattern.compile('\\{\\?([A-Za-z0-9_]+)(?:\\|[^}]*)?\\}').matcher(html);
+        String out = '';
+        Integer last = 0;
+        while (m.find()) {
+            String key = m.group(1);
+            Decimal roomEm = Math.max(6.0, (key.length() + 7) * 0.55).setScale(1);
+            out +=
+                html.substring(last, m.start()) +
+                '<span style="color:#ffffff;font-size:1px">@@FF-' +
+                key +
+                '@@</span><span style="display:inline-block;width:' +
+                roomEm +
+                'em;height:1em"></span>';
+            last = m.end();
+        }
+        return out + html.substring(last);
+    }
+
+    @IsTest
+    static void viewingSentinels_matchTheRegexTheyReplacedAndFinishOnALargeDocument() {
+        for (
+            String s : new List<String>{
+                '<p>{?favColor} and {?size|M} done</p>',
+                '{?a_1}{?B}{?verylongfieldkeyname_with_digits_123|fallback text, with commas}',
+                '{?} {? x} {?key with space} {?key|} {?key|a|b}',
+                '{?key|no close here',
+                '{?ok} then {?broken|never closed',
+                '{{?k}} and ?} and {?k?}',
+                '{?é} {?k-1} {?k.1}',
+                'no tags at all',
+                '{?last'
+            }
+        ) {
+            System.assertEquals(
+                regexViewingSentinels(s),
+                DocGenSignatureSenderController.applyFormFieldViewingSentinels(s),
+                'same result as the regex for: ' + s
+            );
+        }
+
+        String out = DocGenSignatureSenderController.applyFormFieldViewingSentinels(
+            largeBody() + '<p>Company: {?company|Acme}</p>'
+        );
+        System.assert(out.contains('@@FF-company@@'), 'the tag at the end of a large body is hidden');
+        System.assert(!out.contains('{?company'), 'no raw tag left');
     }
 }

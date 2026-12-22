@@ -15,12 +15,15 @@ import { ShowToastEvent } from 'lightning/platformShowToastEvent';
 import { NavigationMixin } from 'lightning/navigation';
 import { refreshApex } from '@salesforce/apex';
 import getFontFaces from '@salesforce/apex/DocGenFontController.getFontFaces';
-import { loadFontFace } from 'c/docGenFontLoader';
+import { loadFontFace, CUSTOM_FONTS_ENABLED } from 'c/docGenFontLoader';
 import {
     downloadBase64 as downloadBase64Util,
     downloadBlob,
     parseSOQLFields,
-    stripOuterSelectFrom
+    stripOuterSelectFrom,
+    base64ToUtf8,
+    utf8ToBase64,
+    embedSalesforceFiles
 } from 'c/docGenUtils';
 // HTML-first authoring: starter designs, AI prompt builder, query-shape extractor
 import {
@@ -76,6 +79,7 @@ import getContentVersionBase64 from '@salesforce/apex/DocGenController.getConten
 import getVersionBody from '@salesforce/apex/DocGenController.getVersionBody';
 import getLatestContentVersionId from '@salesforce/apex/DocGenController.getLatestContentVersionId';
 import generatePdf from '@salesforce/apex/DocGenController.generatePdf';
+import generateHtmlDocument from '@salesforce/apex/DocGenController.generateHtmlDocument';
 import previewDraftPdf from '@salesforce/apex/DocGenController.previewDraftPdf';
 import generatePdfAsync from '@salesforce/apex/DocGenController.generatePdfAsync';
 import getPdfSampleGenerationStatus from '@salesforce/apex/DocGenController.getPdfSampleGenerationStatus';
@@ -95,6 +99,7 @@ import getParentRelationships from '@salesforce/apex/DocGenController.getParentR
 // #161 — updateable-only field list for writeback-target dropdowns (Signer Inputs tab).
 // New Apex method (backend agent); if not yet deployed, QA deploys — import/usage is wired here.
 import getUpdateableObjectFields from '@salesforce/apex/DocGenController.getUpdateableObjectFields';
+import getTemplateSignatureRoles from '@salesforce/apex/DocGenSignatureSenderController.getTemplateSignatureRoles';
 import getObjectOptions from '@salesforce/apex/DocGenController.getObjectOptions';
 import getChildRelationships from '@salesforce/apex/DocGenController.getChildRelationships';
 import previewRecordData from '@salesforce/apex/DocGenController.previewRecordData';
@@ -174,7 +179,7 @@ import renderImageAsPdfBase64 from '@salesforce/apex/DocGenController.renderImag
 import { readZip, bytesToBase64 } from './docGenZipReader';
 import { buildDocx } from './docGenZipWriter';
 import { extractFirstImageFromPdfBase64 } from './docGenPdfImageExtractor';
-import { decomposePdfAcroFormBase64 } from './docGenPdfAcroFormDecomposer';
+import { decomposePdfAcroFormBase64, PDF_NO_FILLABLE_FIELDS } from './docGenPdfAcroFormDecomposer';
 // Version fields (DocGen_Template_Version__c)
 import VER_IS_ACTIVE_FIELD from '@salesforce/schema/DocGen_Template_Version__c.Is_Active__c';
 import VER_CV_ID_FIELD from '@salesforce/schema/DocGen_Template_Version__c.Content_Version_Id__c';
@@ -309,6 +314,10 @@ const F = {
     DefaultSignatureExpiryDays:
         QUERY_CONFIG_FIELD.fieldApiName.slice(0, QUERY_CONFIG_FIELD.fieldApiName.length - 'Query_Config__c'.length) +
         'Default_Signature_Expiry_Days__c',
+    // #719 — per-template e-signature consent text (blank = the org default)
+    SignerConsentText:
+        QUERY_CONFIG_FIELD.fieldApiName.slice(0, QUERY_CONFIG_FIELD.fieldApiName.length - 'Query_Config__c'.length) +
+        'Signer_Consent_Text__c',
     // Version fields
     VerIsActive: VER_IS_ACTIVE_FIELD.fieldApiName,
     VerCvId: VER_CV_ID_FIELD.fieldApiName,
@@ -706,6 +715,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     @track editTemplatePrefillSignerEmail = 'Inherit';
     // #367 — "Hide Decline Button" for this template; unchecked by default (Decline shown).
     @track editTemplateHideDecline = false;
+    // #719 — blank uses the organization default consent text
+    @track editTemplateSignerConsentText = '';
     @track editTemplateTypeOnly = false;
     // #534 — flatten fillable PDF output; offered only while Type = PDF
     @track editTemplateFlattenPdf = false;
@@ -907,6 +918,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     // mergeTag, choices, listOnCertificate }.
     @track _allUpdateableFields = [];
     @track signerFields = [];
+    // #601 — signer roles found in the template ({@Signature_Role} tags), offered in
+    // the Signer Inputs "Signer" column so each input can be assigned to one signer.
+    @track signerRoleNames = [];
     _signerKeyRenames = {};
 
     get builderFieldsTabClass() {
@@ -2605,13 +2619,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     }
     handleTypeChange(event) {
         this.newTemplateType = event.detail.value;
-        // Excel and PowerPoint only support native Office output.
-        if (['Excel', 'PowerPoint'].includes(event.detail.value) && this.newTemplateOutputFormat === 'PDF') {
-            this.newTemplateOutputFormat = 'Native';
-        }
-        if (event.detail.value === 'HTML' || event.detail.value === 'PDF') {
-            this.newTemplateOutputFormat = 'PDF';
-        }
+        this.newTemplateOutputFormat = this._outputFormatForType(event.detail.value, this.newTemplateOutputFormat);
         // #534 — flatten only applies to fillable PDF templates; drop it when the type moves away.
         if (event.detail.value !== 'PDF') {
             this.newTemplateFlattenPdf = false;
@@ -4145,12 +4153,29 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     }
     handleEditTypeChange(event) {
         this.editTemplateType = event.detail.value;
-        if (['Excel', 'PowerPoint'].includes(event.detail.value) && this.editTemplateOutputFormat === 'PDF') {
-            this.editTemplateOutputFormat = 'Native';
+        this.editTemplateOutputFormat = this._outputFormatForType(event.detail.value, this.editTemplateOutputFormat);
+    }
+
+    /**
+     * The output format to keep when a template's type changes.
+     * Excel and PowerPoint only output native Office files; a fillable PDF only
+     * outputs PDF; an HTML template outputs PDF unless it already chose HTML
+     * (#718); HTML output belongs to HTML and Canvas alone, so Word falls back to PDF.
+     */
+    _outputFormatForType(type, currentFormat) {
+        if (['Excel', 'PowerPoint'].includes(type) && (currentFormat === 'PDF' || currentFormat === 'HTML')) {
+            return 'Native';
         }
-        if (event.detail.value === 'HTML' || event.detail.value === 'PDF') {
-            this.editTemplateOutputFormat = 'PDF';
+        if (type === 'PDF') {
+            return 'PDF';
         }
+        if (type === 'HTML' || type === 'Canvas') {
+            return currentFormat === 'HTML' ? 'HTML' : 'PDF';
+        }
+        if (currentFormat === 'HTML') {
+            return 'PDF';
+        }
+        return currentFormat;
     }
     handleEditHeaderHtmlChange(event) {
         this.editTemplateHeaderHtml = event.detail.value;
@@ -4364,6 +4389,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             choicesText: Array.isArray(row.choices) ? row.choices.join(', ') : row.choices || '',
             isPicklist: (row.type || 'text') === 'picklist',
             fieldOptions: row.writeback ? this.signerFieldWritebackOptions : this.signerFieldMappedOptions,
+            assignee: this._signerAssigneeValue(row),
+            assigneeOptions: this._signerAssigneeOptions(row),
             isFirst: index === 0,
             isLast: index === (this.signerFields || []).length - 1
         }));
@@ -4371,6 +4398,70 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
 
     get hasSignerFields() {
         return (this.signerFields || []).length > 0;
+    }
+
+    // #601 — Signer column. Encoded combobox value: '' = first signer (default),
+    // 'role:<Role>' = the signer with that role, 'order:<n>' = nth in signing order.
+    _signerAssigneeValue(row) {
+        if (row.signerRole) return 'role:' + row.signerRole;
+        if (row.signerOrder && Number(row.signerOrder) > 1) return 'order:' + Number(row.signerOrder);
+        return '';
+    }
+
+    _signerAssigneeOptions(row) {
+        const opts = [{ label: 'Signer 1 (first to sign)', value: '' }];
+        const roles = [...(this.signerRoleNames || [])];
+        if (row && row.signerRole && !roles.some((r) => r.toLowerCase() === row.signerRole.toLowerCase())) {
+            roles.push(row.signerRole); // keep a saved role visible even if the template no longer has it
+        }
+        roles.forEach((r) => opts.push({ label: 'Role: ' + r, value: 'role:' + r }));
+        const maxOrder = Math.max(5, roles.length, Number((row && row.signerOrder) || 0));
+        for (let n = 2; n <= maxOrder; n++) {
+            opts.push({ label: 'Signer ' + n + ' in signing order', value: 'order:' + n });
+        }
+        return opts;
+    }
+
+    async _loadSignerRoleNames() {
+        const templateId = this.editTemplateId;
+        this.signerRoleNames = [];
+        if (!templateId) return;
+        try {
+            const roles = await getTemplateSignatureRoles({ templateId });
+            if (this.editTemplateId === templateId) {
+                this.signerRoleNames = Array.isArray(roles) ? roles.filter((r) => !!r) : [];
+            }
+        } catch (e) {
+            this.signerRoleNames = []; // no roles detected — position-based options still work
+        }
+    }
+
+    handleSignerFieldAssigneeChange(event) {
+        const value = String((event.detail ? event.detail.value : event.target.value) || '');
+        let patch = { signerRole: '', signerOrder: null };
+        if (value.startsWith('role:')) {
+            patch = { signerRole: value.substring(5), signerOrder: null };
+        } else if (value.startsWith('order:')) {
+            patch = { signerRole: '', signerOrder: Number(value.substring(6)) || null };
+        }
+        this._updateSignerFieldRow(Number(event.currentTarget.dataset.index), patch);
+    }
+
+    // #601 — warn when inputs on a multi-signer template are all left on the default.
+    get signerFieldsAssignmentHint() {
+        const rows = this.signerFields || [];
+        if ((this.signerRoleNames || []).length < 2 || !rows.length) return null;
+        const unassigned = rows.filter((r) => !r.signerRole && !(Number(r.signerOrder) > 1)).length;
+        if (!unassigned) return null;
+        return (
+            'This template has ' +
+            this.signerRoleNames.length +
+            ' signer roles. ' +
+            unassigned +
+            ' input' +
+            (unassigned === 1 ? ' is' : 's are') +
+            ' assigned to Signer 1 — choose a signer for each input meant for someone else.'
+        );
     }
 
     _buildSignerMergeTag(key) {
@@ -4416,7 +4507,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                         writeback: !!f.writeback,
                         mergeTag: f.mergeTag || this._buildSignerMergeTag(f.key),
                         choices: Array.isArray(f.choices) ? f.choices : [],
-                        listOnCertificate: !!f.listOnCertificate
+                        listOnCertificate: !!f.listOnCertificate,
+                        signerRole: f.signerRole || '',
+                        signerOrder: Number(f.signerOrder) > 0 ? Number(f.signerOrder) : null
                     }));
                 }
             } catch (e) {
@@ -4440,7 +4533,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             writeback: !!f.writeback,
             mergeTag: f.mergeTag || this._buildSignerMergeTag(f.key),
             choices: Array.isArray(f.choices) ? f.choices : [],
-            listOnCertificate: !!f.listOnCertificate
+            listOnCertificate: !!f.listOnCertificate,
+            signerRole: f.signerRole || '',
+            signerOrder: Number(f.signerOrder) > 0 ? Number(f.signerOrder) : null
         }));
         this.editFormFieldsConfig = JSON.stringify({ formFields: serialized });
     }
@@ -4459,7 +4554,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 writeback: false,
                 mergeTag: this._buildSignerMergeTag(key),
                 choices: [],
-                listOnCertificate: false
+                listOnCertificate: false,
+                signerRole: '',
+                signerOrder: null
             }
         ];
         this._persistSignerFields();
@@ -4605,9 +4702,12 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     handleSignerFieldWritebackChange(event) {
         const index = Number(event.currentTarget.dataset.index);
         const writeback = event.detail ? event.detail.checked : event.target.checked;
-        // Toggling writeback swaps the field-picker option set; clear the mapped
-        // field so a stale (possibly non-updateable) selection can't leak through.
-        this._updateSignerFieldRow(index, { writeback, fieldApiName: '' });
+        // Toggling writeback swaps the field-picker option set. #601 — keep the mapped
+        // field when it is updateable (so mapping first, then turning Write Back on, no
+        // longer silently drops the mapping); clear it only when it can't be written.
+        const current = ((this.signerFields || [])[index] || {}).fieldApiName || '';
+        const keep = !writeback || !current || (this._allUpdateableFields || []).some((f) => f.value === current);
+        this._updateSignerFieldRow(index, { writeback, fieldApiName: keep ? current : '' });
     }
 
     handleSignerFieldChoicesChange(event) {
@@ -4933,6 +5033,11 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.editTemplateHideDecline = event.target.checked;
     }
 
+    // #719
+    handleSignerConsentTextChange(event) {
+        this.editTemplateSignerConsentText = event.detail.value || '';
+    }
+
     handleEditFlattenPdfChange(event) {
         this.editTemplateFlattenPdf = event.target.checked;
     }
@@ -5114,10 +5219,17 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         if (type === 'PowerPoint') {
             return [{ label: 'Native (.pptx)', value: 'Native' }];
         }
-        // Canvas belongs here: it renders through the HTML path, which sets PDF
-        // unconditionally. Offering "Native (.docx)" was offering a format the engine
-        // will never produce for it.
-        if (type === 'HTML' || type === 'PDF' || type === 'Canvas') {
+        // Canvas belongs with HTML: it renders through the HTML path. Offering
+        // "Native (.docx)" was offering a format the engine will never produce for it.
+        // #718 — both can also hand over the merged .html itself, to edit by hand
+        // before making the PDF.
+        if (type === 'HTML' || type === 'Canvas') {
+            return [
+                { label: 'PDF', value: 'PDF' },
+                { label: 'HTML (.html, to edit before making the PDF)', value: 'HTML' }
+            ];
+        }
+        if (type === 'PDF') {
             return [{ label: 'PDF', value: 'PDF' }];
         }
         return [
@@ -5868,9 +5980,11 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         const type = this.editTemplateType;
         const htmlBacked = type === 'HTML' || type === 'Canvas';
         const outputLabel =
-            type === 'PDF' || htmlBacked || this.editTemplateOutputFormat === 'PDF'
-                ? 'PDF output'
-                : (NATIVE_EXTENSION[type] || 'Native') + ' output';
+            htmlBacked && this.editTemplateOutputFormat === 'HTML'
+                ? 'HTML output'
+                : type === 'PDF' || htmlBacked || this.editTemplateOutputFormat === 'PDF'
+                  ? 'PDF output'
+                  : (NATIVE_EXTENSION[type] || 'Native') + ' output';
         const base = this.editTemplateObject;
         this.recordHeader = {
             name: this.editTemplateName,
@@ -6314,6 +6428,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             // Form_Fields_Config__c field (independent of Query_Config__c).
             this.editFormFieldsConfig = row[F.FormFieldsConfig] || '';
             this._hydrateSignerFields();
+            this._loadSignerRoleNames();
             // Auto-detect v4 (Apex Data Provider) bindings so admins re-opening
             // a provider-backed template land in the right mode immediately.
             this.editUseApexProvider = false;
@@ -6344,6 +6459,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.editTemplateSignerVerification = row[F.SignerVerification] || 'Inherit';
             this.editTemplatePrefillSignerEmail = row[F.PrefillSignerEmail] || 'Inherit';
             this.editTemplateHideDecline = row[F.HideSignerDecline] === true;
+            this.editTemplateSignerConsentText = row[F.SignerConsentText] ?? '';
             this.editTemplateTypeOnly = row[F.SignatureTypeOnly] === true;
             this.editTemplateFlattenPdf = row[F.FlattenPdf] === true;
             this.editTemplateApiName = row[F.ApiName] || '';
@@ -6477,6 +6593,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.editTemplateSignerVerification,
             this.editTemplatePrefillSignerEmail,
             this.editTemplateHideDecline,
+            this.editTemplateSignerConsentText,
             this.editTemplateTypeOnly,
             this.editTemplateFlattenPdf,
             this.editTemplateApiName,
@@ -6879,7 +6996,14 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             const previewTemplateType = this.previewVersion[F.Type] || this.editTemplateType;
             const isPPT = ['PowerPoint', 'PPT', 'PPTX'].includes(previewTemplateType);
 
-            if (isPPT || this.editTemplateOutputFormat === 'Native') {
+            if (this._isHtmlFileOutput(previewTemplateType)) {
+                await this._downloadHtmlSample('Preview_' + this.previewVersion.VersionNumber + '_');
+                this.showToast(
+                    'Success',
+                    'Sample HTML file generated for ' + this.previewVersion.VersionNumber,
+                    'success'
+                );
+            } else if (isPPT || this.editTemplateOutputFormat === 'Native') {
                 let result;
                 const chartContext = await this._prepareChartsForAdmin(
                     this.editTemplateId,
@@ -7092,6 +7216,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             Signer_Verification__c: this.editTemplateSignerVerification,
             Prefill_Signer_Email__c: this.editTemplatePrefillSignerEmail,
             Hide_Signer_Decline__c: this.editTemplateHideDecline,
+            Signer_Consent_Text__c: this.editTemplateSignerConsentText,
             Signature_Type_Only__c: this.editTemplateTypeOnly,
             // #534 — only a PDF (fillable) template can be flattened
             Flatten_PDF__c: this.editTemplateType === 'PDF' && this.editTemplateFlattenPdf === true,
@@ -7196,6 +7321,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             Signer_Verification__c: this.editTemplateSignerVerification,
             Prefill_Signer_Email__c: this.editTemplatePrefillSignerEmail,
             Hide_Signer_Decline__c: this.editTemplateHideDecline,
+            Signer_Consent_Text__c: this.editTemplateSignerConsentText,
             Signature_Type_Only__c: this.editTemplateTypeOnly,
             // #534 — only a PDF (fillable) template can be flattened
             Flatten_PDF__c: this.editTemplateType === 'PDF' && this.editTemplateFlattenPdf === true,
@@ -7409,7 +7535,10 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         try {
             const isPPT = ['PowerPoint', 'PPT', 'PPTX'].includes(this.editTemplateType);
 
-            if (isPPT || this.editTemplateOutputFormat === 'Native') {
+            if (this._isHtmlFileOutput(this.editTemplateType)) {
+                await this._downloadHtmlSample('Sample_');
+                this.showToast('Success', 'Sample HTML File Downloaded', 'success');
+            } else if (isPPT || this.editTemplateOutputFormat === 'Native') {
                 // Native DOCX/PPTX download
                 let result;
                 const chartContext = await this._prepareChartsForAdmin(
@@ -7478,6 +7607,50 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.showToast('Generation Failed', 'Generation Failed. ' + msg, 'error');
         } finally {
             this.isLoadingVersions = false;
+        }
+    }
+
+    /** #718 — an HTML or Canvas template set to HTML output generates the merged .html, not a PDF. */
+    _isHtmlFileOutput(templateType) {
+        return (templateType === 'HTML' || templateType === 'Canvas') && this.editTemplateOutputFormat === 'HTML';
+    }
+
+    /** #718 — downloads the test record's merged .html for the template being edited. */
+    async _downloadHtmlSample(filePrefix) {
+        this.showToast('Info', 'Generating HTML sample...', 'info');
+        const chartContext = await this._prepareChartsForAdmin(this.editTemplateId, this.editTemplateTestRecordId);
+        let result;
+        let embedded;
+        try {
+            result = await generateHtmlDocument({
+                templateId: this.editTemplateId,
+                recordId: this.editTemplateTestRecordId,
+                chartCvMap: chartContext.map,
+                chartBucketMap: chartContext.bucketMap || null
+            });
+            if (!result || !result.base64) {
+                throw new Error('HTML generation returned an empty result.');
+            }
+            // Same as the runner: embed pictures, chart images, watermark and
+            // fonts so the sample shows them outside Salesforce too. Runs before
+            // the temporary chart images are deleted.
+            embedded = await embedSalesforceFiles(base64ToUtf8(result.base64), (contentVersionId) =>
+                getContentVersionBase64({ contentVersionId })
+            );
+        } finally {
+            await this._cleanupChartsForAdmin(chartContext.cvIds);
+        }
+        this.downloadBase64(
+            utf8ToBase64(embedded.html),
+            filePrefix + (result.title || 'Document') + '.html',
+            'text/html'
+        );
+        if (embedded.failed > 0) {
+            this.showToast(
+                'Some pictures are linked, not embedded',
+                `${embedded.failed} picture(s) could not be embedded. They still link to Salesforce.`,
+                'warning'
+            );
         }
     }
 
@@ -7837,6 +8010,36 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             console.warn('Portwood size guard failed (continuing):', err);
         }
 
+        // Scan PDFs for fillable fields BEFORE accepting the upload, so a flat PDF
+        // (typed text only, no form fields) is rejected here with a clear error
+        // instead of saving and then failing at preparation and generation.
+        const isPdfUpload = this.editTemplateType === 'PDF' || (file.name || '').toLowerCase().endsWith('.pdf');
+        let pdfSnapshot = null;
+        let pdfScanWarning = null;
+        if (isPdfUpload) {
+            try {
+                const base64 = await getContentVersionBase64({
+                    contentVersionId: uploadedVersionId
+                });
+                pdfSnapshot = await decomposePdfAcroFormBase64(base64);
+            } catch (err) {
+                if (err && err.code === PDF_NO_FILLABLE_FIELDS) {
+                    try {
+                        await deleteContentVersionDocument({
+                            contentVersionId: uploadedVersionId
+                        });
+                    } catch (cleanupErr) {
+                        // eslint-disable-next-line no-console
+                        console.warn('Portwood flat PDF cleanup failed (continuing):', cleanupErr);
+                    }
+                    this.showToast('PDF has no fillable fields', err.message, 'error');
+                    this._resetEditFileUploadWidget();
+                    return;
+                }
+                pdfScanWarning = err && err.message ? err.message : 'Unable to decompose fillable fields.';
+            }
+        }
+
         this.showToast('Success', 'File Uploaded: ' + file.name, 'success');
         this.currentFileId = file.documentId;
         this.uploadedContentVersionId = uploadedVersionId;
@@ -7845,29 +8048,22 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.uploadedPdfAcroFormSnapshotJson = null;
         this.uploadedPdfAcroFormNormalizedBase64 = null;
 
-        if (this.editTemplateType === 'PDF' || (file.name || '').toLowerCase().endsWith('.pdf')) {
-            try {
-                const base64 = await getContentVersionBase64({
-                    contentVersionId: uploadedVersionId
-                });
-                const snapshot = await decomposePdfAcroFormBase64(base64);
-                this.uploadedPdfAcroFormNormalizedBase64 = snapshot.normalizedPdfBase64 || null;
-                delete snapshot.normalizedPdfBase64;
-                this.uploadedPdfAcroFormSnapshot = snapshot;
-                this.pdfAcroFormSnapshotVersionId = null;
-                this.isPdfAcroFormSnapshotLoaded = false;
-                this._syncPdfAcroFormSnapshotJson();
-                const fieldCount = snapshot.fields ? snapshot.fields.length : 0;
-                this.showToast(
-                    'Fillable fields found',
-                    fieldCount + ' fillable field' + (fieldCount === 1 ? '' : 's') + ' decomposed.',
-                    'success'
-                );
-                this.activeEditTab = 'pdfFields';
-            } catch (err) {
-                const msg = err && err.message ? err.message : 'Unable to decompose fillable fields.';
-                this.showToast('Fillable field scan skipped', msg, 'warning');
-            }
+        if (pdfSnapshot) {
+            this.uploadedPdfAcroFormNormalizedBase64 = pdfSnapshot.normalizedPdfBase64 || null;
+            delete pdfSnapshot.normalizedPdfBase64;
+            this.uploadedPdfAcroFormSnapshot = pdfSnapshot;
+            this.pdfAcroFormSnapshotVersionId = null;
+            this.isPdfAcroFormSnapshotLoaded = false;
+            this._syncPdfAcroFormSnapshotJson();
+            const fieldCount = pdfSnapshot.fields ? pdfSnapshot.fields.length : 0;
+            this.showToast(
+                'Fillable fields found',
+                fieldCount + ' fillable field' + (fieldCount === 1 ? '' : 's') + ' decomposed.',
+                'success'
+            );
+            this.activeEditTab = 'pdfFields';
+        } else if (pdfScanWarning) {
+            this.showToast('Fillable field scan skipped', pdfScanWarning, 'warning');
         }
         this._resetEditFileUploadWidget();
     }
@@ -8802,8 +8998,12 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 title: 'Arial Unicode MS — widest character coverage (international text)'
             }
         ];
+        // #747 — custom fonts are retired: list a face only while it is the current
+        // selection, so existing text still shows its font name.
+        const current = this.fmtState.fontValue || 'Helvetica, Arial, sans-serif';
         const custom = (this.designerFontFaces || [])
             .filter((face) => face.selectable)
+            .filter((face) => CUSTOM_FONTS_ENABLED || current === 'face:' + face.key)
             .map((face) => ({
                 key: 'f_' + face.key,
                 label: face.label,
@@ -12896,6 +13096,14 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
 
     _enterVisualMode(html) {
         this._loadDesignerFonts();
+        // #747 — custom fonts are retired. Remember the faces this document was
+        // opened with, so their bindings survive edits and re-saves while no new
+        // face can be bound (see _normalizeCustomDesignerBindings).
+        this._designerFontKeysInUse = new Set(
+            [...String(html || '').matchAll(/pw-font-face\s*[:=]\s*["']?([a-f0-9]{64})/gi)].map((m) =>
+                m[1].toLowerCase()
+            )
+        );
         // Regions: the source the author edits is ONE document, header and footer
         // included. The canvas only ever renders the body, and the bands render the
         // chrome, so peel them apart on the way in. A legacy template carries no
@@ -13948,8 +14156,16 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
      * custom-family occurrence before the editor tree is serialized.
      */
     _normalizeCustomDesignerBindings(root) {
+        // #747 — custom fonts are retired: only re-bind faces the document already
+        // used when it was opened, so pasted text in a registered family no
+        // longer binds a new custom font.
+        const inUse = this._designerFontKeysInUse || new Set();
         const faces = (this.designerFontFaces || []).filter(
-            (face) => face && /^[a-f0-9]{64}$/i.test(face.key || '') && face.family
+            (face) =>
+                face &&
+                /^[a-f0-9]{64}$/i.test(face.key || '') &&
+                face.family &&
+                (CUSTOM_FONTS_ENABLED || inUse.has(face.key.toLowerCase()))
         );
         if (!faces.length) {
             return;
@@ -15186,7 +15402,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         const TOKS = {
             pagexy: 'Page {PageNumber} of {TotalPages}',
             pagenum: '{PageNumber}',
-            pagetotal: '{TotalPages}',
+            // Keyed by the tag's real name — the old `pagetotal` key suggested a
+            // {pagetotal} tag that does not exist (#683).
+            totalpages: '{TotalPages}',
             today: '{Today:MMMM d, yyyy}',
             name: '{Name}'
         };

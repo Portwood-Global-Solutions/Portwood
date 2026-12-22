@@ -219,7 +219,7 @@ public with sharing class DocGenSnippetService {
                     decoded.contains('-moz-binding'))
                 )
                     throw new DocGenException(
-                        'Snippet styles must use inline formatting. Use an image asset tag for images and a registered font tag for fonts.'
+                        'Snippet styles must use inline formatting. Use an image asset tag for images.'
                     );
                 if (
                     name == 'href' &&
