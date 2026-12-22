@@ -116,6 +116,7 @@ public with sharing class DocGenAcroFormService {
         Map<Integer, String> widgetBodies = new Map<Integer, String>();
         Map<Integer, String> widgetTypes = new Map<Integer, String>();
         Map<Integer, String> widgetValues = new Map<Integer, String>();
+        Map<Integer, Integer> widgetFieldNumbers = new Map<Integer, Integer>();
         Map<String, String> xfaValues = new Map<String, String>();
         List<Object> fields = (List<Object>) snapshot.get('fields');
         if (fields == null) {
@@ -156,6 +157,7 @@ public with sharing class DocGenAcroFormService {
                 widgetBodies.put(widgetObjectNumber, widgetBody);
                 widgetTypes.put(widgetObjectNumber, fieldType);
                 widgetValues.put(widgetObjectNumber, formatted);
+                widgetFieldNumbers.put(widgetObjectNumber, objectNumber);
             }
             if (fieldType == 'Btn') {
                 List<Object> widgets = (List<Object>) field.get('widgets');
@@ -204,6 +206,16 @@ public with sharing class DocGenAcroFormService {
         hydrateMissingPdfObjectBodiesFromHex(pdfHex, widgetBodies);
         assertPdfObjectBodiesAvailable(fieldBodies, fieldValues, 'field');
         assertPdfObjectBodiesAvailable(widgetBodies, widgetValues, 'widget');
+        // #650 — a kid widget inherits the Multiline flag from its parent field.
+        Set<Integer> multilineWidgets = new Set<Integer>();
+        for (Integer widgetNum : widgetFieldNumbers.keySet()) {
+            if (
+                isMultilineField(widgetBodies.get(widgetNum)) ||
+                isMultilineField(fieldBodies.get(widgetFieldNumbers.get(widgetNum)))
+            ) {
+                multilineWidgets.add(widgetNum);
+            }
+        }
 
         XfaDatasetUpdate xfaUpdate = buildXfaDatasetUpdate(snapshot, xfaValues);
         Integer acroFormNum = Integer.valueOf(String.valueOf(snapshot.get('acroFormObjectNumber')));
@@ -227,6 +239,7 @@ public with sharing class DocGenAcroFormService {
             widgetBodies,
             widgetTypes,
             widgetValues,
+            multilineWidgets,
             isXrefStreamPdf(pdfTailText)
         );
     }
@@ -555,6 +568,7 @@ public with sharing class DocGenAcroFormService {
         Map<Integer, String> widgetBodies,
         Map<Integer, String> widgetTypes,
         Map<Integer, String> widgetValues,
+        Set<Integer> multilineWidgets,
         Boolean usesXrefStream
     ) {
         String appendText = '\n';
@@ -567,6 +581,7 @@ public with sharing class DocGenAcroFormService {
             widgetBodies,
             widgetTypes,
             widgetValues,
+            multilineWidgets,
             acroFormBody,
             size
         );
@@ -577,6 +592,7 @@ public with sharing class DocGenAcroFormService {
             widgetBodies,
             widgetTypes,
             widgetValues,
+            multilineWidgets,
             acroFormBody,
             appearanceRefs
         );
@@ -688,6 +704,7 @@ public with sharing class DocGenAcroFormService {
         Map<Integer, String> widgetBodies,
         Map<Integer, String> widgetTypes,
         Map<Integer, String> widgetValues,
+        Set<Integer> multilineWidgets,
         String acroFormBody,
         Integer firstObjectNumber
     ) {
@@ -707,7 +724,14 @@ public with sharing class DocGenAcroFormService {
                 if (widgetTypes != null && widgetTypes.get(objNum) == 'Btn') {
                     continue;
                 }
-                if (buildTextAppearanceBody(widgetBodies.get(objNum), widgetValues.get(objNum), acroFormBody) != null) {
+                if (
+                    buildTextAppearanceBody(
+                        widgetBodies.get(objNum),
+                        widgetValues.get(objNum),
+                        acroFormBody,
+                        isMultilineWidget(widgetBodies.get(objNum), objNum, multilineWidgets)
+                    ) != null
+                ) {
                     refs.put(objNum, nextObjectNumber);
                     nextObjectNumber++;
                 }
@@ -723,6 +747,7 @@ public with sharing class DocGenAcroFormService {
         Map<Integer, String> widgetBodies,
         Map<Integer, String> widgetTypes,
         Map<Integer, String> widgetValues,
+        Set<Integer> multilineWidgets,
         String acroFormBody,
         Map<Integer, Integer> appearanceRefs
     ) {
@@ -737,7 +762,12 @@ public with sharing class DocGenAcroFormService {
             if (isWidget && widgetTypes != null && widgetTypes.get(objNum) == 'Btn') {
                 continue;
             }
-            String body = buildTextAppearanceBody(sourceBody, value, acroFormBody);
+            String body = buildTextAppearanceBody(
+                sourceBody,
+                value,
+                acroFormBody,
+                isWidget ? isMultilineWidget(sourceBody, objNum, multilineWidgets) : isMultilineField(sourceBody)
+            );
             if (body != null) {
                 bodies.put(appearanceRefs.get(objNum), body);
             }
@@ -846,6 +876,20 @@ public with sharing class DocGenAcroFormService {
     }
 
     private static String buildTextAppearanceBody(String fieldBody, String value, String acroFormBody) {
+        return buildTextAppearanceBody(fieldBody, value, acroFormBody, isMultilineField(fieldBody));
+    }
+
+    /**
+     * #650 — `multiline` is the field's Multiline flag (/Ff bit 13), which kid widgets
+     * inherit from their parent field, so callers resolve it rather than this method
+     * reading only the widget's own dictionary.
+     */
+    private static String buildTextAppearanceBody(
+        String fieldBody,
+        String value,
+        String acroFormBody,
+        Boolean multiline
+    ) {
         if (String.isBlank(fieldBody) || value == null) {
             return null;
         }
@@ -872,25 +916,34 @@ public with sharing class DocGenAcroFormService {
         // A DA size of 0 means "Auto" (Acrobat's default for new text fields). Writing
         // "0 Tf" into the appearance draws invisible text, which a flattened PDF (#534)
         // can no longer hide behind NeedAppearances — so pick a size that fits the box.
-        if (Decimal.valueOf(fontSize) <= 0) {
-            fontSize = decimalToPdf(autoFontSize(width, height, value));
-        }
         String fontResources = extractDictionary(acroFormBody, '/Font');
         String resources = String.isBlank(fontResources) ? '' : '/Resources<</Font<<' + fontResources + '>>>>';
-        Decimal textY = ((height - Decimal.valueOf(fontSize)) / 2) + Decimal.valueOf(1);
-        if (textY < 1) {
-            textY = 1;
+        String content;
+        if (multiline == true) {
+            Decimal size = Decimal.valueOf(fontSize);
+            if (size <= 0) {
+                size = autoMultilineFontSize(width, height, value);
+            }
+            content = buildMultilineTextContent(fontName, size, width, height, value);
+        } else {
+            if (Decimal.valueOf(fontSize) <= 0) {
+                fontSize = decimalToPdf(autoFontSize(width, height, value));
+            }
+            Decimal textY = ((height - Decimal.valueOf(fontSize)) / 2) + Decimal.valueOf(1);
+            if (textY < 1) {
+                textY = 1;
+            }
+            content =
+                'q BT ' +
+                fontName +
+                ' ' +
+                fontSize +
+                ' Tf 0 g 2 ' +
+                decimalToPdf(textY) +
+                ' Td ' +
+                pdfAppearanceTextStringObject(value) +
+                ' Tj ET Q';
         }
-        String content =
-            'q BT ' +
-            fontName +
-            ' ' +
-            fontSize +
-            ' Tf 0 g 2 ' +
-            decimalToPdf(textY) +
-            ' Td ' +
-            pdfAppearanceTextStringObject(value) +
-            ' Tj ET Q';
         Integer length = Blob.valueOf(content).size();
         return '<</Type/XObject/Subtype/Form/FormType 1/BBox[0 0 ' +
             decimalToPdf(width) +
@@ -914,6 +967,140 @@ public with sharing class DocGenAcroFormService {
             size = Math.min(size, widthFit);
         }
         return Math.max(Decimal.valueOf(4), size).setScale(1);
+    }
+
+    // #650 — Multiline text fields (/Ff bit 13). A flattened PDF keeps only the appearance
+    // Portwood draws, so a multiline value must be drawn line by line from the top of the
+    // box, honouring its line breaks and wrapping at the box width, as PDF viewers do.
+    private static final Integer FF_MULTILINE = 4096;
+    private static final Decimal TEXT_PADDING = 2;
+    private static final Decimal LINE_HEIGHT = Decimal.valueOf('1.15');
+    private static final Decimal FIRST_BASELINE = Decimal.valueOf('0.8');
+    // Helvetica advance widths (per 1000 em) for ASCII 32-126; other characters use 556.
+    private static final String HELVETICA_WIDTH_TABLE =
+        '278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,' +
+        '667,778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,333,556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,556,556,333,500,278,556,500,722,500,500,500,334,260,334,584';
+    private static List<Integer> helveticaWidths;
+
+    private static Boolean isMultilineWidget(String widgetBody, Integer widgetNum, Set<Integer> multilineWidgets) {
+        return (multilineWidgets != null && multilineWidgets.contains(widgetNum)) || isMultilineField(widgetBody);
+    }
+
+    @TestVisible
+    private static Boolean isMultilineField(String fieldBody) {
+        if (String.isBlank(fieldBody)) {
+            return false;
+        }
+        Matcher ff = Pattern.compile('/Ff\\s+(\\d+)').matcher(fieldBody);
+        if (!ff.find()) {
+            return false;
+        }
+        Long flags = Long.valueOf(ff.group(1));
+        return Math.mod(flags / FF_MULTILINE, 2) == 1;
+    }
+
+    private static Decimal textWidth(String text, Decimal fontSize) {
+        if (helveticaWidths == null) {
+            helveticaWidths = new List<Integer>();
+            for (String width : HELVETICA_WIDTH_TABLE.split(',')) {
+                helveticaWidths.add(Integer.valueOf(width));
+            }
+        }
+        Integer units = 0;
+        for (Integer i = 0; i < text.length(); i++) {
+            Integer code = text.charAt(i);
+            units += code >= 32 && code <= 126 ? helveticaWidths[code - 32] : 556;
+        }
+        return Decimal.valueOf(units) * fontSize / 1000;
+    }
+
+    /** Splits on the value's own line breaks, then word-wraps each line to `maxWidth`. */
+    @TestVisible
+    private static List<String> wrapMultilineText(String value, Decimal fontSize, Decimal maxWidth) {
+        List<String> lines = new List<String>();
+        String normalized = (value == null ? '' : value).replace('\r\n', '\n').replace('\r', '\n').replace('\t', ' ');
+        for (String paragraph : normalized.split('\n', -1)) {
+            String current = '';
+            for (String word : paragraph.split(' ', -1)) {
+                String candidate = current.length() == 0 ? word : current + ' ' + word;
+                if (textWidth(candidate, fontSize) <= maxWidth) {
+                    current = candidate;
+                    continue;
+                }
+                if (current.length() > 0) {
+                    lines.add(current);
+                }
+                current = word;
+                // A single word wider than the box breaks at the last character that fits.
+                while (current.length() > 1 && textWidth(current, fontSize) > maxWidth) {
+                    Integer cut = current.length() - 1;
+                    while (cut > 1 && textWidth(current.substring(0, cut), fontSize) > maxWidth) {
+                        cut--;
+                    }
+                    lines.add(current.substring(0, cut));
+                    current = current.substring(cut);
+                }
+            }
+            lines.add(current);
+        }
+        return lines;
+    }
+
+    /** Multiline auto size: the largest size up to 12pt whose wrapped lines fit the box. */
+    private static Decimal autoMultilineFontSize(Decimal width, Decimal height, String value) {
+        Decimal size = Decimal.valueOf(12);
+        while (size > 4) {
+            Integer lineCount = wrapMultilineText(value, size, width - 2 * TEXT_PADDING).size();
+            if (lineCount * size * LINE_HEIGHT <= height - 2 * TEXT_PADDING) {
+                break;
+            }
+            size -= Decimal.valueOf('0.5');
+        }
+        return Math.max(Decimal.valueOf(4), size).setScale(1);
+    }
+
+    @TestVisible
+    private static String buildMultilineTextContent(
+        String fontName,
+        Decimal fontSize,
+        Decimal width,
+        Decimal height,
+        String value
+    ) {
+        Decimal leading = (fontSize * LINE_HEIGHT).setScale(2);
+        Decimal baseline = (height - TEXT_PADDING - fontSize * FIRST_BASELINE).setScale(2);
+        String content =
+            'q 1 1 ' +
+            decimalToPdf(width - 2) +
+            ' ' +
+            decimalToPdf(height - 2) +
+            ' re W n BT ' +
+            fontName +
+            ' ' +
+            decimalToPdf(fontSize) +
+            ' Tf 0 g ' +
+            decimalToPdf(leading) +
+            ' TL ' +
+            decimalToPdf(TEXT_PADDING) +
+            ' ' +
+            decimalToPdf(baseline) +
+            ' Td';
+        Boolean first = true;
+        for (String line : wrapMultilineText(value, fontSize, width - 2 * TEXT_PADDING)) {
+            // Lines below the box would be clipped anyway; leave them out of the page.
+            if (baseline < 0) {
+                break;
+            }
+            if (!first) {
+                content += ' T*';
+            }
+            if (line.length() > 0) {
+                content += ' ' + pdfAppearanceTextStringObject(line) + ' Tj';
+            }
+            first = false;
+            baseline -= leading;
+        }
+        return content + ' ET Q';
     }
 
     private static String withNormalAppearance(String body, Integer appearanceObjectNumber) {
@@ -2167,9 +2354,17 @@ public with sharing class DocGenAcroFormService {
         String fieldType = pdfDictGet(annot, '/FT');
         String value = pdfDictGet(annot, '/V');
         String da = pdfDictGet(annot, '/DA');
+        String flags = pdfDictGet(annot, '/Ff');
         String parentValue = pdfDictGet(annot, '/Parent');
         Integer guard = 0;
-        while ((fieldType == null || value == null || da == null) && parentValue != null && guard < 10) {
+        while (
+            (fieldType == null ||
+            value == null ||
+            da == null ||
+            flags == null) &&
+            parentValue != null &&
+            guard < 10
+        ) {
             Integer parentNum = pdfRefNumber(parentValue);
             String parentText = parentNum == null ? null : pdfObjectText(idx, parentNum);
             if (parentText == null) {
@@ -2179,6 +2374,7 @@ public with sharing class DocGenAcroFormService {
             fieldType = fieldType == null ? pdfDictGet(parent, '/FT') : fieldType;
             value = value == null ? pdfDictGet(parent, '/V') : value;
             da = da == null ? pdfDictGet(parent, '/DA') : da;
+            flags = flags == null ? pdfDictGet(parent, '/Ff') : flags;
             parentValue = pdfDictGet(parent, '/Parent');
             guard++;
         }
@@ -2200,6 +2396,7 @@ public with sharing class DocGenAcroFormService {
             decimalToPdf(Math.max(rect[1], rect[3])) +
             ']' +
             (da == null ? '' : ' /DA ' + da) +
+            (flags == null ? '' : ' /Ff ' + flags.trim()) +
             ' >>';
         String formBody =
             '<< ' +

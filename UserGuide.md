@@ -808,6 +808,16 @@ Portwood draws each filled value as plain text where its field was, then removes
 
 If you want only the values with no boxes, draw the boxes as part of each form field — its border and background settings — rather than as shapes on the page. The boxes then show while the PDF is fillable and disappear when it is flattened.
 
+#### Keep several lines in one field
+
+Text with more than one line, such as delivery instructions or an address, needs a field that allows several lines. In your PDF editor, open the field's properties and turn on **Multi-line** (in Adobe Acrobat: **Properties** → **Options** → **Multi-line**). Then upload the PDF again as a new version.
+
+When the PDF is flattened, Portwood draws a multi-line field the way a PDF viewer shows it: each line of the Salesforce value starts on a new line, from the top of the box, and long lines wrap at the box edge. A field that is not set to **Multi-line** shows its value on one line, centred in the box, and text wider than the box is cut off.
+
+Make the box tall enough for the longest value you expect. Text below the bottom of the box is not printed. If the field's font size is **Auto**, Portwood shrinks the text until every line fits.
+
+You are done when a flattened sample shows every line of the value inside the box.
+
 #### Fix flattening problems
 
 - **Generation stops with a message about compressed object streams.** The PDF stores its pages in a compressed form that Portwood cannot rewrite. Upload the same PDF again as a new version, then generate again. Or turn off **Flatten PDF on generation** for this template.

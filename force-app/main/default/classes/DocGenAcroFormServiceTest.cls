@@ -361,6 +361,135 @@ private class DocGenAcroFormServiceTest {
         System.assert(blobContains(flat, 'BT /Helv 12 Tf'), 'Auto (0) font size should become a visible size');
     }
 
+    // #650 — a flattened multiline field must keep its line breaks, start at the top of the
+    // box and wrap at the box width, instead of one centred line clipped at the right edge.
+    private static final String DISPATCH_TEXT =
+        'At the main entrance, call the receiving desk first.\n' +
+        'Use the north loading dock for all pallets.\n' +
+        'Leave fragile cartons with the shift supervisor.\n' +
+        'Obtain a signature before returning to the depot.';
+
+    @IsTest
+    static void flattenDrawsMultilineValueLineByLine() {
+        Blob filled = DocGenAcroFormService.fillPdfTemplate(
+            Blob.valueOf(multilineDispatchPdf('/Ff 4096', '/DA (/Helv 11 Tf 0 g)')),
+            new Map<String, Object>{ 'Name' => DISPATCH_TEXT }
+        );
+
+        String flat = blobText(DocGenAcroFormService.flattenFilledPdf(filled));
+
+        System.assert(flat.contains('BT /Helv 11 Tf 0 g 12.65 TL 2 91.2 Td'), 'First line should start at the top');
+        System.assert(flat.contains('(At the main entrance, call the receiving desk first.) Tj'), 'Line 1: ' + flat);
+        System.assert(flat.contains(' T* (Use the north loading dock for all pallets.) Tj'), 'Line 2 on its own line');
+        System.assert(flat.contains(' T* (Leave fragile cartons with the shift supervisor.) Tj'), 'Line 3 kept');
+        System.assert(flat.contains(' T* (Obtain a signature before returning to the depot.) Tj'), 'Line 4 kept');
+        System.assert(!flat.contains('\\n'), 'Line breaks must not be drawn as characters inside one string');
+    }
+
+    @IsTest
+    static void snapshotKidWidgetInheritsMultilineFromParentField() {
+        DocGen_Template__c template = new DocGen_Template__c(
+            Name = 'Multiline Widget Test',
+            Type__c = 'PDF',
+            Base_Object_API__c = 'Account',
+            Output_Format__c = 'PDF',
+            Query_Config__c = 'Name,Approved__c'
+        );
+        insert template;
+        DocGen_Template_Version__c version = new DocGen_Template_Version__c(
+            Template__c = template.Id,
+            Type__c = 'PDF',
+            Output_Format__c = 'PDF',
+            Is_Active__c = true
+        );
+        insert version;
+        insert new ContentVersion(
+            Title = 'docgen_tmpl_pdf_' + String.valueOf(version.Id) + '_acroform',
+            PathOnClient = 'snapshot.json',
+            VersionData = Blob.valueOf(
+                widgetSnapshotJson()
+                    .replace('/T (Name) /Kids', '/T (Name) /Ff 4096 /Kids')
+                    .replace('/Rect [10 10 210 35]', '/Rect [10 10 210 110]')
+            ),
+            IsMajorVersion = true
+        );
+
+        Blob filled = DocGenAcroFormService.fillPdfTemplate(
+            Blob.valueOf(widgetSnapshotPdf().replace('/Rect [10 10 210 35]', '/Rect [10 10 210 110]')),
+            new Map<String, Object>{ 'Name' => 'First line\nSecond line', 'Approved__c' => false },
+            template.Id
+        );
+
+        String text = blobText(filled);
+        System.assert(
+            text.contains('(First line) Tj T* (Second line) Tj'),
+            'Kid widget should draw two lines: ' + text
+        );
+    }
+
+    @IsTest
+    static void singleLineFieldKeepsCentredOneLineAppearance() {
+        Blob filled = DocGenAcroFormService.fillPdfTemplate(
+            Blob.valueOf(multilineDispatchPdf('', '/DA (/Helv 11 Tf 0 g)')),
+            new Map<String, Object>{ 'Name' => 'Ada' }
+        );
+
+        String flat = blobText(DocGenAcroFormService.flattenFilledPdf(filled));
+
+        System.assert(flat.contains('0 g 2 46.5 Td (Ada) Tj'), 'Single-line fields stay vertically centred: ' + flat);
+        System.assert(!flat.contains(' TL '), 'Single-line fields are not laid out as multiline');
+    }
+
+    @IsTest
+    static void multilineFlagIsReadFromTheFieldFlags() {
+        System.assert(DocGenAcroFormService.isMultilineField('<< /FT /Tx /Ff 4096 >>'), 'Bit 13 alone');
+        System.assert(DocGenAcroFormService.isMultilineField('<< /FT /Tx /Ff 12290 >>'), 'Bit 13 with others');
+        System.assert(!DocGenAcroFormService.isMultilineField('<< /FT /Tx /Ff 8192 >>'), 'Password only');
+        System.assert(!DocGenAcroFormService.isMultilineField('<< /FT /Tx /Ff 2 >>'), 'Required only');
+        System.assert(!DocGenAcroFormService.isMultilineField('<< /FT /Tx >>'), 'No flags');
+        System.assert(!DocGenAcroFormService.isMultilineField(null), 'No body');
+    }
+
+    @IsTest
+    static void multilineWrapsAtTheBoxWidthAndKeepsBlankLines() {
+        Decimal maxWidth = 100;
+        List<String> lines = DocGenAcroFormService.wrapMultilineText(
+            'Leave fragile cartons with the shift supervisor.\r\n\r\nDone',
+            11,
+            maxWidth
+        );
+
+        System.assert(lines.size() >= 4, 'Long line should wrap: ' + lines);
+        System.assertEquals('Done', lines[lines.size() - 1], 'Text after a blank line is kept');
+        System.assertEquals('', lines[lines.size() - 2], 'A blank line is kept as an empty line');
+        System.assertEquals(
+            'Leave fragile cartons with the shift supervisor.',
+            joinFirst(lines, lines.size() - 2),
+            'Wrapping only splits at spaces and loses no words'
+        );
+    }
+
+    @IsTest
+    static void multilineBreaksAWordWiderThanTheBox() {
+        List<String> lines = DocGenAcroFormService.wrapMultilineText('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 10, 40);
+
+        System.assert(lines.size() > 1, 'An over-wide word should break: ' + lines);
+        System.assertEquals('ABCDEFGHIJKLMNOPQRSTUVWXYZ', String.join(lines, ''), 'No characters lost');
+    }
+
+    @IsTest
+    static void multilineAutoSizeShrinksToFitAllLines() {
+        Blob filled = DocGenAcroFormService.fillPdfTemplate(
+            Blob.valueOf(multilineDispatchPdf('/Ff 4096', '/DA (/Helv 0 Tf 0 g)')),
+            new Map<String, Object>{ 'Name' => DISPATCH_TEXT + '\n' + DISPATCH_TEXT }
+        );
+
+        String flat = blobText(DocGenAcroFormService.flattenFilledPdf(filled));
+
+        System.assert(!flat.contains('/Helv 12 Tf'), 'Eight lines do not fit a 102pt box at 12pt: ' + flat);
+        System.assert(flat.contains('(Obtain a signature before returning to the depot.) Tj ET'), 'Last line drawn');
+    }
+
     @IsTest
     static void fillFlattensOnlyWhenTemplateOptsIn() {
         DocGen_Template__c flatTemplate = new DocGen_Template__c(
@@ -632,6 +761,27 @@ private class DocGenAcroFormServiceTest {
             'trailer\n<< /Size 7 /Root 1 0 R >>\n' +
             'startxref\n0\n' +
             '%%EOF\n';
+    }
+
+    /** One 360 x 102pt text field named Name, like the #650 dispatch form. */
+    private static String multilineDispatchPdf(String flags, String da) {
+        return simpleAcroFormPdf()
+            .replace(
+                '5 0 obj\n<< /FT /Tx /T (Name) /Subtype /Widget /Rect [10 10 200 30] >>',
+                '5 0 obj\n<< /FT /Tx /T (Name) /Subtype /Widget /Rect [72 520 432 622] ' + flags + ' ' + da + ' >>'
+            );
+    }
+
+    private static String blobText(Blob value) {
+        return value.toString();
+    }
+
+    private static String joinFirst(List<String> lines, Integer count) {
+        List<String> head = new List<String>();
+        for (Integer i = 0; i < count; i++) {
+            head.add(lines[i]);
+        }
+        return String.join(head, ' ');
     }
 
     private static String xrefStreamMarkedAcroFormPdf() {
