@@ -2504,6 +2504,11 @@ public with sharing class DocGenHtmlRenderer {
         return '<w:pPr>' + innerXml + '</w:pPr>';
     }
 
+    @TestVisible
+    private static Boolean isPageBreakTag(String brTag) {
+        return brTag != null && (brTag.contains('w:type="page"') || brTag.contains('w:type=\'page\''));
+    }
+
     private static String processParagraph(String pXml, Map<String, String> images) {
         return processParagraph(pXml, images, null);
     }
@@ -2566,10 +2571,10 @@ public with sharing class DocGenHtmlRenderer {
         // Process runs — for RTL paragraphs, reverse run order so first run (rightmost) renders last in HTML
         String content = processRuns(pXml, images, isRtl);
 
-        // Check for page break in runs (w:br w:type="page")
-        if (pXml.contains('w:type="page"') || pXml.contains('w:type=\'page\'')) {
-            pageBreakBefore = true;
-        }
+        // #663 — A manual page break (<w:br w:type="page"/>) is emitted by processRuns at
+        // the exact point it sits in the paragraph. Do not also break before the whole
+        // paragraph: that moved the text preceding the break onto a page of its own, so a
+        // single break produced two page breaks and an extra page.
 
         if (!style.contains('font-size:') && headingLevel == 0 && isTitle == false && String.isNotBlank(content)) {
             Integer paragraphHalfPoints = resolveParagraphFontHalfPoints(pXml);
@@ -3306,14 +3311,15 @@ public with sharing class DocGenHtmlRenderer {
                     cursor = (tagEnd != -1) ? tagEnd + 1 : nextPos + 1;
                 }
             } else if (type == 'br') {
-                if (rXml.substring(nextPos).contains('w:type="page"')) {
+                Integer tagEnd = rXml.indexOf('>', nextPos);
+                // #663 — read the type from this <w:br> tag only; searching the rest of the
+                // run let a later page break turn an earlier line break into a page break.
+                String brTag = tagEnd != -1 ? rXml.substring(nextPos, tagEnd + 1) : '';
+                if (isPageBreakTag(brTag)) {
                     runContent += '<div style="page-break-before:always"></div>';
-                } else if (rXml.substring(nextPos).contains('w:type="column"')) {
-                    runContent += '<br/>';
                 } else {
                     runContent += '<br/>';
                 }
-                Integer tagEnd = rXml.indexOf('>', nextPos);
                 cursor = (tagEnd != -1) ? tagEnd + 1 : nextPos + 1;
             } else if (type == 'tab') {
                 runContent += '<span style="display:inline-block;width:36pt"></span>';

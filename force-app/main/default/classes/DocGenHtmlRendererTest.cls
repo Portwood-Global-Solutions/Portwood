@@ -1625,6 +1625,101 @@ private class DocGenHtmlRendererTest {
         }
     }
 
+    // #663 — one manual page break must produce one page break, at the point it sits in
+    // the paragraph, so the text before it stays on the previous page.
+    private static final String PAGE_BREAK_DIV = '<div style="page-break-before:always"></div>';
+
+    private static String bodyHtml(String bodyXml) {
+        return DocGenHtmlRenderer.convertToHtml(
+            '<?xml version="1.0" encoding="UTF-8"?>' +
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+                bodyXml +
+                '</w:body></w:document>'
+        );
+    }
+
+    private static Integer pageBreakCount(String html) {
+        return html.countMatches('page-break-before:always');
+    }
+
+    @IsTest
+    static void manualBreakAtEndOfParagraphBreaksOnce() {
+        String html = bodyHtml(
+            '<w:p><w:r><w:t>Thank you for choosing us.</w:t></w:r><w:r><w:br w:type="page"/></w:r></w:p>' +
+            '<w:p><w:r><w:t>Checklist for the technician</w:t></w:r></w:p>'
+        );
+
+        System.assertEquals(1, pageBreakCount(html), 'One manual break, one page break: ' + html);
+        System.assert(
+            html.indexOf('Thank you for choosing us.') < html.indexOf(PAGE_BREAK_DIV),
+            'The closing stays before the break, on the first page: ' + html
+        );
+        System.assert(
+            html.indexOf(PAGE_BREAK_DIV) < html.indexOf('Checklist for the technician'),
+            'The checklist follows the break'
+        );
+    }
+
+    @IsTest
+    static void manualBreakBetweenRunsKeepsTheTextBeforeIt() {
+        String html = bodyHtml(
+            '<w:p><w:r><w:t>Thank you for choosing us.</w:t></w:r><w:r><w:br w:type="page"/></w:r>' +
+            '<w:r><w:t>Checklist for the technician</w:t></w:r></w:p>'
+        );
+
+        System.assertEquals(1, pageBreakCount(html), 'One manual break, one page break: ' + html);
+        System.assert(
+            html.contains('<p>Thank you for choosing us.' + PAGE_BREAK_DIV + 'Checklist for the technician</p>'),
+            'The break sits between the two runs: ' + html
+        );
+    }
+
+    @IsTest
+    static void breakOnlyParagraphStillBreaksOnce() {
+        String html = bodyHtml(
+            '<w:p><w:r><w:t>Page one</w:t></w:r></w:p>' +
+                '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' +
+                '<w:p><w:r><w:t>Page two</w:t></w:r></w:p>'
+        );
+
+        System.assertEquals(1, pageBreakCount(html), 'A paragraph holding only a break: ' + html);
+        System.assert(html.indexOf('Page one') < html.indexOf(PAGE_BREAK_DIV), 'Page one before the break');
+        System.assert(html.indexOf(PAGE_BREAK_DIV) < html.indexOf('Page two'), 'Page two after the break');
+    }
+
+    @IsTest
+    static void lineBreakBeforeAPageBreakInTheSameRunStaysALineBreak() {
+        String html = bodyHtml(
+            '<w:p><w:r><w:t>a</w:t><w:br/><w:t>b</w:t><w:br w:type="page"/><w:t>c</w:t></w:r></w:p>'
+        );
+
+        System.assertEquals(1, pageBreakCount(html), 'Only the page break breaks the page: ' + html);
+        System.assert(html.contains('a<br/>b' + PAGE_BREAK_DIV + 'c'), 'The earlier break stays a line break: ' + html);
+    }
+
+    @IsTest
+    static void pageBreakBeforePropertyStillBreaksOnce() {
+        String html = bodyHtml(
+            '<w:p><w:r><w:t>Thank you for choosing us.</w:t></w:r></w:p>' +
+            '<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>Checklist for the technician</w:t></w:r></w:p>'
+        );
+
+        System.assertEquals(1, pageBreakCount(html), 'Page break before is unchanged: ' + html);
+        System.assert(
+            html.contains(PAGE_BREAK_DIV + '<p>Checklist for the technician</p>'),
+            'The break comes before the checklist paragraph: ' + html
+        );
+    }
+
+    @IsTest
+    static void pageBreakTagIsReadFromTheTagItself() {
+        System.assert(DocGenHtmlRenderer.isPageBreakTag('<w:br w:type="page"/>'), 'Double quotes');
+        System.assert(DocGenHtmlRenderer.isPageBreakTag('<w:br w:type=\'page\'/>'), 'Single quotes');
+        System.assert(!DocGenHtmlRenderer.isPageBreakTag('<w:br/>'), 'Line break');
+        System.assert(!DocGenHtmlRenderer.isPageBreakTag('<w:br w:type="column"/>'), 'Column break');
+        System.assert(!DocGenHtmlRenderer.isPageBreakTag(null), 'No tag');
+    }
+
     @IsTest
     static void testPageBreakInRun() {
         User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];

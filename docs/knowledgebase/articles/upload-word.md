@@ -33,6 +33,17 @@ Generate a sample using a record with real values. If your default is PDF, check
 
 **You are done when:** The generated document has the expected values, page breaks, tables, and images.
 
+#### Start a new page
+
+To start something on a new page, such as a checklist after a letter, use either of these in Word:
+
+- **A manual page break.** Click where the new page should begin and choose **Insert → Page Break** (or press **Ctrl+Enter**). Everything before the break stays on the current page, and everything after it starts the next page.
+- **Page break before.** Click in the heading that should start the new page, open **Paragraph → Line and Page Breaks**, and check **Page break before**. This keeps working when the text above it grows or shrinks.
+
+Before this was fixed, a manual page break in the middle or at the end of a paragraph added an extra page to PDFs: the text just before the break sat alone on its own page. If you avoided manual breaks for that reason, they now work. Documents only need to be generated again.
+
+**You are done when:** The PDF has the same number of pages as the Word document, and each page starts where it does in Word.
+
 #### Make later changes
 
 Edit the original Word file, save it, then open the template's **Edit** action. Upload the replacement and click **Save as New Version**.
