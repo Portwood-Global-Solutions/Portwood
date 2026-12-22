@@ -15,6 +15,8 @@
   giant-query documents, HTML and Canvas templates keep the page-break rules their authors
   wrote.
 
+## v3.68.0 — Large-document reliability and typed-name signing
+
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
 
 Large documents work again, and typed-name signatures complete. A document whose merged content reached about a megabyte, such as a statement with a couple of thousand rows, could stop with `Regex too complicated`. That happened when generating a PDF, converting a Word document to PDF, expanding a large shared snippet, or sending and completing a signature. Each of those paths now handles documents of this size. No setup changes are needed after upgrading.
