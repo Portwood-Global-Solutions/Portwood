@@ -2236,6 +2236,49 @@ private class DocGenHtmlRendererTest {
         }
     }
 
+    /**
+     * #687 — Salesforce's tagged-PDF renderer silently drops a table row marked
+     * page-break-inside: avoid when it lands on a page break. Every Word-to-PDF
+     * stylesheet (main, header/footer variant, blank-document prefix) must keep rows
+     * breakable so no row is lost.
+     */
+    @IsTest
+    static void testTableRowsStayBreakableIssue687() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            String xml =
+                '<?xml version="1.0" encoding="UTF-8"?>' +
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+                '<w:body><w:tbl>' +
+                '<w:tr><w:tc><w:p><w:r><w:t>SKU-001</w:t></w:r></w:p></w:tc></w:tr>' +
+                '<w:tr><w:tc><w:p><w:r><w:t>SKU-002</w:t></w:r></w:p></w:tc></w:tr>' +
+                '</w:tbl></w:body></w:document>';
+
+            Map<String, String> outputs = new Map<String, String>{
+                'convertToHtml' => DocGenHtmlRenderer.convertToHtml(xml),
+                'convertToHtmlWithHeaderFooter' => DocGenHtmlRenderer.convertToHtmlWithHeaderFooter(
+                    xml,
+                    null,
+                    '<p>Header</p>',
+                    '<p>Footer</p>'
+                ),
+                'blank document' => DocGenHtmlRenderer.convertToHtml('')
+            };
+            for (String path : outputs.keySet()) {
+                String html = outputs.get(path);
+                System.assert(
+                    !html.contains('tr { page-break-inside: avoid'),
+                    path + ': table rows must not be page-break-inside: avoid (#687)'
+                );
+                System.assert(
+                    html.contains('tr { page-break-inside: auto'),
+                    path + ': table rows must be page-break-inside: auto (#687)'
+                );
+            }
+            System.assert(outputs.get('convertToHtml').contains('SKU-002'), 'Both rows should render');
+        }
+    }
+
     // =========================================================================
     // Line spacing — exact and auto modes
     // =========================================================================

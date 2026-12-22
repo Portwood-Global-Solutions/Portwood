@@ -346,7 +346,9 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
                 // cell (header, footer, data), not just td.gqc.
                 'td, th { word-wrap: break-word; overflow-wrap: break-word; } td.gqc { ' +
                 cellBorderCss +
-                ' padding: 0pt 5.4pt; } tr { page-break-inside: avoid; } ' +
+                // #687 — rows stay breakable: the tagged-PDF renderer silently drops
+                // a page-break-inside: avoid row at each page break.
+                ' padding: 0pt 5.4pt; } tr { page-break-inside: auto; } ' +
                 columnCss;
             if (html.contains('</style>')) {
                 // table-layout:fixed makes the authored colgroup widths authoritative;
@@ -405,7 +407,8 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
                 // #245 — break unbreakable tokens rather than overflowing the cell.
                 'td, th { border: 0.5pt solid #ccc; padding: 0pt 5.4pt; word-wrap: break-word; overflow-wrap: break-word; }' +
                 'th { background-color: #f0f0f0; font-weight: bold; }' +
-                'tr { page-break-inside: avoid; }' +
+                // #687 — see above: avoid makes the tagged-PDF renderer drop rows.
+                'tr { page-break-inside: auto; }' +
                 columnCss +
                 '</style></head><body><table>' +
                 this.colGroupHtml +
