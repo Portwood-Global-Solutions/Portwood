@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- A manual page break in a Word template no longer adds an extra page to the PDF. The text just before the break, such as a letter's closing line, was moved onto a page of its own, so a two-page letter printed as three pages. [Issue #663](https://github.com/Portwood-Global-Solutions/Portwood/issues/663)
+
+### Fixed
+
+- **Manual page breaks in Word-to-PDF (#663).** A Word page break (`Insert → Page Break`, stored as `<w:br w:type="page"/>`) was turned into two page breaks. The Word-to-PDF converter placed one break where it sat in the paragraph, and another before the whole paragraph. A paragraph that ended with a break, or had one between two pieces of text, therefore had its first part printed alone on an extra page. Each manual break now produces one page break, at its own position. A line break in the same run as a later page break also stays a line break instead of becoming a page break. **Page break before** on a paragraph is unchanged.
+
+### Added
+
+- Apex tests for a break at the end of a paragraph, a break between two runs, a paragraph holding only a break, a line break followed by a page break in one run, the unchanged **Page break before** property, and reading the break type from the break tag. [UserGuide: Bring a Word document](UserGuide.md#upload-word) explains how to start a new page.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
