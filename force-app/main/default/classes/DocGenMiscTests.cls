@@ -11528,8 +11528,8 @@ private class DocGenMiscTests {
 
     @IsTest
     static void testExcelRowLoopEmptyListDropsRow() {
-        // Zero child records: the loop row disappears entirely and later rows
-        // keep their authored positions (no upward shift).
+        // #630: zero child records — the loop row disappears and the rows below
+        // move up into its place, as the Office guide describes.
         String xml =
             '<worksheet><sheetData>' +
             '<row r="1"><c r="A1" t="inlineStr"><is><t>Hdr</t></is></c></row>' +
@@ -11542,9 +11542,69 @@ private class DocGenMiscTests {
 
         System.assertEquals(2, result.countMatches('<row '), 'Loop row dropped: ' + result);
         System.assert(
-            result.contains('<row r="3"><c r="A3" t="inlineStr"><is><t>Footer</t></is></c></row>'),
-            'Footer keeps its authored position: ' + result
+            result.contains('<row r="2"><c r="A2" t="inlineStr"><is><t>Footer</t></is></c></row>'),
+            'Footer moves up into the removed row: ' + result
         );
+        System.assert(!result.contains('DOCGEN_EXCEL_ROW_REMOVED'), 'Marker never reaches the file: ' + result);
+    }
+
+    @IsTest
+    static void testExcelEmptyLoopRowsBelowMoveUpKeepingGaps() {
+        // #630: the issue's three-column example. Zero Contacts: "End of list" in A2.
+        // Two Contacts: it follows both data rows in A4. An authored blank row below
+        // is kept, and a second empty loop shifts the rows below it up again.
+        String xml =
+            '<worksheet><sheetViews><sheetView><pane ySplit="1" topLeftCell="A2" state="frozen"/></sheetView></sheetViews>' +
+            '<sheetData>' +
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>First</t></is></c></row>' +
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>{#Contacts}{FirstName}</t></is></c>' +
+            '<c r="B2" t="inlineStr"><is><t>{LastName}</t></is></c>' +
+            '<c r="C2" t="inlineStr"><is><t>{Email}{/Contacts}</t></is></c></row>' +
+            '<row r="3"><c r="A3" t="inlineStr"><is><t>End of list</t></is></c></row>' +
+            '<row r="5"><c r="A5" t="inlineStr"><is><t>{#Contacts}{Email}{/Contacts}</t></is></c></row>' +
+            '<row r="6"><c r="A6" t="inlineStr"><is><t>Signed</t></is></c></row>' +
+            '</sheetData></worksheet>';
+
+        String none = DocGenService.renumberExcelRows(
+            DocGenService.processXmlForTest(xml, excelLoopData(new List<Map<String, Object>>()), 'Excel')
+        );
+        System.assert(none.contains('<row r="2"><c r="A2" t="inlineStr"><is><t>End of list'), none);
+        System.assert(none.contains('<row r="4"><c r="A4" t="inlineStr"><is><t>Signed'), 'Gap kept: ' + none);
+        System.assert(!none.contains('DOCGEN_EXCEL_ROW_REMOVED'), none);
+
+        String two = DocGenService.renumberExcelRows(
+            DocGenService.processXmlForTest(
+                xml,
+                excelLoopData(
+                    new List<Map<String, Object>>{
+                        new Map<String, Object>{ 'FirstName' => 'Ana', 'LastName' => 'Ruiz', 'Email' => 'a@x.test' },
+                        new Map<String, Object>{ 'FirstName' => 'Ben', 'LastName' => 'Ode', 'Email' => 'b@x.test' }
+                    }
+                ),
+                'Excel'
+            )
+        );
+        System.assert(two.contains('<row r="3"><c r="A3" t="inlineStr"><is><t>Ben'), two);
+        System.assert(two.contains('<row r="4"><c r="A4" t="inlineStr"><is><t>End of list'), two);
+        System.assert(two.contains('<row r="8"><c r="A8" t="inlineStr"><is><t>Signed'), two);
+    }
+
+    @IsTest
+    static void testExcelEmptyLoopRowStaysBlankWhenSheetHasFormulas() {
+        // #630: a total below the loop must not move onto the removed row, where
+        // =SUM(B2:B2) would refer to itself. Sheets with formulas keep the blank row.
+        String xml =
+            '<worksheet><sheetData>' +
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>Hdr</t></is></c></row>' +
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>{#Contacts}{FirstName}{/Contacts}</t></is></c></row>' +
+            '<row r="3"><c r="B3"><f>SUM(B2:B2)</f></c></row>' +
+            '</sheetData></worksheet>';
+
+        String result = DocGenService.renumberExcelRows(
+            DocGenService.processXmlForTest(xml, excelLoopData(new List<Map<String, Object>>()), 'Excel')
+        );
+        System.assert(result.contains('<row r="3"><c r="B3"><f>SUM(B2:B2)</f></c></row>'), result);
+        System.assert(!result.contains('DOCGEN_EXCEL_ROW_REMOVED'), result);
     }
 
     private static Map<String, Object> excelItemsData() {

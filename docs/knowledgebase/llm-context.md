@@ -1124,7 +1124,7 @@ Use Excel or PowerPoint when the recipient needs a spreadsheet or slide deck. Bo
 6. Save the version and generate the workbook.
 7. Open it in Excel. Check formulas, shifted rows, formatting, and any macros.
 
-Use one repeating region per row. With several Contacts, the example row expands down; rows below it move down. With no Contacts, the repeating row is removed.
+Use one repeating region per row. With several Contacts, the example row expands down; rows below it move down. With no Contacts, the repeating row is removed and the rows below it move up. On a worksheet with formulas or merged cells, the row is left blank instead, so a total below it keeps pointing at the right cells.
 
 Formulas follow the rows the loop adds. Write the formula for the single example row:
 

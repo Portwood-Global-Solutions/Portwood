@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Empty repeating rows in Excel (#630).** When a repeating row such as `{#Contacts}…{/Contacts}` had no records, the row was removed but the rows below kept their addresses, which left a blank row under the headings. The rows below now move up into its place, as the Office formats guide describes. On a worksheet with formulas or merged cells the row is left blank as before, because moving a total such as `=SUM(C2:C2)` onto the removed row would make it refer to itself.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
