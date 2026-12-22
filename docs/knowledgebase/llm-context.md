@@ -1073,6 +1073,18 @@ A PDF with no form fields, such as one with only typed text or merge tags, is re
 
 Generated fields remain editable unless you turn on flattening.
 
+#### Fill a dropdown
+
+A dropdown (also called a combo box or list box) can be mapped to a Salesforce picklist, such as Account **Rating**. Portwood selects the option that matches the Salesforce value, even when the PDF was saved with a different default choice.
+
+1. In your PDF editor, give the dropdown the same option values that Salesforce uses, spelled exactly the same way. For Rating these are `Hot`, `Warm` and `Cold`.
+2. Map the dropdown to the picklist under **Fillable Fields**.
+3. Generate a sample for a record whose value is not the PDF's default, and open it.
+
+You are done when the dropdown shows the record's value in your PDF reader and when you print it.
+
+If a Salesforce value is not one of the dropdown's options, Portwood still writes it into the field, and no option is shown as selected in the list. Add the missing value to the dropdown's options so every reader shows it the same way.
+
 Bulk generation supports these templates as **Individual Files**. Combined-PDF modes are not supported for fillable PDF templates.
 
 #### Flatten the generated PDF
