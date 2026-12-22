@@ -563,4 +563,55 @@ private class DocGenAssetTest {
             'Unknown asset key must degrade to the inline placeholder, got: ' + out
         );
     }
+    // =========================================================================
+    // #693 — {%asset:} images carry the asset's Name as <img alt>, so a tagged
+    // (PDF/UA) PDF gets a described /Figure without any template edit.
+    // =========================================================================
+
+    @IsTest
+    static void assetImageCarriesEscapedAltText() {
+        DocGen_Asset__c logo = new DocGen_Asset__c(Name = 'Harbor & "Bay" Trust logo', Asset_Key__c = 'qa-logo');
+        DocGen_Asset__c seal = new DocGen_Asset__c(Name = 'Café seal', Asset_Key__c = 'qa-seal');
+        insert new List<DocGen_Asset__c>{ logo, seal };
+        uploadVersion(logo.Id, 'qa-logo-v1');
+        uploadVersion(seal.Id, 'qa-seal-v1');
+
+        DocGenService.assetCvCache = null;
+        String out = DocGenService.processXmlForTest(
+            '<p>{%asset:qa-logo:48x48}</p><p>{%asset:qa-logo}</p><p>{%asset:qa-seal:80x}</p>' +
+            '<p><img src="{%asset:qa-seal}" alt="author alt"/></p>',
+            new Map<String, Object>(),
+            'HTML'
+        );
+
+        String logoAlt = 'alt="Harbor &amp; &quot;Bay&quot; Trust logo"';
+        System.assertEquals(2, out.countMatches(logoAlt), 'Sized and unsized logo both carry the escaped alt: ' + out);
+        System.assertEquals(
+            1,
+            out.countMatches('alt="Café seal"'),
+            'Second asset keeps its own, un-entitied alt: ' + out
+        );
+        System.assertEquals(4, out.countMatches('alt="'), 'Author-written src= usage keeps only its own alt: ' + out);
+        System.assert(out.contains('alt="author alt"'), 'Author alt is untouched: ' + out);
+    }
+
+    @IsTest
+    static void htmlImageMarkupWithoutAltIsUnchanged() {
+        String url = '/sfc/servlet.shepherd/version/download/068000000000001';
+        System.assert(!DocGenService.buildHtmlImageMarkup(url, null, null, null, null).contains('alt='));
+        System.assert(!DocGenService.buildHtmlImageMarkup(url, 40, 40, null, null, '  ').contains('alt='));
+        System.assertEquals(null, DocGenService.getAssetAltText('never-resolved'));
+    }
+
+    @IsTest
+    static void giantQueryParentAssetCarriesAltText() {
+        DocGen_Asset__c asset = new DocGen_Asset__c(Name = 'Footer & Seal', Asset_Key__c = 'footerseal');
+        insert asset;
+        uploadVersion(asset.Id, 'footerseal-v1');
+        DocGenGiantQueryAssembler assembler = new DocGenGiantQueryAssembler(null, null, UserInfo.getUserId(), null);
+
+        DocGenService.assetCvCache = null;
+        String out = assembler.resolveParentAssetTags('<footer>{%asset:footerseal:60x}</footer>');
+        System.assert(out.contains('alt="Footer &amp; Seal"'), 'Giant-query parent asset carries alt: ' + out);
+    }
 }

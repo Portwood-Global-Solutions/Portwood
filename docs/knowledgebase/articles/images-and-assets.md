@@ -9,6 +9,8 @@ Upload a logo once and reuse it across templates.
 
 An asset key is a reusable name. `{%asset:company-logo}` points to that image without tying your template to an org-specific file ID.
 
+The asset's name is also its description. In HTML and Canvas templates, Portwood adds it to the image as alternative text, so screen readers and accessible (tagged) PDFs describe the logo. Name it for what it shows, such as `Harbor Trust logo`.
+
 #### Put it in a document
 
 - **Canvas:** Choose **Image**, place a block, and choose the asset. Resize it on the page.

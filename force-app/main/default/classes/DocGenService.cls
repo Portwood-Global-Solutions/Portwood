@@ -143,6 +143,11 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     @TestVisible
     private static Map<String, String> assetCvCache;
 
+    // #693 — per-transaction cache of shared-asset key -> the asset's Name, which
+    // is its human description. Filled by the same query as assetCvCache and
+    // emitted as the <img alt> so a tagged (PDF/UA) PDF describes the figure.
+    private static Map<String, String> assetAltCache;
+
     // Thread-local storage for pre-loaded record data. When set, mergeTemplate
     // skips DocGenController.generateDocumentData() and uses this data instead. Cleared after each use.
     private static Map<String, Object> preloadedRecordDataOverride;
@@ -11202,6 +11207,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         String fileName;
         String fileExtension;
         String sourceUrl;
+        // #693 — alternative text for HTML <img>; set for {%asset:} images.
+        String altText;
         String contentVersionImageUrl;
         Blob imageBlobData;
 
@@ -11370,7 +11377,14 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 if (String.isBlank(imgUrl) || imgUrl.startsWith('data:')) {
                     return '';
                 }
-                return buildHtmlImageMarkup(imgUrl, spec.widthPx, spec.heightPx, spec.maxWidthPx, spec.widthPercent);
+                return buildHtmlImageMarkup(
+                    imgUrl,
+                    spec.widthPx,
+                    spec.heightPx,
+                    spec.maxWidthPx,
+                    spec.widthPercent,
+                    spec.altText
+                );
             }
 
             // Register image — blob for DOCX, URL for PDF
@@ -11546,10 +11560,35 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         Integer maxPx,
         Integer widthPct
     ) {
+        return buildHtmlImageMarkup(imgUrl, widthPx, heightPx, maxPx, widthPct, null);
+    }
+
+    /**
+     * Same as above, plus alternative text (#693). With "Render Visualforce Pages
+     * as Accessible (Tagged) PDFs" on, Blob.toPdf copies the alt into the
+     * figure's /Alt, which PDF/UA-1 (clause 7.3) requires. Blank altText emits
+     * no alt attribute, exactly as before.
+     */
+    public static String buildHtmlImageMarkup(
+        String imgUrl,
+        Integer widthPx,
+        Integer heightPx,
+        Integer maxPx,
+        Integer widthPct,
+        String altText
+    ) {
         if (String.isBlank(imgUrl)) {
             return '';
         }
         String orient = 'image-orientation:from-image;';
+        // Escape only the attribute-significant characters: escapeHtml4 would also
+        // turn accented letters into named entities (&eacute;) that the PDF
+        // engine's XHTML parser does not define.
+        String altAttr = String.isBlank(altText)
+            ? ''
+            : ' alt="' +
+              altText.replace('&', '&amp;').replace('"', '&quot;').replace('<', '&lt;').replace('>', '&gt;') +
+              '"';
 
         String css;
         String sizeKey;
@@ -11574,12 +11613,12 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         } else {
             // No size token — intrinsic size (pixelWidth ÷ 96 in). No cache-bust
             // needed; unsized repeats of the same image are meant to be identical.
-            return '<img src="' + imgUrl.escapeHtml4() + '" style="max-width:100%;' + orient + '"/>';
+            return '<img src="' + imgUrl.escapeHtml4() + '"' + altAttr + ' style="max-width:100%;' + orient + '"/>';
         }
 
         // Distinct URL per size so Flying Saucer honors each (see method doc).
         String bustedUrl = imgUrl + (imgUrl.contains('?') ? '&' : '?') + 'dgsz=' + sizeKey;
-        return '<img src="' + bustedUrl.escapeHtml4() + '" style="' + css + orient + '"/>';
+        return '<img src="' + bustedUrl.escapeHtml4() + '"' + altAttr + ' style="' + css + orient + '"/>';
     }
 
     /**
@@ -12356,6 +12395,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
 
         ImageRenderSpec spec = parseImageTagSpec(remainder);
         spec.fieldValue = cvId;
+        spec.altText = getAssetAltText(assetKey);
         return dispatchImageXml(spec);
     }
 
@@ -12398,6 +12438,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     public static Map<String, String> resolveAssetCvIds(Set<String> keys) {
         if (assetCvCache == null) {
             assetCvCache = new Map<String, String>();
+            assetAltCache = new Map<String, String>();
         }
         Map<String, String> result = new Map<String, String>();
         if (keys == null || keys.isEmpty()) {
@@ -12426,11 +12467,12 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
 
         DocGenFlsGuard.assertAccessible(
             DocGen_Asset__c.sObjectType,
-            new Set<String>{ 'Asset_Key__c', 'Asset_Type__c', 'Is_Active__c' }
+            new Set<String>{ 'Name', 'Asset_Key__c', 'Asset_Type__c', 'Is_Active__c' }
         );
         /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Asset__c> assets = [
             SELECT
+                Name,
                 Asset_Key__c,
                 Asset_Type__c,
                 (
@@ -12457,12 +12499,26 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 cvId = (latest == null) ? null : String.valueOf(latest);
             }
             assetCvCache.put(asset.Asset_Key__c, cvId);
+            assetAltCache.put(asset.Asset_Key__c, asset.Name);
         }
 
         for (String key : toFetch) {
             result.put(key, assetCvCache.get(key));
         }
         return result;
+    }
+
+    /**
+     * #693 — the description of a shared asset (its Name), for the <img alt> of
+     * an {%asset:} image. Reads the cache resolveAssetCvIds fills, so call that
+     * first; returns null for a key it has not resolved or an asset with no Name.
+     */
+    public static String getAssetAltText(String key) {
+        if (assetAltCache == null || String.isBlank(key)) {
+            return null;
+        }
+        String alt = assetAltCache.get(key.toLowerCase());
+        return String.isBlank(alt) ? null : alt.trim();
     }
 
     /**
