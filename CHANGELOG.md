@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **Word-to-PDF tables keep every row when Salesforce's tagged-PDF update is on (#687).**
+  With the Release Update **Render Visualforce Pages as Accessible (Tagged) PDFs (Beta)**
+  enabled, a Word template converted to PDF silently lost the table row that landed on each
+  page break. There was no error and the page count didn't change, so the missing data went
+  unnoticed. A 39-row catalog came out with 38 rows. Portwood asked the PDF engine to keep
+  every table row whole on one page (`page-break-inside: avoid`), and the tagged engine drops
+  such a row at a page break instead of moving it. Word-to-PDF table rows, and the rows of
+  giant-query tables, can now break across pages (`page-break-inside: auto`), so every row is
+  kept with the update on or off. A row that lands on a page break may now continue on the
+  next page instead of moving there whole, so its border can split across the break. Outside
+  giant-query documents, HTML and Canvas templates keep the page-break rules their authors
+  wrote.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage

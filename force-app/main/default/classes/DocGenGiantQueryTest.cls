@@ -494,6 +494,12 @@ private class DocGenGiantQueryTest {
                 assembled.contains('thead { display: table-header-group; }'),
                 'Flying Saucer table-header pagination CSS must be present. Got: ' + assembled.abbreviate(600)
             );
+            // #687 — the tagged-PDF renderer silently drops avoid rows at page breaks.
+            System.assert(
+                !assembled.contains('tr { page-break-inside: avoid') &&
+                assembled.contains('tr { page-break-inside: auto; }'),
+                'Giant-query rows must stay breakable (#687). Got: ' + assembled.abbreviate(600)
+            );
         }
     }
 
