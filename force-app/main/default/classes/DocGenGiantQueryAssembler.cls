@@ -1118,6 +1118,14 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
      * Salesforce's Blob.toPdf() (Flying Saucer) resolves the relative /sfc/ URL natively.
      */
     private String buildParentImageHtml(String cvId, String sizeToken) {
+        return buildParentImageHtml(cvId, sizeToken, null);
+    }
+
+    /**
+     * Same, with alternative text for the <img alt> (#693; {%asset:} passes the
+     * asset's description so the giant-query path matches the normal merge).
+     */
+    private String buildParentImageHtml(String cvId, String sizeToken, String altText) {
         String url = '/sfc/servlet.shepherd/version/download/' + cvId;
         Integer widthPx = null;
         Integer heightPx = null;
@@ -1142,7 +1150,7 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
         }
         // Shared HTML image builder applies the size-keyed cache-bust so Flying
         // Saucer honors each requested size (see DocGenService.buildHtmlImageMarkup).
-        return DocGenService.buildHtmlImageMarkup(url, widthPx, heightPx, maxPx, null);
+        return DocGenService.buildHtmlImageMarkup(url, widthPx, heightPx, maxPx, null, altText);
     }
 
     /**
@@ -1188,7 +1196,7 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
             String cvId = cvByKey.get(key);
             String replacement;
             if (String.isNotBlank(cvId)) {
-                replacement = buildParentImageHtml(cvId, sizeToken);
+                replacement = buildParentImageHtml(cvId, sizeToken, DocGenService.getAssetAltText(key));
             } else {
                 replacement = '[missing asset: ' + key.escapeHtml4() + ']';
             }

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Shared images have alternative text (#693).** An `{%asset:…}` image in an HTML or Canvas template rendered as an `<img>` with no `alt`. With Salesforce's accessible (tagged) PDF setting on, the PDF then had a figure with no description, which fails PDF/UA-1 and leaves screen readers with nothing to announce. Portwood now uses the asset's name as the image's alternative text, in normal generation and for large (giant-query) documents. Templates need no changes. An `alt` the author writes on their own `<img src="{%asset:…}">` is kept as is.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
