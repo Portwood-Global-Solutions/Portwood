@@ -433,6 +433,9 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     private static final String GIANT_EXCEL_ROW_MARKER = '<!--DOCGEN_GIANT_EXCEL_ROWS-->';
     // Excel only: attribute on the stand-in rows renumbering sees (see expandGiantExcelStubs).
     private static final String GIANT_EXCEL_STUB_ATTR = ' dgGiantStub="1"';
+    // #630 — left where an Excel loop row rendered no records, so renumberExcelRows
+    // can move the rows below it up. Always stripped by renumberExcelRows.
+    private static final String EXCEL_REMOVED_ROW_MARKER = '<!--DOCGEN_EXCEL_ROW_REMOVED-->';
     private static final Integer EXCEL_MAX_ROWS = 1048576;
     private static String giantOfficeRelationship;
     private static Integer giantOfficeRowCount;
@@ -4956,6 +4959,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                         Integer closeTagEnd = xml.indexOf('}', sectionEnd);
                         Integer chosenContainerStart = -1;
                         Integer chosenContainerEnd = -1;
+                        // #630 — the chosen container is a worksheet <row>.
+                        Boolean chosenIsExcelRow = false;
                         Boolean isIfConditional = key.startsWith('IF ') || key.startsWith('if ');
                         // {#GroupBy ...} repeats its ENTIRE block once per group, so it
                         // must never trigger single-row/list container auto-expansion —
@@ -5093,6 +5098,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                                         if (chosenContainerStart == -1 || xlRowStart > chosenContainerStart) {
                                             chosenContainerStart = xlRowStart;
                                             chosenContainerEnd = xlRowFullEnd;
+                                            chosenIsExcelRow = true;
                                         }
                                     }
                                 }
@@ -5160,6 +5166,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                                 // only the section content, as when no container applies.
                                 chosenContainerStart = -1;
                                 chosenContainerEnd = -1;
+                                chosenIsExcelRow = false;
                             } else {
                                 containerPrefix = output.substring(prefixOutputStart);
                                 output = output.substring(0, prefixOutputStart);
@@ -5369,6 +5376,15 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                                 (sectionResult.length() > 0
                                     ? sectionResult
                                     : processXml(xml.substring(closeTagEnd + 1, contentEnd), data));
+                        }
+                        if (
+                            chosenIsExcelRow &&
+                            chosenContainerStart != -1 &&
+                            currentTemplateType == 'Excel' &&
+                            !sectionResult.contains('<row')
+                        ) {
+                            // #630 — the loop row rendered nothing; mark where it stood.
+                            sectionResult += EXCEL_REMOVED_ROW_MARKER;
                         }
                         if (compactingExcelSheets && currentTemplateType == 'Excel') {
                             checkAsyncExcelAppendMemory(output.length(), sectionResult.length());
@@ -6892,10 +6908,22 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         Pattern rowRefPattern = Pattern.compile('(<row[^>]*\\br=")(\\d+)(")');
         Pattern cellRefPattern = Pattern.compile('(<c[^>]*\\br=")([A-Z]+)(\\d+)(")');
 
+        // #630: a loop row that rendered no records leaves EXCEL_REMOVED_ROW_MARKER,
+        // and the rows below it move up one. Not on a sheet with formulas or merged
+        // cells: there, a reference to the removed row would land on the row that
+        // moved into its place (a total =SUM(C2:C2) below it would refer to itself),
+        // so the row stays blank as before and every reference keeps its meaning.
+        Boolean hasRemovedRows = xml.indexOf(EXCEL_REMOVED_ROW_MARKER, sheetDataStart) != -1;
+        Boolean collapseRemovedRows =
+            hasRemovedRows &&
+            xml.indexOf('<f>', sheetDataStart) == -1 &&
+            xml.indexOf('<f ', sheetDataStart) == -1 &&
+            xml.indexOf('<mergeCell', sheetDataStart) == -1;
+
         while (cursor < xml.length()) {
             Integer rowStart = xml.indexOf('<row', cursor);
             if (rowStart == -1) {
-                pieces.add(xml.substring(cursor));
+                pieces.add(stripRemovedRowMarkers(xml.substring(cursor), hasRemovedRows));
                 break;
             }
             Integer rowEnd = xml.indexOf('</row>', rowStart);
@@ -6904,10 +6932,17 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             Boolean isSelfClosing = rowSelfClose != -1 && rowSelfClose + 1 == rowOpenEnd;
             Integer rowFullEnd = isSelfClosing ? rowOpenEnd + 1 : (rowEnd == -1 ? -1 : rowEnd + 6);
             if (rowFullEnd == -1) {
-                pieces.add(xml.substring(cursor));
+                pieces.add(stripRemovedRowMarkers(xml.substring(cursor), hasRemovedRows));
                 break;
             }
-            pieces.add(xml.substring(cursor, rowStart));
+            String gap = xml.substring(cursor, rowStart);
+            if (hasRemovedRows && gap.contains(EXCEL_REMOVED_ROW_MARKER)) {
+                if (collapseRemovedRows) {
+                    delta -= gap.countMatches(EXCEL_REMOVED_ROW_MARKER);
+                }
+                gap = gap.remove(EXCEL_REMOVED_ROW_MARKER);
+            }
+            pieces.add(gap);
             String rowXml = xml.substring(rowStart, rowFullEnd);
             Boolean rowHasFormula = rowXml.contains('<f');
             if (rowHasFormula) {
@@ -7004,6 +7039,11 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         }
 
         return String.join(pieces, '');
+    }
+
+    /** #630 — drops EXCEL_REMOVED_ROW_MARKER from text after the last row. */
+    private static String stripRemovedRowMarkers(String text, Boolean hasRemovedRows) {
+        return hasRemovedRows && text.contains(EXCEL_REMOVED_ROW_MARKER) ? text.remove(EXCEL_REMOVED_ROW_MARKER) : text;
     }
 
     /**
