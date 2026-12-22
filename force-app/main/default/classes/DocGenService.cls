@@ -13152,6 +13152,143 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     }
 
     /**
+     * #647 — the name-documents guide says fields used only in the Document Title
+     * Format do not need to be selected. The title is built from the body's data,
+     * so a token such as {StageName} that only the title uses resolved blank. This
+     * loads the record's missing title fields in one query and returns the data
+     * with them added; the caller's map is not changed.
+     *
+     * Runs only when the data carries the record Id and some field token did not
+     * resolve, so a fully selected template costs no query. The read is
+     * WITH USER_MODE: a field the running user cannot see stays blank in the
+     * filename, as it would in the body. Any query failure leaves the data as is.
+     */
+    @TestVisible
+    private static Map<String, Object> withMissingTitleFields(String format, Map<String, Object> data) {
+        if (data == null || !format.contains('{')) {
+            return data;
+        }
+        Object idVal = data.get('Id');
+        Id recordId;
+        try {
+            recordId = idVal == null ? null : Id.valueOf(String.valueOf(idVal));
+        } catch (Exception e) {
+            return data;
+        }
+        if (recordId == null) {
+            return data;
+        }
+        String objectName = String.valueOf(recordId.getSObjectType());
+        Set<String> missing = new Set<String>();
+        Matcher m = Pattern.compile('\\{([^}]+)\\}').matcher(format);
+        while (m.find()) {
+            String path = m.group(1);
+            path = (path.contains(':') ? path.substringBefore(':') : path).trim();
+            if (path.startsWith('!')) {
+                path = path.substring(1).trim();
+            }
+            String upper = path.toUpperCase();
+            if (upper == 'TODAY' || upper == 'NOW' || upper.startsWith('RUNNINGUSER.')) {
+                continue;
+            }
+            if (!Pattern.matches('(?i)[a-z_][a-z0-9_]*(\\.[a-z_][a-z0-9_]*)*', path)) {
+                continue;
+            }
+            // {Opportunity.Name} names the base object itself; resolveValue handles it.
+            if (path.contains('.') && path.substringBefore('.').equalsIgnoreCase(objectName)) {
+                continue;
+            }
+            // No base-object inference here: with Owner not loaded, {Owner.Name} would
+            // otherwise read the record's own Name and never count as missing.
+            if (resolveValue(data, path, false) == null) {
+                missing.add(path);
+            }
+        }
+        if (missing.isEmpty()) {
+            return data;
+        }
+        Map<String, Object> out = new Map<String, Object>(data);
+        List<String> paths = new List<String>(missing);
+        if (!loadTitlePaths(out, paths, objectName, recordId) && paths.size() > 1) {
+            // One unreadable or misspelled field fails the whole query; load the rest one by one.
+            for (String path : paths) {
+                loadTitlePaths(out, new List<String>{ path }, objectName, recordId);
+            }
+        }
+        return out;
+    }
+
+    /** Queries paths on the record WITH USER_MODE into target; false when the query fails. */
+    private static Boolean loadTitlePaths(
+        Map<String, Object> target,
+        List<String> paths,
+        String objectName,
+        Id recordId
+    ) {
+        try {
+            List<SObject> rows = Database.queryWithBinds(
+                'SELECT Id, ' + String.join(paths, ', ') + ' FROM ' + objectName + ' WHERE Id = :recordId LIMIT 1',
+                new Map<String, Object>{ 'recordId' => recordId },
+                AccessLevel.USER_MODE
+            );
+            if (!rows.isEmpty()) {
+                for (String path : paths) {
+                    Object val = titleFieldValue(rows[0], path);
+                    if (val != null) {
+                        putTitlePath(target, path.split('\\.'), val);
+                    }
+                }
+            }
+            return true;
+        } catch (Exception e) {
+            // A field the user cannot read, or a token that is not a field: it stays blank.
+            System.debug(LoggingLevel.WARN, 'Portwood: title fields ' + paths + ' not loaded: ' + e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * The value at a dot-path on a queried row. A Date field read this way comes back as
+     * a GMT-midnight Datetime, which formats a day early behind UTC, so it is returned as
+     * "yyyy-MM-dd" — the same form DocGenDataRetriever stores for body data.
+     */
+    private static Object titleFieldValue(SObject row, String path) {
+        List<String> parts = path.split('\\.');
+        SObject leaf = row;
+        for (Integer i = 0; i < parts.size() - 1 && leaf != null; i++) {
+            leaf = leaf.getSObject(parts[i]);
+        }
+        if (leaf == null) {
+            return null;
+        }
+        Object val = leaf.get(parts[parts.size() - 1]);
+        if (val instanceof Datetime) {
+            Schema.SObjectField field = leaf.getSObjectType()
+                .getDescribe()
+                .fields.getMap()
+                .get(parts[parts.size() - 1].toLowerCase());
+            if (field != null && field.getDescribe().getType() == Schema.DisplayType.DATE) {
+                return ((Datetime) val).formatGmt('yyyy-MM-dd');
+            }
+        }
+        return val;
+    }
+
+    /** Puts val at a dot-path, copying each nested map so the caller's data is unchanged. */
+    private static void putTitlePath(Map<String, Object> target, List<String> parts, Object val) {
+        Map<String, Object> cursor = target;
+        for (Integer i = 0; i < parts.size() - 1; i++) {
+            Object child = cursor.get(parts[i]);
+            Map<String, Object> copy = child instanceof Map<String, Object>
+                ? new Map<String, Object>((Map<String, Object>) child)
+                : new Map<String, Object>();
+            cursor.put(parts[i], copy);
+            cursor = copy;
+        }
+        cursor.put(parts[parts.size() - 1], val);
+    }
+
+    /**
      * `without sharing` reader for document-title field resolution so the read runs
      * in system sharing context even when the caller (the guest signed-PDF finalize)
      * cannot see the record under this class's `with sharing`. Sharing is governed by
@@ -13280,6 +13417,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         if (String.isBlank(format)) {
             return null;
         }
+        // #647 — title fields need not be in the template's data selection.
+        data = withMissingTitleFields(format, data);
         String result = format;
         Pattern p = Pattern.compile('\\{([^}]+)\\}');
         Matcher m = p.matcher(format);
