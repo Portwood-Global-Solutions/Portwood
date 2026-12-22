@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Flattened PDF forms now keep every line of a multiline field. A field such as dispatch instructions printed as one line in the middle of its box, cut off at the right edge, so most of the text was missing from the page with no error. [Issue #650](https://github.com/Portwood-Global-Solutions/Portwood/issues/650)
+
+### Fixed
+
+- **Multiline fields in flattened PDFs (#650).** When **Flatten PDF on generation** was on, Portwood drew every text field as a single line centred in its box. A multiline field's line breaks were not honoured and long text was not wrapped, so four short instructions in a 360 x 102 pt box became one line clipped after about a line and a half, and the rest was missing from the visible page. With flattening off the PDF looked right, because the PDF viewer redrew the field itself. Portwood now reads the field's **Multiline** setting, including one set on a parent field, and draws each line from the top of the box, wrapping at the box width. A multiline field set to **Auto** font size shrinks the text until every line fits. Single-line fields are unchanged.
+
+### Added
+
+- Apex tests for a flattened four-line field, a kid widget that inherits **Multiline** from its parent, an unchanged single-line field, reading the Multiline flag, wrapping at the box width with blank lines kept, breaking a word wider than the box, and Auto size on a multiline field. [UserGuide: Fill an existing PDF form](UserGuide.md#fillable-pdf) explains multiline fields.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
