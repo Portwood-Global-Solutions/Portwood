@@ -9611,8 +9611,26 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 PreferencesNotifyOnVisit = false,
                 PreferencesAllowPDFDownload = false
             );
-            /* code-analyzer-suppress ApexFlsViolation */
-            Database.insert(cd, AccessLevel.SYSTEM_MODE);
+            // A public link makes the file readable by anyone with the URL, so it is
+            // created as the admin who uploaded the file (USER_MODE): Salesforce then
+            // enforces their own "Create Public Links" permission, field access and
+            // file access. This only runs inside addAssetVersion, an interactive admin
+            // call that has already confirmed the caller can see the file; the guest
+            // and Automated Process senders only read the link and never reach here.
+            DocGenFlsGuard.assertCreateable(
+                cd,
+                new Set<String>{
+                    'Name',
+                    'ContentVersionId',
+                    'PreferencesAllowViewInBrowser',
+                    'PreferencesLinkLatestVersion',
+                    'PreferencesAllowOriginalDownload',
+                    'PreferencesExpires',
+                    'PreferencesNotifyOnVisit',
+                    'PreferencesAllowPDFDownload'
+                }
+            );
+            Database.insert(cd, AccessLevel.USER_MODE);
         } catch (Exception e) {
             System.debug(LoggingLevel.WARN, 'Portwood: asset delivery carry-forward skipped: ' + e.getMessage());
         }
