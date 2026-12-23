@@ -869,4 +869,215 @@ private class DocGenAcroFormServiceTest {
     private static Boolean blobContains(Blob value, String needle) {
         return EncodingUtil.convertToHex(value).contains(EncodingUtil.convertToHex(Blob.valueOf(needle)));
     }
+
+    // =========================================================================
+    // #652 — a radio group mapped one row per option
+    // =========================================================================
+
+    private static final String ROUTE_PARENT = '<< /FT /Btn /Ff 49152 /T (Route) /V /North /Kids [8 0 R 9 0 R] >>';
+    private static final String ROUTE_NORTH = '<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [72 650 92 670] /AS /North /AP << /N << /North 10 0 R /Off 11 0 R >> >> >>';
+    private static final String ROUTE_SOUTH = '<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [72 620 92 640] /AS /Off /AP << /N << /South 12 0 R /Off 11 0 R >> >> >>';
+
+    private static String routeRadioPdf() {
+        return '%PDF-1.7\n' +
+            '1 0 obj\n<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>\nendobj\n' +
+            '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n' +
+            '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [8 0 R 9 0 R] >>\nendobj\n' +
+            '4 0 obj\n<< /Fields [7 0 R] /DA (/Helv 10 Tf 0 g) >>\nendobj\n' +
+            '7 0 obj\n' +
+            ROUTE_PARENT +
+            '\nendobj\n' +
+            '8 0 obj\n' +
+            ROUTE_NORTH +
+            '\nendobj\n' +
+            '9 0 obj\n' +
+            ROUTE_SOUTH +
+            '\nendobj\n' +
+            '10 0 obj\n<< /Length 0 >>\nstream\n\nendstream\nendobj\n' +
+            '11 0 obj\n<< /Length 0 >>\nstream\n\nendstream\nendobj\n' +
+            '12 0 obj\n<< /Length 0 >>\nstream\n\nendstream\nendobj\n' +
+            'trailer\n<< /Size 13 /Root 1 0 R >>\n' +
+            'startxref\n0\n' +
+            '%%EOF\n';
+    }
+
+    // The rows the PDF scanner produces for this group: one per option, both
+    // pointing at the parent (object 7) for the value.
+    private static Map<String, Object> routeRow(Integer widget, String option, String widgetBody, String mappedPath) {
+        return new Map<String, Object>{
+            'objectNumber' => widget,
+            'valueObjectNumber' => 7,
+            'widgetObjectNumber' => widget,
+            'body' => ROUTE_PARENT,
+            'widgetBody' => widgetBody,
+            'name' => 'Route',
+            'partialName' => 'Route',
+            'fieldType' => 'Btn',
+            'mappedPath' => mappedPath,
+            'buttonOnValue' => option,
+            'widgets' => new List<Object>{
+                new Map<String, Object>{ 'objectNumber' => widget, 'body' => widgetBody, 'exportValue' => option }
+            }
+        };
+    }
+
+    private static List<Object> routeRows(String northPath, String southPath) {
+        return new List<Object>{
+            routeRow(8, 'North', ROUTE_NORTH, northPath),
+            routeRow(9, 'South', ROUTE_SOUTH, southPath)
+        };
+    }
+
+    private static Id routeTemplate(List<Object> rows) {
+        DocGen_Template__c tpl = new DocGen_Template__c(
+            Name = 'Route Radio Test',
+            Type__c = 'PDF',
+            Base_Object_API__c = 'Opportunity',
+            Output_Format__c = 'PDF',
+            Query_Config__c = 'IsPrivate, IsWon'
+        );
+        insert tpl;
+        DocGen_Template_Version__c ver = new DocGen_Template_Version__c(
+            Template__c = tpl.Id,
+            Type__c = 'PDF',
+            Output_Format__c = 'PDF',
+            Is_Active__c = true
+        );
+        insert ver;
+        String snapshot = JSON.serialize(
+            new Map<String, Object>{
+                'version' => 1,
+                'rootObjectNumber' => 1,
+                'rootBody' => '<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>',
+                'acroFormObjectNumber' => 4,
+                'acroFormBody' => '<< /Fields [7 0 R] /DA (/Helv 10 Tf 0 g) >>',
+                'size' => 13,
+                'fields' => rows
+            }
+        );
+        insert new ContentVersion(
+            Title = 'docgen_tmpl_pdf_' + String.valueOf(ver.Id) + '_acroform',
+            PathOnClient = 'snapshot.json',
+            VersionData = Blob.valueOf(snapshot),
+            IsMajorVersion = true
+        );
+        return tpl.Id;
+    }
+
+    /** The body of object n in the incremental update. */
+    private static String updatedObject(Blob filled, Blob original, Integer n) {
+        String tail = filled.toString().substring(original.size());
+        Integer start = tail.indexOf('\n' + n + ' 0 obj');
+        System.assert(start != -1, 'Object ' + n + ' should be rewritten: ' + tail);
+        return tail.substring(start, tail.indexOf('endobj', start));
+    }
+
+    private static void assertRoute(Blob filled, Blob pdf, String expected) {
+        String parent = updatedObject(filled, pdf, 7);
+        Assert.isTrue(parent.contains('/V /' + expected), 'The group value is ' + expected + ': ' + parent);
+        Assert.areEqual(1, parent.countMatches('/V '), 'One group value: ' + parent);
+        String north = updatedObject(filled, pdf, 8);
+        String south = updatedObject(filled, pdf, 9);
+        Assert.isTrue(
+            north.contains('/AS /' + (expected == 'North' ? 'North' : 'Off')),
+            'North option state: ' + north
+        );
+        Assert.isTrue(
+            south.contains('/AS /' + (expected == 'South' ? 'South' : 'Off')),
+            'South option state: ' + south
+        );
+    }
+
+    @IsTest
+    static void radioGroupKeepsTheFirstOptionWhenTheLaterOptionIsFalse() {
+        // Before #652 the South row ran last and wrote Off over North.
+        Id tplId = routeTemplate(routeRows('IsPrivate', 'IsWon'));
+        Blob pdf = Blob.valueOf(routeRadioPdf());
+        Blob filled = DocGenAcroFormService.fillPdfTemplate(
+            pdf,
+            new Map<String, Object>{ 'IsPrivate' => true, 'IsWon' => false },
+            tplId
+        );
+        assertRoute(filled, pdf, 'North');
+    }
+
+    @IsTest
+    static void radioGroupSelectsTheLaterOption() {
+        Id tplId = routeTemplate(routeRows('IsPrivate', 'IsWon'));
+        Blob pdf = Blob.valueOf(routeRadioPdf());
+        Blob filled = DocGenAcroFormService.fillPdfTemplate(
+            pdf,
+            new Map<String, Object>{ 'IsPrivate' => false, 'IsWon' => true },
+            tplId
+        );
+        assertRoute(filled, pdf, 'South');
+    }
+
+    @IsTest
+    static void radioGroupSelectsTheOptionNamedByTheValue() {
+        Id tplId = routeTemplate(routeRows('Route__c', 'Route__c'));
+        Blob pdf = Blob.valueOf(routeRadioPdf());
+        Blob filled = DocGenAcroFormService.fillPdfTemplate(
+            pdf,
+            new Map<String, Object>{ 'Route__c' => 'South' },
+            tplId
+        );
+        assertRoute(filled, pdf, 'South');
+    }
+
+    @IsTest
+    static void radioGroupIsOffWhenNoOptionApplies() {
+        Id tplId = routeTemplate(routeRows('IsPrivate', 'IsWon'));
+        Blob pdf = Blob.valueOf(routeRadioPdf());
+        Blob filled = DocGenAcroFormService.fillPdfTemplate(
+            pdf,
+            new Map<String, Object>{ 'IsPrivate' => false, 'IsWon' => false },
+            tplId
+        );
+        assertRoute(filled, pdf, 'Off');
+    }
+
+    @IsTest
+    static void unmappedOptionOfAMappedGroupIsSwitchedOff() {
+        // The template was saved with North selected; only South is mapped.
+        Id tplId = routeTemplate(routeRows('', 'IsWon'));
+        Blob pdf = Blob.valueOf(routeRadioPdf());
+        Blob filled = DocGenAcroFormService.fillPdfTemplate(pdf, new Map<String, Object>{ 'IsWon' => true }, tplId);
+        assertRoute(filled, pdf, 'South');
+    }
+
+    @IsTest
+    static void groupValuePrefersTheNamedOptionOverATruthyText() {
+        // "Yes" both names the Yes option and reads as true for the No row.
+        List<Object> rows = new List<Object>{
+            new Map<String, Object>{
+                'objectNumber' => 21,
+                'valueObjectNumber' => 20,
+                'fieldType' => 'Btn',
+                'mappedPath' => 'Answer',
+                'buttonOnValue' => 'No'
+            },
+            new Map<String, Object>{
+                'objectNumber' => 22,
+                'valueObjectNumber' => 20,
+                'fieldType' => 'Btn',
+                'mappedPath' => 'Answer',
+                'buttonOnValue' => 'Yes'
+            },
+            new Map<String, Object>{
+                'objectNumber' => 30,
+                'fieldType' => 'Btn',
+                'mappedPath' => 'Agreed',
+                'buttonOnValue' => 'On'
+            },
+            new Map<String, Object>{ 'objectNumber' => 40, 'fieldType' => 'Tx', 'mappedPath' => 'Name' }
+        };
+        Map<Integer, String> values = DocGenAcroFormService.resolveButtonGroupValues(
+            rows,
+            new Map<String, Object>{ 'Answer' => 'Yes', 'Agreed' => true, 'Name' => 'Ada' }
+        );
+        Assert.areEqual('Yes', values.get(20), 'The option named by the value wins');
+        Assert.areEqual('On', values.get(30), 'A single checkbox keeps its checked value');
+        Assert.isFalse(values.containsKey(40), 'Text fields are not button groups');
+    }
 }

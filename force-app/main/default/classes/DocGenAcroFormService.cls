@@ -121,6 +121,10 @@ public with sharing class DocGenAcroFormService {
         if (fields == null) {
             return pdfBlob;
         }
+        // #652 — the rows of one button group (a radio group lists one row per option)
+        // share a value object. Settle the group's value once, from all of its mapped
+        // rows, instead of letting the last row overwrite the others.
+        Map<Integer, String> buttonGroupValues = resolveButtonGroupValues(fields, data);
 
         for (Object item : fields) {
             Map<String, Object> field = (Map<String, Object>) item;
@@ -135,7 +139,10 @@ public with sharing class DocGenAcroFormService {
             String widgetBody = (String) field.get('widgetBody');
             String fieldName = (String) field.get('mappedPath');
             String fieldType = (String) field.get('fieldType');
-            if (String.isBlank(fieldName)) {
+            Boolean inMappedButtonGroup = fieldType == 'Btn' && buttonGroupValues.containsKey(objectNumber);
+            // An unmapped option of a mapped group still gets its state, so it can't
+            // stay selected beside the option the record chose.
+            if (String.isBlank(fieldName) && !inMappedButtonGroup) {
                 continue;
             }
             fieldBodies.put(objectNumber, body);
@@ -145,12 +152,11 @@ public with sharing class DocGenAcroFormService {
             if (field.get('buttonOnValue') != null) {
                 buttonOnValues.put(objectNumber, String.valueOf(field.get('buttonOnValue')));
             }
-            Object value = resolvePdfFieldValue(data, fieldName);
             // #649 — an explicitly mapped field whose source value is null must clear any
             // prefilled sample text/state from the PDF rather than leaving it on the output.
-            String formatted = fieldType == 'Btn'
-                ? buttonPdfValue(value, buttonOnValues.get(objectNumber))
-                : formatValue(value);
+            String formatted = inMappedButtonGroup
+                ? buttonGroupValues.get(objectNumber)
+                : formatValue(resolvePdfFieldValue(data, fieldName));
             fieldValues.put(objectNumber, formatted);
             if (fieldType != 'Btn' && widgetObjectNumber != objectNumber && String.isNotBlank(widgetBody)) {
                 widgetBodies.put(widgetObjectNumber, widgetBody);
@@ -193,7 +199,7 @@ public with sharing class DocGenAcroFormService {
             if (String.isBlank(xfaName)) {
                 xfaName = normalizeXfaFieldName((String) field.get('name'));
             }
-            if (String.isNotBlank(xfaName)) {
+            if (String.isNotBlank(xfaName) && String.isNotBlank(fieldName)) {
                 xfaValues.put(xfaName, formatted);
             }
         }
@@ -1766,6 +1772,66 @@ public with sharing class DocGenAcroFormService {
             return ((Datetime) value).format();
         }
         return String.valueOf(value);
+    }
+
+    /**
+     * #652 — the value of each mapped button group, keyed by its value object number.
+     * A checkbox is a group of one row; a radio group has one row per option, each
+     * with its own checked value. In row order:
+     *   1. a row whose source value is that row's checked value (the route name
+     *      "South" for the South option) selects it;
+     *   2. otherwise the first row whose source value is true selects that option;
+     *   3. otherwise the group is Off.
+     */
+    @TestVisible
+    private static Map<Integer, String> resolveButtonGroupValues(List<Object> fields, Map<String, Object> data) {
+        Map<Integer, List<Map<String, Object>>> rowsByGroup = new Map<Integer, List<Map<String, Object>>>();
+        for (Object item : fields) {
+            Map<String, Object> field = (Map<String, Object>) item;
+            if ((String) field.get('fieldType') != 'Btn' || String.isBlank((String) field.get('mappedPath'))) {
+                continue;
+            }
+            Object groupRef = field.get('valueObjectNumber') == null
+                ? field.get('objectNumber')
+                : field.get('valueObjectNumber');
+            if (groupRef == null) {
+                continue;
+            }
+            Integer groupNumber = Integer.valueOf(String.valueOf(groupRef));
+            if (!rowsByGroup.containsKey(groupNumber)) {
+                rowsByGroup.put(groupNumber, new List<Map<String, Object>>());
+            }
+            rowsByGroup.get(groupNumber).add(field);
+        }
+
+        Map<Integer, String> values = new Map<Integer, String>();
+        for (Integer groupNumber : rowsByGroup.keySet()) {
+            String named = null;
+            String firstTrue = null;
+            for (Map<String, Object> field : rowsByGroup.get(groupNumber)) {
+                String onValue = field.get('buttonOnValue') == null
+                    ? 'Yes'
+                    : String.valueOf(field.get('buttonOnValue'));
+                Object value = resolvePdfFieldValue(data, (String) field.get('mappedPath'));
+                if (named == null && isButtonValueName(value, onValue)) {
+                    named = onValue;
+                }
+                if (firstTrue == null && isTruthy(value)) {
+                    firstTrue = String.isBlank(onValue) ? 'Yes' : onValue;
+                }
+            }
+            values.put(groupNumber, named != null ? named : (firstTrue != null ? firstTrue : 'Off'));
+        }
+        return values;
+    }
+
+    /** True when the source value names this option, as "South" or "/South" does. */
+    private static Boolean isButtonValueName(Object value, String onValue) {
+        if (value == null || String.isBlank(onValue) || value instanceof Boolean) {
+            return false;
+        }
+        String text = String.valueOf(value).trim().removeStart('/');
+        return text.equalsIgnoreCase(onValue.trim().removeStart('/'));
     }
 
     private static String buttonPdfValue(Object value, String onValue) {
