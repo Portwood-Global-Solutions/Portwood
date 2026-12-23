@@ -10,7 +10,7 @@
 
 ### Added
 
-- Apex tests for empty lookups in the document body, loop rows and document titles, and a check in `scripts/e2e-07-syntax7.apex` covering the body, title and large-dataset paths.
+- Apex tests for empty lookups in the document body, loop rows and document titles, and a new `scripts/e2e-07-syntax8.apex` covering the body, title and large-dataset paths.
 
 ## v3.68.0 — Large-document reliability and typed-name signing
 
