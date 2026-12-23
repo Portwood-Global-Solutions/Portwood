@@ -491,7 +491,8 @@ public with sharing class DocGenBrowserPdfBatch implements Database.Batchable<SO
         Database.update(updateJob, AccessLevel.SYSTEM_MODE);
     }
 
-    private class ReadyNotification implements Queueable {
+    // Inner classes do not inherit the outer class's sharing, so state it here.
+    private with sharing class ReadyNotification implements Queueable {
         private final Id jobId;
         private final Integer total;
 
