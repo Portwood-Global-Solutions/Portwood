@@ -655,4 +655,74 @@ private class DocGenFieldWritebackServiceTest {
         Account after = [SELECT Description FROM Account WHERE Id = :acc.Id];
         System.assertEquals('VIA FLOW', after.Description, 'invocable routes to performWriteback');
     }
+
+    // =========================================================================
+    // Writeback event trigger — bursts
+    // =========================================================================
+
+    @IsTest
+    static void writebackTrigger_burstOfEvents_writesEveryRecord() {
+        // 60 writeback events in one batch. Looping them in one transaction ran
+        // out of SOQL at the 51st event and silently dropped the rest. The trigger
+        // now handles one event per run and resumes from a checkpoint.
+        Integer n = 60;
+        String cfg = '{"formFields":[{"key":"desc","fieldApiName":"Description","type":"text","writeback":true}]}';
+        DocGen_Template__c tmpl = new DocGen_Template__c(
+            Name = 'Writeback Burst',
+            Base_Object_API__c = 'Account',
+            Form_Fields_Config__c = cfg,
+            Type__c = 'HTML',
+            Output_Format__c = 'PDF'
+        );
+        insert tmpl;
+        List<Account> accs = new List<Account>();
+        for (Integer i = 0; i < n; i++) {
+            accs.add(new Account(Name = 'WB Burst ' + i));
+        }
+        insert accs;
+        List<DocGen_Signature_Request__c> reqs = new List<DocGen_Signature_Request__c>();
+        for (Integer i = 0; i < n; i++) {
+            reqs.add(
+                new DocGen_Signature_Request__c(
+                    Status__c = 'Signed',
+                    Template__c = tmpl.Id,
+                    Related_Record_Id__c = accs[i].Id
+                )
+            );
+        }
+        insert reqs;
+        List<DocGen_Signer__c> signers = new List<DocGen_Signer__c>();
+        List<DocGen_Field_Writeback__e> events = new List<DocGen_Field_Writeback__e>();
+        for (Integer i = 0; i < n; i++) {
+            signers.add(
+                new DocGen_Signer__c(
+                    Signature_Request__c = reqs[i].Id,
+                    Signer_Name__c = 'Burst Signer',
+                    Signer_Email__c = 'burst@test.com',
+                    Role_Name__c = 'Signer',
+                    Status__c = 'Signed',
+                    Sort_Order__c = 1,
+                    Field_Data_Json__c = '{"desc":"BURST ' + i + '"}'
+                )
+            );
+            events.add(new DocGen_Field_Writeback__e(Request_Id__c = reqs[i].Id));
+        }
+        insert signers;
+
+        Test.startTest();
+        EventBus.publish(events);
+        Test.stopTest();
+        // Each delivery runs the trigger once; the checkpoint leaves the rest queued.
+        for (Integer i = 0; i < n; i++) {
+            Test.getEventBus().deliver();
+        }
+
+        Integer written = 0;
+        for (Account a : [SELECT Name, Description FROM Account WHERE Id IN :accs]) {
+            if (a.Description == 'BURST ' + a.Name.substringAfterLast(' ')) {
+                written++;
+            }
+        }
+        System.assertEquals(n, written, 'Every event in a burst must write back its own record');
+    }
 }
