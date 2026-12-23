@@ -7371,6 +7371,20 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             }
             if (templateBodyContentVersionId) {
                 this.showToast('Success', 'New version saved. You can now Generate to test it.', 'success');
+            } else if (saveResult && saveResult.bodyDropped) {
+                // #772 — the previous body was a Word/Excel/PowerPoint/PDF file that
+                // can't serve as an HTML body, so the server left this version
+                // without one. Saying "the body file was reused" would be wrong.
+                this.dispatchEvent(
+                    new ShowToastEvent({
+                        title: 'Saved — the new version has no document body yet',
+                        message:
+                            'The previous file is not an HTML document, so it was not carried into this version. ' +
+                            'Open the Designer to build the page, or upload an HTML file, then save again.',
+                        variant: 'warning',
+                        mode: 'sticky'
+                    })
+                );
             } else if (this.activeMainTab === 'design') {
                 // Designer saves auto-stage any edits before reaching here, so
                 // "no new file" simply means the body didn't change — say so

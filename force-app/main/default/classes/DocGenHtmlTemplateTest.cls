@@ -457,6 +457,184 @@ private class DocGenHtmlTemplateTest {
             'The copied body should have its own version filename'
         );
         System.assertEquals(originalHtml, copied.VersionData.toString(), 'The copied version must preserve the body');
+        System.assertEquals(null, saved.get('bodyDropped'), 'A carried-forward HTML body is not a dropped body');
+    }
+
+    // #772 — a Word template switched to HTML and saved without a new file must not
+    // carry the .docx forward as the HTML body.
+    private static Id createBinaryBodyTemplate(String pathOnClient, Blob body) {
+        DocGen_Template__c tmpl = new DocGen_Template__c(
+            Name = 'WordTpl ' + Datetime.now().getTime(),
+            Type__c = 'Word',
+            Output_Format__c = 'PDF',
+            Base_Object_API__c = 'Account',
+            Query_Config__c = 'Name'
+        );
+        insert tmpl;
+        ContentVersion cv = new ContentVersion(
+            Title = tmpl.Name + ' Body',
+            PathOnClient = pathOnClient,
+            VersionData = body,
+            FirstPublishLocationId = tmpl.Id
+        );
+        insert cv;
+        insert new DocGen_Template_Version__c(
+            Template__c = tmpl.Id,
+            Content_Version_Id__c = cv.Id,
+            Type__c = 'Word',
+            Is_Active__c = true
+        );
+        return tmpl.Id;
+    }
+
+    private static Map<String, Object> switchToHtmlWithoutFile(Id tmplId) {
+        return DocGenController.saveTemplate(
+            new Map<String, Object>{
+                'Id' => tmplId,
+                'Name' => 'Switched to HTML',
+                'Type__c' => 'HTML',
+                'Output_Format__c' => 'PDF',
+                'Base_Object_API__c' => 'Account',
+                'Query_Config__c' => 'Name'
+            },
+            true,
+            null
+        );
+    }
+
+    @IsTest
+    static void saveTemplate_switchWordToHtmlDoesNotCarryDocxBody() {
+        // ZIP signature followed by a 0xFF byte — not valid UTF-8, like a real .docx.
+        Id tmplId = createBinaryBodyTemplate('Quote.docx', EncodingUtil.base64Decode('UEsDBBQABgAIAAAAIQD/'));
+
+        Test.startTest();
+        Map<String, Object> saved = switchToHtmlWithoutFile(tmplId);
+        Test.stopTest();
+
+        Id versionId = (Id) saved.get('createdVersionId');
+        DocGen_Template_Version__c fresh = [
+            SELECT Content_Version_Id__c, Type__c
+            FROM DocGen_Template_Version__c
+            WHERE Id = :versionId
+        ];
+        System.assertEquals('HTML', fresh.Type__c, 'The new version should take the new type');
+        System.assertEquals(null, fresh.Content_Version_Id__c, 'The .docx must not become the HTML body');
+        System.assertEquals(true, saved.get('bodyDropped'), 'The UI must be told the body was dropped, not reused');
+        System.assertEquals(null, DocGenController.getVersionBody(versionId), 'Designer should get no body to load');
+        System.assertEquals(
+            0,
+            [SELECT COUNT() FROM ContentVersion WHERE Title LIKE 'docgen_html_body_%'],
+            'No HTML body copy should be made from the .docx'
+        );
+    }
+
+    @IsTest
+    static void saveTemplate_bodylessHtmlVersionDoesNotAdoptAttachedPreviewPdf() {
+        Id tmplId = createBinaryBodyTemplate('Quote.docx', EncodingUtil.base64Decode('UEsDBBQABgAIAAAAIQD/'));
+        switchToHtmlWithoutFile(tmplId); // leaves an HTML version with no body
+        // PDF Preview / Download Sample attaches its output to the template.
+        insert new ContentVersion(
+            Title = 'dg_pdf_preview_' + tmplId,
+            PathOnClient = 'preview.pdf',
+            VersionData = Blob.valueOf('%PDF-1.4 preview'),
+            FirstPublishLocationId = tmplId
+        );
+
+        Test.startTest();
+        Map<String, Object> saved = switchToHtmlWithoutFile(tmplId); // save again, still no file
+        Test.stopTest();
+
+        DocGen_Template_Version__c fresh = [
+            SELECT Content_Version_Id__c
+            FROM DocGen_Template_Version__c
+            WHERE Id = :(Id) saved.get('createdVersionId')
+        ];
+        System.assertEquals(null, fresh.Content_Version_Id__c, 'An attached preview PDF must not become the body');
+        System.assertEquals(true, saved.get('bodyDropped'), 'The UI must be told no body was kept');
+    }
+
+    @IsTest
+    static void generation_switchedTemplateDoesNotRenderAttachedDocx() {
+        Id tmplId = createBinaryBodyTemplate('Quote.docx', EncodingUtil.base64Decode('UEsDBBQABgAIAAAAIQD/'));
+        switchToHtmlWithoutFile(tmplId);
+
+        Test.startTest();
+        String message;
+        try {
+            DocGenTemplateManager.getTemplateFileContent(tmplId);
+        } catch (DocGenException e) {
+            message = e.getMessage();
+        }
+        Test.stopTest();
+
+        System.assertNotEquals(null, message, 'The attached .docx must not be returned as the HTML body');
+        System.assert(message.contains('no active version body'), 'Expected a clear message, got: ' + message);
+    }
+
+    @IsTest
+    static void generation_fallbackStillReturnsAttachedFileForWordAndHtml() {
+        Blob docx = EncodingUtil.base64Decode('UEsDBBQABgAIAAAAIQD/');
+        // A Word template whose version has no body pointer keeps using the attached file.
+        Id wordId = createBinaryBodyTemplate('Quote.docx', docx);
+        DocGen_Template_Version__c wordVersion = [
+            SELECT Id
+            FROM DocGen_Template_Version__c
+            WHERE Template__c = :wordId AND Is_Active__c = TRUE
+        ];
+        wordVersion.Content_Version_Id__c = null;
+        update wordVersion;
+
+        // A legacy HTML template whose version has no body pointer keeps using its HTML file.
+        String html = '<html><body><p>legacy</p></body></html>';
+        Id htmlId = createHtmlTemplate(null, null, html);
+        DocGen_Template_Version__c htmlVersion = [
+            SELECT Id
+            FROM DocGen_Template_Version__c
+            WHERE Template__c = :htmlId AND Is_Active__c = TRUE
+        ];
+        htmlVersion.Content_Version_Id__c = null;
+        update htmlVersion;
+
+        Test.startTest();
+        String wordContent = DocGenTemplateManager.getTemplateFileContent(wordId);
+        String htmlContent = DocGenTemplateManager.getTemplateFileContent(htmlId);
+        Test.stopTest();
+
+        System.assertEquals(EncodingUtil.base64Encode(docx), wordContent, 'Word fallback must be unchanged');
+        System.assertEquals(html, EncodingUtil.base64Decode(htmlContent).toString(), 'HTML file fallback must work');
+    }
+
+    @IsTest
+    static void saveTemplate_switchToHtmlRejectsBinaryBodyWithoutExtension() {
+        // No helpful extension: the content checks alone must catch it.
+        Id tmplId = createBinaryBodyTemplate('body', EncodingUtil.base64Decode('UEsDBBQABgAIAAAAIQD/'));
+
+        Test.startTest();
+        Map<String, Object> saved = switchToHtmlWithoutFile(tmplId);
+        Test.stopTest();
+
+        DocGen_Template_Version__c fresh = [
+            SELECT Content_Version_Id__c
+            FROM DocGen_Template_Version__c
+            WHERE Id = :(Id) saved.get('createdVersionId')
+        ];
+        System.assertEquals(null, fresh.Content_Version_Id__c, 'A binary body must not be carried forward');
+    }
+
+    @IsTest
+    static void isHtmlBodyContent_classifiesBodies() {
+        String zipSig = 'PK' + String.fromCharArray(new List<Integer>{ 3, 4 });
+        System.assert(DocGenController.isHtmlBodyContent('body.html', Blob.valueOf('<p>Hi</p>')), 'HTML is HTML');
+        System.assert(DocGenController.isHtmlBodyContent(null, Blob.valueOf('<p>Hi</p>')), 'No path is fine');
+        System.assert(!DocGenController.isHtmlBodyContent('body.html', null), 'No data is not a body');
+        System.assert(!DocGenController.isHtmlBodyContent('a.DOCX', Blob.valueOf('<p>x</p>')), 'Office extension');
+        System.assert(!DocGenController.isHtmlBodyContent('a.pdf', Blob.valueOf('<p>x</p>')), 'PDF extension');
+        System.assert(!DocGenController.isHtmlBodyContent('b', Blob.valueOf(zipSig + 'rest')), 'ZIP signature');
+        System.assert(!DocGenController.isHtmlBodyContent('b', Blob.valueOf('%PDF-1.7')), 'PDF signature');
+        System.assert(
+            !DocGenController.isHtmlBodyContent('b', EncodingUtil.base64Decode('/w==')),
+            'Invalid UTF-8 is not HTML'
+        );
     }
     @IsTest
     static void saveAndPublishHtmlBodyUsesTemplatePageSetupWhenActiveVersionHasNone() {

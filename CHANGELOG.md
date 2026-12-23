@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Changing a Word, Excel, PowerPoint or fillable PDF template to HTML or Canvas no longer breaks the Designer and document generation. The new version starts with an empty page instead of trying to use the old file as HTML. [Issue #772](https://github.com/Portwood-Global-Solutions/Portwood/issues/772)
+
+### Fixed
+
+- **Old template file used as the HTML body after changing the Type (#772).** When a Word template's Type was changed to HTML and saved as a new version without uploading a file, the `.docx` was copied in as the HTML body. The Designer then showed `Could not load HTML body: BLOB is not a valid UTF-8 string` on a blank page, and Generate failed with the same error. Saving that blank page could replace the template's content with an empty body. The same happened for Excel, PowerPoint and fillable PDF templates, and when switching to Canvas. A save now carries a previous body forward only if it is HTML, and never uses another file attached to the template unless it is HTML, such as the old `.docx` or a PDF Preview output. Otherwise the new version starts without a body. The save shows **Saved — the new version has no document body yet** instead of saying the previous body was reused, the Designer opens on an empty page, and Generate reports `HTML template has no active version body` until a body is added. Saving an HTML or Canvas template that already has a body works as before. A version saved with the wrong body before this fix keeps it until it is saved as a new version again.
+
+### Added
+
+- Apex tests that switch a template to HTML without a new file: the old file is not used as the body, the save reports that no body was kept, an attached preview PDF is not used either, generation gives a clear message, and Word templates and HTML templates that already have a body are unchanged.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
