@@ -792,6 +792,32 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
         }
     }
 
+    /**
+     * Brings the record's PDF list and every selection made from it up to the
+     * files' current versions (#801). The lists hold the version that was
+     * latest when they loaded, so a file revised while the page stays open
+     * would otherwise be merged at its old version, silently. Re-reads the
+     * record's PDFs and maps each selected version, through its file's
+     * documentId, to that file's latest published version. A selection whose
+     * file is no longer listed keeps its id, as before. All three selections
+     * share recordPdfOptions, so all three are mapped to keep them in step
+     * with the refreshed list.
+     */
+    async _refreshRecordPdfVersions() {
+        const documentIdByCvId = new Map(this.recordPdfOptions.map((opt) => [opt.value, opt.documentId]));
+        const options = await getRecordPdfs({ recordId: this.recordId });
+        const latestCvIdByDocumentId = new Map(options.map((opt) => [opt.documentId, opt.value]));
+        const toLatest = (cvIds) =>
+            cvIds.map((cvId) => {
+                const documentId = documentIdByCvId.get(cvId);
+                return (documentId && latestCvIdByDocumentId.get(documentId)) || cvId;
+            });
+        this.recordPdfOptions = options;
+        this.selectedPdfCvIds = toLatest(this.selectedPdfCvIds);
+        this.packetExistingPdfIds = toLatest(this.packetExistingPdfIds);
+        this.mergeOnlyCvIds = toLatest(this.mergeOnlyCvIds);
+    }
+
     // --- Event Handlers ---
 
     handleModeChangeInternal(event) {
@@ -1479,6 +1505,7 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
                 }
             }
             if (this.packetIncludeExisting && this.packetExistingPdfIds.length > 0) {
+                await this._refreshRecordPdfVersions();
                 for (const cvId of this.packetExistingPdfIds) {
                     const b64 = await getContentVersionBase64({ contentVersionId: cvId });
                     if (b64) {
@@ -1516,6 +1543,7 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             const count = this.mergeOnlyCvIds.length;
             this.showToast('Info', `Merging ${count} PDFs...`, 'info');
             const pdfBytesArray = [];
+            await this._refreshRecordPdfVersions();
             for (const cvId of this.mergeOnlyCvIds) {
                 const b64 = await getContentVersionBase64({ contentVersionId: cvId });
                 if (b64) {

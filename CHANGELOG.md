@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Combine PDFs** and **Document Packet** attach the current version of a file, even when the file was updated while the record page was open. [Issue #801](https://github.com/Portwood-Global-Solutions/Portwood/issues/801)
+
+### Fixed
+
+- **Combine PDFs and Document Packet used an old file version (#801).** Portwood Runner kept the file version that was current when its list of the record's PDFs loaded. If a new version of a selected file was published while the record page stayed open, **Combine PDFs** and the existing PDFs in a **Document Packet** silently included the old version. The runner now checks each selected file's latest version just before it merges, so the output always uses the version that is current at that moment.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
