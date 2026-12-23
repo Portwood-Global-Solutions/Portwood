@@ -87,12 +87,12 @@
         <members>DocGenFlsGuard</members>
         <members>DocGenFlsGuardTest</members>
         <members>DocGenFontController</members>
-        <members>DocGenFootnoteTest</members>
         <members>DocGenFontInspector</members>
         <members>DocGenFontOperation</members>
         <members>DocGenFontService</members>
         <members>DocGenFontTest</members>
         <members>DocGenFontTestData</members>
+        <members>DocGenFootnoteTest</members>
         <members>DocGenGettingStartedController</members>
         <members>DocGenGiantOfficeTest</members>
         <members>DocGenGiantQueryAssembler</members>
