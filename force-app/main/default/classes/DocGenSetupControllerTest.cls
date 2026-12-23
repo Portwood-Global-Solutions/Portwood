@@ -1,5 +1,68 @@
 @IsTest
 private class DocGenSetupControllerTest {
+    // =========================================================================
+    // Security review: every settings save refuses a DocGen_User
+    // =========================================================================
+
+    @IsTest
+    static void testSettingsSavesRefuseDocGenUser() {
+        // The save methods write DocGen_Settings__c in SYSTEM_MODE after an admin check
+        // (Edit on the custom setting). A DocGen_User has no such access and must be
+        // refused by every one of them before anything is written.
+        User reader = buildStandardUser();
+        insert new PermissionSetAssignment(
+            AssigneeId = reader.Id,
+            PermissionSetId = [SELECT Id FROM PermissionSet WHERE Name = 'DocGen_User' LIMIT 1]
+            .Id
+        );
+        String expected = 'Insufficient privileges to modify Portwood settings.';
+        List<String> messages = new List<String>();
+
+        Test.startTest();
+        System.runAs(reader) {
+            try {
+                DocGenSetupController.saveSettings('https://evil.example.com');
+            } catch (AuraHandledException e) {
+                messages.add(e.getMessage());
+            }
+            try {
+                DocGenSetupController.saveSignatureInputSettings(true);
+            } catch (AuraHandledException e) {
+                messages.add(e.getMessage());
+            }
+            try {
+                DocGenSetupController.saveSignatureSettings('#000', null, 'S', 'M', 'F', 'C', null);
+            } catch (AuraHandledException e) {
+                messages.add(e.getMessage());
+            }
+            try {
+                DocGenSetupController.saveReminderSettings(true, 24, null, 30);
+            } catch (AuraHandledException e) {
+                messages.add(e.getMessage());
+            }
+            try {
+                DocGenSetupController.saveVerificationSettings(false, true);
+            } catch (AuraHandledException e) {
+                messages.add(e.getMessage());
+            }
+            try {
+                DocGenSetupController.saveDeclineSettings(true);
+            } catch (AuraHandledException e) {
+                messages.add(e.getMessage());
+            }
+        }
+        Test.stopTest();
+
+        System.assertEquals(
+            new List<String>{ expected, expected, expected, expected, expected, expected },
+            messages,
+            'All six settings saves must refuse a DocGen_User'
+        );
+        DocGen_Settings__c s = DocGen_Settings__c.getOrgDefaults();
+        System.assertNotEquals('https://evil.example.com', s.Experience_Site_Url__c, 'Nothing may be written');
+        System.assertNotEquals(true, s.Signature_Skip_Email_Verification__c, 'Verification must stay required');
+    }
+
     /**
      * Builds a non-admin Standard User for permission-denial paths.
      * Standard User profile is guaranteed in every org and cannot satisfy

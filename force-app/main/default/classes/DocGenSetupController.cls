@@ -124,6 +124,7 @@ public with sharing class DocGenSetupController {
             FROM OrgWideEmailAddress
             WITH USER_MODE
             ORDER BY DisplayName
+            LIMIT 1000
         ]) {
             String label = String.isNotBlank(owa.DisplayName)
                 ? owa.DisplayName + ' <' + owa.Address + '>'
