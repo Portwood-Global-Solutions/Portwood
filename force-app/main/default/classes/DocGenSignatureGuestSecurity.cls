@@ -91,6 +91,13 @@ public with sharing class DocGenSignatureGuestSecurity {
     public static void lockSignerRequest(String token) {
         if (!isValidTokenShape(token) || lockedSignerTokens.contains(token))
             return;
+        // Same guard as every other guest signer read: system mode is required
+        // because the guest cannot see signer records, and the token is the
+        // capability. Only Signature_Request__c is read, to take the row lock.
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Signer__c.sObjectType,
+            new Set<String>{ 'Signature_Request__c', 'Secure_Token__c' }
+        );
         List<DocGen_Signer__c> signers = [
             SELECT Signature_Request__c
             FROM DocGen_Signer__c
