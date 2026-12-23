@@ -776,6 +776,19 @@ An existing PDF form is different from a PDF you merely want someone to sign. Fo
 8. Click **Save as New Version**.
 9. Generate a sample and inspect every mapped field.
 
+#### Map a radio group
+
+A radio group is a question where the reader picks one answer, such as a delivery route of **North** or **South**. **Fillable Fields** shows one row for each answer, with the same field name and a different **Checked Value**.
+
+Map the rows in one of two ways:
+
+- **One yes/no field per answer.** Map the **North** row to a checkbox field that is true for North, and the **South** row to one that is true for South. If more than one is true, the first row in the list wins.
+- **One field for the whole question.** Map every row to the same field, such as a **Route** picklist. The answer whose **Checked Value** matches the record's value is selected, so a record with **South** selects South. Upper and lower case don't matter.
+
+Rows you leave unmapped are cleared when another answer is chosen, so two answers are never selected at once. If no mapped answer applies, no answer is selected.
+
+**You are done when:** For a record of each kind, the generated PDF shows only the expected answer selected, and a program reading the form gets that answer as the field's value.
+
 #### Change a mapping later
 
 Edit labels or mappings under **Fillable Fields** and use **Save Mapping**. If you replace the PDF, save it as a new version so its body and mapping are prepared together.

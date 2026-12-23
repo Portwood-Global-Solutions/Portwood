@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- A radio group in a fillable PDF now shows the record's answer. That works whether each answer is mapped to its own yes/no field or all answers to one field such as a route name. Before, one answer could overwrite another, so the form's stored value and the selected circle disagreed, or no answer was selected at all. [Issue #652](https://github.com/Portwood-Global-Solutions/Portwood/issues/652)
+
+### Fixed
+
+- **Mapped PDF radio group kept a wrong group value (#652).** The PDF scanner lists a radio group as one row per option, each with its own checked value, and every row points at the group's parent field for the value. `DocGenAcroFormService.fillFromSavedSnapshot` wrote each row's value to that parent in turn, so the last row won. A record selecting the first option got `/V /Off` while its circle showed selected, and viewers that rebuild appearances from `/V` showed no option at all. Mapping every option to one text field selected nothing, because `buttonPdfValue` only read true/false. The new `resolveButtonGroupValues` settles each button group once, from all of its mapped rows. An option whose checked value matches the source value wins first; otherwise the first true row wins; otherwise the group is `Off`. The same value goes to the parent and to every option's appearance state, including options left unmapped, so two options are never selected together. Single checkboxes keep their behaviour, and also check when the source value matches their checked value.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
