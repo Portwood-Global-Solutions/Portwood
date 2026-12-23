@@ -453,19 +453,34 @@ public with sharing class DocGenSignatureSenderController {
         public Map<String, Object> resolve(Id templateId) {
             Map<String, Object> out = new Map<String, Object>();
             try {
+                // Guest-aware field checks, as on every other guest signing read: the
+                // verdict applies to internal users; guests reach this only with a
+                // template Id taken from their token-bound request.
+                DocGenFlsGuard.guestAssertAccessible(
+                    DocGen_Template_Version__c.sObjectType,
+                    new Set<String>{ 'Watermark_Image_CV_Id__c', 'Template__c', 'Is_Active__c' }
+                );
+                /* code-analyzer-suppress ApexFlsViolation */
                 List<DocGen_Template_Version__c> vs = [
                     SELECT Watermark_Image_CV_Id__c
                     FROM DocGen_Template_Version__c
                     WHERE Template__c = :templateId AND Is_Active__c = TRUE
+                    WITH SYSTEM_MODE
                     LIMIT 1
                 ];
                 if (vs.isEmpty() || String.isBlank(vs[0].Watermark_Image_CV_Id__c))
                     return null;
                 Id wmCvId = vs[0].Watermark_Image_CV_Id__c;
+                DocGenFlsGuard.guestAssertAccessible(
+                    ContentVersion.sObjectType,
+                    new Set<String>{ 'VersionData', 'FileExtension' }
+                );
+                /* code-analyzer-suppress ApexFlsViolation */
                 List<ContentVersion> cvs = [
                     SELECT VersionData, FileExtension
                     FROM ContentVersion
                     WHERE Id = :wmCvId
+                    WITH SYSTEM_MODE
                     LIMIT 1
                 ];
                 if (cvs.isEmpty())
@@ -1611,6 +1626,11 @@ public with sharing class DocGenSignatureSenderController {
         Boolean sendEmails,
         Integer expirationDays
     ) {
+        DocGenFlsGuard.assertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{ 'Name', 'Document_Title_Format__c' }
+        );
+        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template__c> tpls = [
             SELECT Id, Name, Document_Title_Format__c
             FROM DocGen_Template__c
