@@ -5149,6 +5149,18 @@
                                                                     options={signerFieldTypeOptions}
                                                                     onchange={handleSignerFieldTypeChange}
                                                                 ></lightning-combobox>
+                                                                <template if:true={row.isText}>
+                                                                    <lightning-combobox
+                                                                        class="slds-var-m-top_xx-small"
+                                                                        variant="label-hidden"
+                                                                        value={row.validation}
+                                                                        data-index={row.index}
+                                                                        options={signerFieldValidationOptions}
+                                                                        placeholder="Validation"
+                                                                        title="Check the format of the signer's answer"
+                                                                        onchange={handleSignerFieldValidationChange}
+                                                                    ></lightning-combobox>
+                                                                </template>
                                                             </td>
                                                             <td>
                                                                 <lightning-combobox

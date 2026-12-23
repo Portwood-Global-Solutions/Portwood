@@ -5633,13 +5633,27 @@ Ask a signer for a PO number, selected date, acknowledgement, or other informati
 
 1. Open the template editor and choose **Signer Inputs**.
 2. Click **Add Field**.
-3. Set the **Label** and **Type**: text, number, date, checkbox, or picklist. Supply choices for a picklist.
+3. Set the **Label** and **Type**: text, number, date, checkbox, or picklist. Supply choices for a picklist. For a text input, optionally choose a **Validation** format: email, phone, US Social Security number, US ZIP code, or website.
 4. Under **Signer**, choose who fills the input: a signer role found in the template's signature tags, or a position in the signing order. The default is **Signer 1**, the first signer.
 5. Choose **Required** if the signer must answer.
 6. Set the **Merge Tag Key** or keep the generated key, then copy the tag. Keys must be unique and use letters, numbers, and underscores.
 7. Choose **On Certificate** if the answer should appear on the completion certificate.
 8. To pre-fill the input from Salesforce and save the signer's answer back after signing, select a **Mapped Field** on the related record and enable **Write Back**.
 9. Save the intended version and test a practice signing request.
+
+#### Check the format of a text answer
+
+A text input with a **Validation** format accepts only answers in that format. The signer sees an error under the input and cannot continue until the answer matches, and Portwood checks the answer again when it is saved.
+
+| Validation                | Accepts                                                                  | Examples                                   |
+| ------------------------- | ------------------------------------------------------------------------ | ------------------------------------------ |
+| Email                     | One email address                                                        | `jo@example.com`                           |
+| Phone                     | 7 to 15 digits, with optional `+`, spaces, dots, dashes, and parentheses | `(415) 555-0123`, `+44 20 7946 0958`       |
+| US Social Security number | Nine digits, with or without dashes                                      | `123-45-6789`                              |
+| US ZIP code               | Five digits, or ZIP+4                                                    | `94105`, `94105-1234`                      |
+| Website                   | A domain name, with optional `http://` or `https://` and a path          | `example.com`, `https://example.com/apply` |
+
+The answer is kept as the signer typed it; Portwood does not reformat it. A blank answer skips the check, so combine **Validation** with **Required** when an answer must be given. The check confirms the format only. It does not confirm that the email address, phone number, or website exists.
 
 #### Assign inputs on multi-signer requests
 

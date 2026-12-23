@@ -23,7 +23,7 @@ String cfg =
     '{"formFields":[' +
     '{"key":"seller_po","label":"Seller PO","type":"text","required":true,' +
     '"fieldApiName":"Description","writeback":true,"signerRole":"Seller"},' +
-    '{"key":"buyer_site","label":"Buyer site","type":"text",' +
+    '{"key":"buyer_site","label":"Buyer site","type":"text","validation":"website",' +
     '"fieldApiName":"Website","writeback":true,"signerRole":"Buyer"},' +
     '{"key":"shared_note","label":"Note","type":"text"},' +
     '{"key":"unplaced_all","label":"Unplaced","type":"text","required":true,' +
@@ -141,6 +141,34 @@ if (buyerSite != null && !buyerSite.containsKey('value')) {
 } else {
     fail++;
     System.debug('BLANK RECORD FIELD LEFT FOR SIGNER: FAIL — ' + buyerSite);
+}
+
+// ===== 2b. #371 — a text input's Validation format reaches its signer =====
+// The rejection itself (an AuraHandledException) cannot be caught in anonymous
+// Apex; DocGenFieldWritebackServiceTest covers it. This proves the format is
+// served to the signing page and that a valid answer still saves.
+if (
+    buyerSite != null &&
+    buyerSite.get('validation') == 'website' &&
+    sellerPo != null &&
+    !sellerPo.containsKey('validation')
+) {
+    pass++;
+    System.debug('VALIDATION FORMAT SERVED TO SIGNER: PASS');
+} else {
+    fail++;
+    System.debug('VALIDATION FORMAT SERVED TO SIGNER: FAIL — ' + buyerSite + ' / ' + sellerPo);
+}
+Map<String, Object> validSite = DocGenFieldWritebackService.validateAndClean(
+    DocGenFieldWritebackService.parseConfig(cfg),
+    '{"seller_po":"PO-1","unplaced_all":"x","buyer_site":" https://buyer.example.com "}'
+);
+if (validSite.get('buyer_site') == 'https://buyer.example.com') {
+    pass++;
+    System.debug('VALID FORMATTED ANSWER ACCEPTED: PASS');
+} else {
+    fail++;
+    System.debug('VALID FORMATTED ANSWER ACCEPTED: FAIL — ' + validSite);
 }
 
 // ===== 3. Each answer comes from its owning signer only =====

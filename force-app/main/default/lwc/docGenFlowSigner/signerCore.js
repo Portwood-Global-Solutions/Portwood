@@ -458,10 +458,50 @@ export function formatPickedDate(iso) {
 }
 
 /**
+ * #371 — format checks a text input can require. Mirrors VALIDATION_PATTERNS in
+ * DocGenFieldWritebackService.cls (the authoritative check) and DocGenSignaturePdf.page.
+ */
+const FORMAT_RULES = {
+    email: {
+        re: /^[A-Za-z0-9._%+'-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,}$/,
+        message: 'Enter a valid email address.'
+    },
+    phone: {
+        re: /^\+?[0-9 ().-]+$/,
+        message: 'Enter a valid phone number.'
+    },
+    ssn: {
+        re: /^[0-9]{3}-?[0-9]{2}-?[0-9]{4}$/,
+        message: 'Enter a Social Security number as 123-45-6789.'
+    },
+    zip: {
+        re: /^[0-9]{5}(?:-[0-9]{4})?$/,
+        message: 'Enter a ZIP code as 12345 or 12345-6789.'
+    },
+    website: {
+        re: /^(?:https?:\/\/)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}(?::[0-9]{1,5})?(?:[/?#]\S*)?$/,
+        message: 'Enter a valid website address.'
+    }
+};
+
+/** The error for a non-blank text answer that fails its input's format check, else ''. */
+export function formatErrorFor(def, value) {
+    const rule = def && def.type !== 'checkbox' ? FORMAT_RULES[def.validation] : null;
+    if (!rule || !value) return '';
+    let ok = value.length <= 255 && rule.re.test(value);
+    if (ok && def.validation === 'phone') {
+        const digits = value.replace(/[^0-9]/g, '').length;
+        ok = digits >= 7 && digits <= 15;
+    }
+    return ok ? '' : rule.message;
+}
+
+/**
  * Validate signer form-field answers against the template's config (key,label,type,required,...).
- * Mirrors the signing page: required checks only (checkbox must be ticked; others non-empty after
- * trimming). Server-side validateAndClean still coerces and drops unknown keys. Text that the PDF
- * font cannot encode is refused here so the answer is never silently altered on the document.
+ * Mirrors the signing page: required checks (checkbox must be ticked; others non-empty after
+ * trimming) and, for text inputs, the #371 format check. Server-side validateAndClean repeats both,
+ * coerces, and drops unknown keys. Text that the PDF font cannot encode is refused here so the
+ * answer is never silently altered on the document.
  * Returns { valid, errors:{key:message}, values:{key:value} }.
  */
 export function validateFormValues(defs, values) {
@@ -480,8 +520,12 @@ export function validateFormValues(defs, values) {
             missing = !!d.required && !v;
         }
         clean[d.key] = v;
+        const formatError = missing || typeof v !== 'string' ? '' : formatErrorFor(d, v);
         if (missing) {
             errors[d.key] = 'This field is required.';
+            valid = false;
+        } else if (formatError) {
+            errors[d.key] = formatError;
             valid = false;
         } else if (typeof v === 'string' && v && !isWinAnsiSafe(v)) {
             errors[d.key] = "These characters can't be placed on the PDF.";
