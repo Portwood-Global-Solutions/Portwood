@@ -92,6 +92,7 @@
         <members>DocGenFontService</members>
         <members>DocGenFontTest</members>
         <members>DocGenFontTestData</members>
+        <members>DocGenFootnoteTest</members>
         <members>DocGenGettingStartedController</members>
         <members>DocGenGiantOfficeTest</members>
         <members>DocGenGiantQueryAssembler</members>

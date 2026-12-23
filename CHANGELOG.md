@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Footnotes and endnotes in a Word template now appear in the PDF. Each note's number follows its sentence, and the note text, with its tags filled in, is listed after the last paragraph. Before, the PDF dropped both, so a condition written as a footnote never reached the reader. [Issue #661](https://github.com/Portwood-Global-Solutions/Portwood/issues/661)
+
+### Fixed
+
+- **Word-to-PDF dropped footnotes and endnotes (#661).** Word keeps note text in `word/footnotes.xml` and `word/endnotes.xml`. No generation path read those parts, and `DocGenHtmlRenderer.processRun` had no case for `<w:footnoteReference>` or `<w:endnoteReference>`. So the PDF lost the reference number and the note, with no warning. The notes parts are now merged like headers and footers in every Word path: the full template file, the parts saved for fast PDF generation, both giant-query paths and the giant-query HTML snapshot. As a result, tags inside a note resolve in the Word output too. `combineXmlWithHeadersFooters` passes the parts to the renderer between `DOCGEN_FOOTNOTES` and `DOCGEN_ENDNOTES` markers. The renderer writes a superscript number at each reference, in reading order, using the section's `w:numFmt` or Word's defaults (decimal for footnotes, lower roman for endnotes). A `w:customMarkFollows` reference keeps the author's symbol. Flying Saucer has no area at the foot of each page, so the referenced notes are listed after the body under a short rule. Template versions saved before this fix lack the saved notes part. When the document references a note, the PDF path now reads the full template file instead, so those templates work without being saved again.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
