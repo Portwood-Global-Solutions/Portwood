@@ -6316,9 +6316,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
 
     /**
      * Returns PDF files attached to a record (for PDF merger).
-     * Each entry has a label (file title) and value (ContentVersion ID).
+     * Each entry has a label (file title), value (ContentVersion ID) and
+     * documentId (ContentDocument ID).
      * @param recordId The record ID to find attached PDFs for
-     * @return List of maps with 'label' (title) and 'value' (ContentVersion ID) keys
+     * @return List of maps with 'label' (title), 'value' (ContentVersion ID) and 'documentId' keys
      */
     @AuraEnabled
     public static List<Map<String, String>> getRecordPdfs(Id recordId) {
@@ -6339,7 +6340,11 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             result.add(
                 new Map<String, String>{
                     'label' => link.ContentDocument.Title + '.pdf',
-                    'value' => link.ContentDocument.LatestPublishedVersionId
+                    'value' => link.ContentDocument.LatestPublishedVersionId,
+                    // The file's stable id, unchanged across versions: lets the
+                    // runner swap a version picked earlier for the current one
+                    // just before it combines (#665).
+                    'documentId' => link.ContentDocumentId
                 }
             );
         }
