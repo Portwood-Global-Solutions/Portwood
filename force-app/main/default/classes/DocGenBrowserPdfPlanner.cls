@@ -85,7 +85,14 @@ public with sharing class DocGenBrowserPdfPlanner implements Queueable {
             }
             position += rows.size();
         }
-        // Planning rows are package-owned metadata. The selector above enforces caller sharing and FLS.
+        // Security review: SYSTEM_MODE is deliberate. DocGen_Browser_Pdf_Block__c is a
+        // package-internal planning record (master-detail child of DocGen_Job__c) that no
+        // permission set grants to users, so USER_MODE would fail for every caller.
+        // The user's own permissions are enforced where they matter: the source records
+        // are selected through a USER_MODE cursor (caller sharing and FLS), and creating
+        // the parent job is FLS-checked in DocGenBrowserPdf. Every field written here is
+        // server-derived (job Id, ordinals, counters, Ids from that USER_MODE selection);
+        // nothing comes from the client.
         Database.insert(blocks, AccessLevel.SYSTEM_MODE);
 
         if (position < total) {
