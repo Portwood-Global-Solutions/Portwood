@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- In **My Templates**, click a template's name to open it straight away. The list also fills the full width of the page at any window size or zoom, with no empty grey area on the right. [Issue #796](https://github.com/Portwood-Global-Solutions/Portwood/issues/796)
+
+### Changed
+
+- **Template name opens the template (#796).** In **Your Templates**, a click anywhere in a template's Name cell (or **Enter** on the name) opens the template's configuration on its **Settings** tab (the **Edit** action) directly, without the grid's selected-cell outline. Clicking any other cell does nothing, and the ▼ **Show actions** button at the end of each row keeps its full menu (View, Edit, Design, Clone, Export, Delete). **View** in that menu now also opens on the **Settings** tab instead of **Copy-Paste Tags**. Long names still wrap onto a second line.
+- **Template list fills its box (#796).** The columns stretch or shrink in proportion to the list's width, so the table reaches the right edge at every window size and browser zoom, and no empty grey band is left beside it when scrolling. A column width dragged by the user is kept and scales with the list, and Description takes the remaining space. Dragging Description itself narrower gives the freed space to the ▼ column; widening Description again returns the ▼ column to its normal 50px.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage

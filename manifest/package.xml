@@ -622,6 +622,8 @@
         <members>docGenSignatureSender</members>
         <members>docGenSignatureSettings</members>
         <members>docGenSnippetAssets</members>
+        <members>docGenTemplateDatatable</members>
+        <members>docGenTemplateNameCell</members>
         <members>docGenTemplateSignatureSender</members>
         <members>docGenTitleEditor</members>
         <members>docGenTreeBuilder</members>

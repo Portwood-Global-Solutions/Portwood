@@ -1,0 +1,41 @@
+:host {
+    /* Fill the cell: the datatable's clip-layout wrapper is max-width: 100%, so this
+       wide width is capped at exactly the cell width. */
+    display: block;
+    width: 100vw;
+    max-width: 100%;
+}
+
+/* The whole cell is the click target. It reads as a link and wraps a long name. */
+.name-button {
+    display: block;
+    width: 100%;
+    min-height: 1.25rem;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    /* The org's link colour, as the other links in Lightning use. */
+    color: var(--slds-g-color-accent-2, var(--lwc-brandTextLink, #0176d3));
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    user-select: text;
+}
+
+.name-button:hover {
+    color: var(--slds-g-color-accent-3, var(--lwc-brandTextLinkActive, #014486));
+    text-decoration: underline;
+}
+
+.name-button:focus {
+    outline: none;
+}
+
+.name-button:focus-visible {
+    outline: 2px solid var(--slds-g-color-accent-2, var(--lwc-brandTextLink, #0176d3));
+    outline-offset: 2px;
+    border-radius: 2px;
+}

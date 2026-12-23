@@ -1940,19 +1940,21 @@
                             <p class="slds-text-body_small slds-text-color_weak slds-var-m-bottom_x-small">
                                 {templateCountLabel}
                             </p>
-                            <div class="table-container">
-                                <lightning-datatable
+                            <div class="table-container template-table-container">
+                                <c-doc-gen-template-datatable
                                     key-field="Id"
                                     data={filteredTemplates}
                                     columns={columns}
                                     onrowaction={handleRowAction}
+                                    ontemplateopen={handleTemplateOpen}
+                                    onresize={handleTemplateColumnResize}
                                     sorted-by={templateSortedBy}
                                     sorted-direction={templateSortedDirection}
                                     onsort={handleTemplateSort}
                                     min-column-width="70"
                                     hide-checkbox-column
                                 >
-                                </lightning-datatable>
+                                </c-doc-gen-template-datatable>
                             </div>
                         </template>
                     </template>
