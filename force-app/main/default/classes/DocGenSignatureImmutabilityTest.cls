@@ -278,6 +278,56 @@ private class DocGenSignatureImmutabilityTest {
     }
 
     @IsTest
+    static void protectedFileOwnedByNonPortwoodUserCannotBeDeleted() {
+        // The file guard runs with the running user's sharing except for the
+        // protecting-request lookup. A user with no Portwood permission set who
+        // owns a signed file must still be blocked from deleting it.
+        User owner = new User(
+            ProfileId = [SELECT Id FROM Profile WHERE Name = 'Standard User' LIMIT 1]
+            .Id,
+            LastName = 'FileOwner',
+            Email = 'immut.owner@example.com',
+            Username = 'immut.owner.' + System.currentTimeMillis() + '@example.com',
+            Alias = 'immown',
+            TimeZoneSidKey = 'America/Los_Angeles',
+            LocaleSidKey = 'en_US',
+            EmailEncodingKey = 'UTF-8',
+            LanguageLocaleKey = 'en_US'
+        );
+        insert owner;
+
+        Id docId;
+        System.runAs(owner) {
+            ContentVersion cv = new ContentVersion(
+                Title = 'Owner Signed Agreement',
+                PathOnClient = 'owner-signed.pdf',
+                VersionData = Blob.valueOf('signed pdf bytes')
+            );
+            insert cv;
+            docId = [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :cv.Id].ContentDocumentId;
+        }
+        DocGen_Signature_Request__c req = createRequest();
+        update new DocGen_Signature_Request__c(
+            Id = req.Id,
+            Protected_Signed_Content_Document_Id__c = String.valueOf(docId)
+        );
+
+        Database.DeleteResult deleteResult;
+        Test.startTest();
+        System.runAs(owner) {
+            deleteResult = Database.delete(new ContentDocument(Id = docId), false);
+        }
+        Test.stopTest();
+
+        System.assertEquals(
+            false,
+            deleteResult.isSuccess(),
+            'A protected signed file must not be deleted by its owner'
+        );
+        System.assertEquals(1, [SELECT COUNT() FROM ContentDocument WHERE Id = :docId], 'The signed file must remain');
+    }
+
+    @IsTest
     static void protectedSignedFileBlocksDeleteEditAndNewVersion() {
         DocGen_Signature_Request__c req = createRequest();
         Id docId = protectSignedFile(req.Id);

@@ -1,4 +1,12 @@
-public without sharing class DocGenSignatureImmutability {
+/**
+ * Keeps signed documents tamper-evident: blocks audit deletes and protected
+ * audit field changes, locks sent and signed requests, and blocks editing,
+ * versioning or deleting the protected original and signed PDF files.
+ *
+ * The class runs with sharing. Only the two operations that must see records
+ * the running user may not share are in the inner Elevated class.
+ */
+public with sharing class DocGenSignatureImmutability {
     private static final String AUDIT_DELETE_LOCK_MESSAGE = 'Signature audit records cannot be deleted after creation.';
     private static final String AUDIT_HASH_LOCK_MESSAGE = 'Document Hash (SHA-256) cannot be changed after it is filled.';
     private static final String AUDIT_IP_LOCK_MESSAGE = 'IP Address cannot be changed after it is recorded.';
@@ -12,7 +20,7 @@ public without sharing class DocGenSignatureImmutability {
     public static List<Database.SaveResult> updateFinalAuditHashes(List<DocGen_Signature_Audit__c> audits) {
         internalHashFinalization = true;
         try {
-            return Database.update(audits, false, AccessLevel.SYSTEM_MODE);
+            return new Elevated().updateAudits(audits);
         } finally {
             internalHashFinalization = false;
         }
@@ -204,20 +212,45 @@ public without sharing class DocGenSignatureImmutability {
         for (Id docId : docIds) {
             docIdStrings.add(String.valueOf(docId));
         }
-        for (DocGen_Signature_Request__c req : [
-            SELECT Protected_Signed_Content_Document_Id__c, Original_Content_Document_Id__c
-            FROM DocGen_Signature_Request__c
-            WHERE
-                Protected_Signed_Content_Document_Id__c IN :docIdStrings
-                OR (Original_Content_Document_Id__c IN :docIdStrings
-                AND Status__c != 'Draft')
-            WITH SYSTEM_MODE
-        ]) {
+        for (DocGen_Signature_Request__c req : new Elevated().findProtectingRequests(docIdStrings)) {
             if (String.isNotBlank(req.Protected_Signed_Content_Document_Id__c))
                 protectedDocIds.add((Id) req.Protected_Signed_Content_Document_Id__c);
             if (String.isNotBlank(req.Original_Content_Document_Id__c))
                 protectedDocIds.add((Id) req.Original_Content_Document_Id__c);
         }
         return protectedDocIds;
+    }
+
+    /**
+     * The only code in this class that ignores record sharing.
+     *
+     * findProtectingRequests: the file triggers must find every signature
+     * request that protects a file, including requests the running user cannot
+     * see. Under sharing, a user who can reach a signed PDF but not its request
+     * could edit, version or delete the signed document. Reads two Id fields and
+     * returns them only to the trigger guard; nothing reaches the user.
+     *
+     * updateAudits: the signed-PDF job stamps the final SHA-256 onto audit
+     * records created during guest signing, which the running user may not
+     * share. Callers check Document_Hash_SHA256__c update access first
+     * (DocGenSignatureService), and blockAuditUpdates allows only the first
+     * fill of an empty hash with a valid SHA-256.
+     */
+    private without sharing class Elevated {
+        private List<DocGen_Signature_Request__c> findProtectingRequests(Set<String> docIdStrings) {
+            return [
+                SELECT Protected_Signed_Content_Document_Id__c, Original_Content_Document_Id__c
+                FROM DocGen_Signature_Request__c
+                WHERE
+                    Protected_Signed_Content_Document_Id__c IN :docIdStrings
+                    OR (Original_Content_Document_Id__c IN :docIdStrings
+                    AND Status__c != 'Draft')
+                WITH SYSTEM_MODE
+            ];
+        }
+
+        private List<Database.SaveResult> updateAudits(List<DocGen_Signature_Audit__c> audits) {
+            return Database.update(audits, false, AccessLevel.SYSTEM_MODE);
+        }
     }
 }
