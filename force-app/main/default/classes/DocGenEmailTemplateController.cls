@@ -206,9 +206,21 @@ public with sharing class DocGenEmailTemplateController {
         return rows;
     }
 
+    /**
+     * Editing email templates is an admin task. These endpoints publish files to a
+     * public link and send mail from the org-wide address, so a user who can only
+     * read templates (DocGen_User) must not reach them.
+     */
+    private static void assertEmailTemplateEditor() {
+        if (!Schema.sObjectType.DocGen_Email_Template__c.isUpdateable()) {
+            throw DocGenService.ahe('Only Portwood administrators can edit email templates.');
+        }
+    }
+
     /** Upserts a template from editor values. Returns the saved record Id. */
     @AuraEnabled
     public static Id saveTemplate(Map<String, Object> data) {
+        assertEmailTemplateEditor();
         String type = (String) data.get('type');
         if (String.isBlank(type) || !TYPE_LABELS.containsKey(type)) {
             throw new AuraHandledException('Unknown email template type.');
@@ -246,6 +258,7 @@ public with sharing class DocGenEmailTemplateController {
         rec.Brand__c = String.isBlank(brandIdStr) ? null : (Id) brandIdStr;
 
         Set<String> fields = new Set<String>{
+            'Name',
             'Type__c',
             'Subject__c',
             'Body_Html__c',
@@ -298,6 +311,7 @@ public with sharing class DocGenEmailTemplateController {
             return;
         }
         try {
+            DocGenFlsGuard.assertAccessible(DocGen_Asset__c.sObjectType, new Set<String>{ 'Asset_Key__c' });
             /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
             for (DocGen_Asset__c a : [
                 SELECT Id
@@ -332,6 +346,7 @@ public with sharing class DocGenEmailTemplateController {
      */
     @AuraEnabled
     public static String resolveAssetPublicUrl(Id assetId) {
+        assertEmailTemplateEditor();
         if (assetId == null) {
             throw DocGenService.ahe('An asset Id is required.');
         }
@@ -448,6 +463,7 @@ public with sharing class DocGenEmailTemplateController {
     /** Renders a preview from unsaved editor values using realistic sample tokens. */
     @AuraEnabled
     public static DocGenEmailTemplateService.RenderedEmail renderPreview(Map<String, Object> data) {
+        assertEmailTemplateEditor();
         // Editor session is admin — publish any newly-typed {%asset:} references
         // so the preview (and the eventual sends) can resolve them.
         ensureAssetDeliveriesForBody((String) data.get('bodyHtml'));
@@ -463,6 +479,7 @@ public with sharing class DocGenEmailTemplateController {
     /** Sends a test email of the unsaved editor values to the given address via the OWA. */
     @AuraEnabled
     public static void sendTest(Map<String, Object> data, String toAddress) {
+        assertEmailTemplateEditor();
         if (String.isBlank(toAddress)) {
             throw new AuraHandledException('Enter a recipient email address for the test.');
         }

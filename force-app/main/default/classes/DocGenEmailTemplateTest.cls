@@ -809,7 +809,77 @@ private class DocGenEmailTemplateTest {
         );
         System.assert(r.htmlBody.contains('#123ABC'), 'guest render must carry the BRAND color into the chrome');
     }
+    // ---- Security review: editor endpoints are admin-only ----
+    @IsTest
+    static void controller_editorEndpointsRefuseNonAdmin() {
+        // A DocGen_User can read email templates but not edit them. They must not be
+        // able to send mail from the org-wide address or publish asset files.
+        User reader = buildDocGenUser();
+        Id someAsset = DocGen_Asset__c.sObjectType.getDescribe().getKeyPrefix() + '000000000001';
+        Map<String, Object> data = new Map<String, Object>{
+            'type' => DocGenEmailTemplateService.TYPE_PIN,
+            'subject' => 'Hi',
+            'bodyHtml' => '<p>{%asset:logo-test}</p>'
+        };
+        String expected = 'Only Portwood administrators can edit email templates.';
+        List<String> messages = new List<String>();
+
+        Test.startTest();
+        System.runAs(reader) {
+            try {
+                DocGenEmailTemplateController.sendTest(data, 'someone@example.com');
+            } catch (AuraHandledException e) {
+                messages.add(e.getMessage());
+            }
+            try {
+                DocGenEmailTemplateController.resolveAssetPublicUrl(someAsset);
+            } catch (AuraHandledException e) {
+                messages.add(e.getMessage());
+            }
+            try {
+                DocGenEmailTemplateController.renderPreview(data);
+            } catch (AuraHandledException e) {
+                messages.add(e.getMessage());
+            }
+            try {
+                DocGenEmailTemplateController.saveTemplate(data);
+            } catch (AuraHandledException e) {
+                messages.add(e.getMessage());
+            }
+        }
+        Test.stopTest();
+
+        System.assertEquals(
+            new List<String>{ expected, expected, expected, expected },
+            messages,
+            'sendTest, resolveAssetPublicUrl, renderPreview and saveTemplate must all refuse a non-admin'
+        );
+    }
+
     // ---- helpers ----
+    /** A Standard User with only the DocGen_User permission set (read-only on email templates). */
+    private static User buildDocGenUser() {
+        Profile p = [SELECT Id FROM Profile WHERE Name = 'Standard User' LIMIT 1];
+        User u = new User(
+            Alias = 'dgetusr',
+            Email = 'docgen.et.user@example.com',
+            EmailEncodingKey = 'UTF-8',
+            LastName = 'EmailTplReader',
+            LanguageLocaleKey = 'en_US',
+            LocaleSidKey = 'en_US',
+            ProfileId = p.Id,
+            TimeZoneSidKey = 'America/Los_Angeles',
+            UserName = 'docgen.et.user_' + System.currentTimeMillis() + '@example.com'
+        );
+        insert u;
+        insert new PermissionSetAssignment(
+            AssigneeId = u.Id,
+            PermissionSetId = [SELECT Id FROM PermissionSet WHERE Name = 'DocGen_User' LIMIT 1]
+            .Id
+        );
+        return u;
+    }
+
     /**
      * An active Site Guest user for true guest-context assertions, or null when
      * the org has no Site (some package-build orgs) — callers then fall back to
