@@ -4359,6 +4359,19 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         ];
     }
 
+    // #371 — optional format check for Text inputs, enforced on the signing page and
+    // again on the server (DocGenFieldWritebackService.formatError).
+    get signerFieldValidationOptions() {
+        return [
+            { label: 'Any text', value: '' },
+            { label: 'Email', value: 'email' },
+            { label: 'Phone', value: 'phone' },
+            { label: 'US Social Security number', value: 'ssn' },
+            { label: 'US ZIP code', value: 'zip' },
+            { label: 'Website', value: 'website' }
+        ];
+    }
+
     // Capture-or-writeback field pickers, keyed off the edit template object.
     get signerFieldMappedOptions() {
         return [
@@ -4388,6 +4401,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             mergeTag: row.mergeTag || this._buildSignerMergeTag(row.key),
             choicesText: Array.isArray(row.choices) ? row.choices.join(', ') : row.choices || '',
             isPicklist: (row.type || 'text') === 'picklist',
+            isText: (row.type || 'text') === 'text',
+            validation: row.validation || '',
             fieldOptions: row.writeback ? this.signerFieldWritebackOptions : this.signerFieldMappedOptions,
             assignee: this._signerAssigneeValue(row),
             assigneeOptions: this._signerAssigneeOptions(row),
@@ -4509,7 +4524,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                         choices: Array.isArray(f.choices) ? f.choices : [],
                         listOnCertificate: !!f.listOnCertificate,
                         signerRole: f.signerRole || '',
-                        signerOrder: Number(f.signerOrder) > 0 ? Number(f.signerOrder) : null
+                        signerOrder: Number(f.signerOrder) > 0 ? Number(f.signerOrder) : null,
+                        validation: f.validation || ''
                     }));
                 }
             } catch (e) {
@@ -4535,7 +4551,9 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             choices: Array.isArray(f.choices) ? f.choices : [],
             listOnCertificate: !!f.listOnCertificate,
             signerRole: f.signerRole || '',
-            signerOrder: Number(f.signerOrder) > 0 ? Number(f.signerOrder) : null
+            signerOrder: Number(f.signerOrder) > 0 ? Number(f.signerOrder) : null,
+            // #371 — only Text inputs carry a format check.
+            validation: (f.type || 'text') === 'text' && f.validation ? f.validation : ''
         }));
         this.editFormFieldsConfig = JSON.stringify({ formFields: serialized });
     }
@@ -4690,6 +4708,12 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     handleSignerFieldTypeChange(event) {
         this._updateSignerFieldRow(Number(event.currentTarget.dataset.index), {
             type: event.detail ? event.detail.value : event.target.value
+        });
+    }
+
+    handleSignerFieldValidationChange(event) {
+        this._updateSignerFieldRow(Number(event.currentTarget.dataset.index), {
+            validation: (event.detail ? event.detail.value : event.target.value) || ''
         });
     }
 

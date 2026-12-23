@@ -212,6 +212,105 @@ private class DocGenFieldWritebackServiceTest {
         System.assert(badDate, 'invalid date throws');
     }
 
+    // =========================================================================
+    // #371 — format validation on text inputs
+    // =========================================================================
+
+    private static DocGenFieldWritebackService.FormFieldDef textDef(String validation) {
+        return DocGenFieldWritebackService.parseConfig(
+            '{"formFields":[{"key":"k","label":"Answer","type":"text","validation":"' + validation + '"}]}'
+        )[0];
+    }
+
+    private static void assertFormat(String validation, List<String> good, List<String> bad) {
+        DocGenFieldWritebackService.FormFieldDef def = textDef(validation);
+        System.assertEquals(validation, def.validation, 'validation parsed');
+        for (String v : good) {
+            System.assertEquals(
+                null,
+                DocGenFieldWritebackService.formatError(def, v),
+                validation + ' should accept "' + v + '"'
+            );
+        }
+        for (String v : bad) {
+            System.assertNotEquals(
+                null,
+                DocGenFieldWritebackService.formatError(def, v),
+                validation + ' should reject "' + v + '"'
+            );
+        }
+    }
+
+    @IsTest
+    static void formatError_eachValidation_acceptsValidRejectsInvalid() {
+        Test.startTest();
+        assertFormat(
+            'email',
+            new List<String>{ 'jo@example.com', 'first.last+tag@sub.example.co.uk', ' o\'neil@test.io ' },
+            new List<String>{ 'not-an-email', 'a@b', '@example.com', 'jo@@example.com', 'jo @example.com' }
+        );
+        assertFormat(
+            'phone',
+            new List<String>{ '(415) 555-0123', '+44 20 7946 0958', '415.555.0123', '5550123' },
+            new List<String>{ 'call me maybe', '12345', '+1 415 555 0123 4567 89', '555-CALL' }
+        );
+        assertFormat(
+            'ssn',
+            new List<String>{ '123-45-6789', '123456789' },
+            new List<String>{ '12', '123-456-789', '123-45-678a' }
+        );
+        assertFormat(
+            'zip',
+            new List<String>{ '94105', '94105-1234' },
+            new List<String>{ 'hello', '9410', '94105-12', 'SW1A 1AA' }
+        );
+        assertFormat(
+            'website',
+            new List<String>{ 'example.com', 'www.example.com', 'https://example.com/path?q=1', 'http://a.co:8080' },
+            new List<String>{ 'no website here', 'example', 'http://', 'ftp://example.com' }
+        );
+        Test.stopTest();
+    }
+
+    @IsTest
+    static void parseConfig_validation_onlyForTextAndKnownValues() {
+        List<DocGenFieldWritebackService.FormFieldDef> defs = DocGenFieldWritebackService.parseConfig(
+            '{"formFields":[' +
+                '{"key":"a","type":"text","validation":"EMAIL"},' +
+                '{"key":"b","type":"number","validation":"email"},' +
+                '{"key":"c","type":"text","validation":"iban"},' +
+                '{"key":"d","type":"text"}]}'
+        );
+        System.assertEquals('email', defs[0].validation, 'case-insensitive');
+        System.assertEquals(null, defs[1].validation, 'non-text types never carry a format check');
+        System.assertEquals(null, defs[2].validation, 'unknown validation ignored');
+        System.assertEquals(null, defs[3].validation, 'no validation by default');
+
+        List<Object> pub = DocGenFieldWritebackService.publicFormFields(defs, null);
+        System.assertEquals('email', ((Map<String, Object>) pub[0]).get('validation'), 'signing page receives it');
+        System.assert(!((Map<String, Object>) pub[3]).containsKey('validation'), 'omitted when none');
+    }
+
+    @IsTest
+    static void validateAndClean_formatValidation_throwsOnInvalid_allowsBlankOptional() {
+        List<DocGenFieldWritebackService.FormFieldDef> defs = DocGenFieldWritebackService.parseConfig(
+            '{"formFields":[{"key":"email","label":"Email","type":"text","validation":"email"}]}'
+        );
+        Boolean threw = false;
+        Test.startTest();
+        try {
+            DocGenFieldWritebackService.validateAndClean(defs, '{"email":"not-an-email"}');
+        } catch (AuraHandledException e) {
+            threw = true;
+        }
+        Map<String, Object> ok = DocGenFieldWritebackService.validateAndClean(defs, '{"email":" jo@example.com "}');
+        Map<String, Object> blank = DocGenFieldWritebackService.validateAndClean(defs, '{"email":""}');
+        Test.stopTest();
+        System.assert(threw, 'an invalid email is refused');
+        System.assertEquals('jo@example.com', ok.get('email'), 'a valid email is kept, trimmed');
+        System.assertEquals(null, blank.get('email'), 'a blank optional answer skips the format check');
+    }
+
     @IsTest
     static void validateAndClean_noConfig_returnsNull() {
         Test.startTest();

@@ -115,6 +115,26 @@ check('formValues: text the PDF cannot encode is refused up front', !v.valid && 
 v = core.validateFormValues(defs, { po: 'ok', ack: 'true' });
 check('formValues: the string "true" counts as a ticked checkbox', v.valid && v.values.ack === true);
 check('formValues: an optional blank field is fine', core.validateFormValues(defs, { po: 'x', ack: true, note: '' }).valid);
+// #371 — format checks on text inputs; must agree with DocGenFieldWritebackService.formatError.
+{
+    const formats = {
+        email: [['jo@example.com', 'first.last+tag@sub.example.co.uk'], ['not-an-email', 'a@b', 'jo @example.com']],
+        phone: [['(415) 555-0123', '+44 20 7946 0958', '5550123'], ['call me maybe', '12345', '+1 415 555 0123 4567 89']],
+        ssn: [['123-45-6789', '123456789'], ['12', '123-456-789']],
+        zip: [['94105', '94105-1234'], ['hello', '94105-12']],
+        website: [['example.com', 'https://example.com/path?q=1'], ['no website here', 'ftp://example.com']]
+    };
+    for (const [validation, [good, bad]] of Object.entries(formats)) {
+        const d = [{ key: 'k', type: 'text', validation }];
+        good.forEach((g) => check('format ' + validation + ' accepts ' + g, core.validateFormValues(d, { k: g }).valid));
+        bad.forEach((b) => check('format ' + validation + ' rejects ' + b, !core.validateFormValues(d, { k: b }).valid));
+    }
+    const optional = [{ key: 'k', type: 'text', validation: 'email' }];
+    check('format: a blank optional answer skips the check', core.validateFormValues(optional, { k: '' }).valid);
+    v = core.validateFormValues([{ key: 'k', type: 'text', validation: 'email', required: true }], { k: '' });
+    check('format: a blank required answer reports required, not format', v.errors.k === 'This field is required.');
+    check('format: no validation accepts anything', core.validateFormValues([{ key: 'k', type: 'text' }], { k: 'not-an-email' }).valid);
+}
 eq('formFieldNeedles', core.formFieldNeedles(defs).slice(0, 2), ['@@FF-po@@', '@@FF-ack@@']);
 eq('formFieldDisplay: checkbox yes/no', [core.formFieldDisplay(defs[1], true), core.formFieldDisplay(defs[1], false), core.formFieldDisplay(defs[0], 'x')], ['Yes', 'No', 'x']);
 

@@ -160,6 +160,69 @@ global without sharing class DocGenFieldWritebackService { // NOPMD AvoidGlobalM
         // stamp and the record writeback each have one unambiguous answer.
         public String signerRole;
         public Integer signerOrder;
+        // #371 — optional format check for a text input: email | phone | ssn | zip |
+        // website. Null for no check, and always null for non-text types.
+        public String validation;
+    }
+
+    // #371 — format checks a text signer input can require. The signing pages
+    // (DocGenSignaturePdf.page, docGenFlowSigner/signerCore.js) mirror these
+    // patterns for inline errors; this server check is the one that holds.
+    private static final Map<String, Pattern> VALIDATION_PATTERNS = new Map<String, Pattern>{
+        'email' => Pattern.compile(
+            '^[A-Za-z0-9._%+\'-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\\.[A-Za-z]{2,}$'
+        ),
+        // Digits with optional leading +, spaces, dots, dashes and parentheses;
+        // the 7–15 digit count is checked separately.
+        'phone' => Pattern.compile('^\\+?[0-9 ().-]+$'),
+        'ssn' => Pattern.compile('^[0-9]{3}-?[0-9]{2}-?[0-9]{4}$'),
+        'zip' => Pattern.compile('^[0-9]{5}(?:-[0-9]{4})?$'),
+        'website' => Pattern.compile(
+            '^(?:https?://)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.)+[A-Za-z]{2,}(?::[0-9]{1,5})?(?:[/?#][^\\s]*)?$'
+        )
+    };
+
+    private static final Map<String, String> VALIDATION_NOUNS = new Map<String, String>{
+        'email' => 'an email address',
+        'phone' => 'a phone number',
+        'ssn' => 'a Social Security number (123-45-6789)',
+        'zip' => 'a ZIP code (12345 or 12345-6789)',
+        'website' => 'a website address'
+    };
+
+    /**
+     * #371 — null when the value passes the input's format check (or the input has
+     * none), else the message to show the signer. Blank values pass: whether an
+     * answer is needed at all is the Required setting's job.
+     */
+    @TestVisible
+    private static String formatError(FormFieldDef def, String value) {
+        if (def == null || String.isBlank(def.validation) || String.isBlank(value)) {
+            return null;
+        }
+        Pattern p = VALIDATION_PATTERNS.get(def.validation);
+        if (p == null) {
+            return null;
+        }
+        String v = value.trim();
+        Boolean ok = v.length() <= 255 && p.matcher(v).matches();
+        if (ok && def.validation == 'phone') {
+            Integer digits = v.replaceAll('[^0-9]', '').length();
+            ok = digits >= 7 && digits <= 15;
+        }
+        if (ok) {
+            return null;
+        }
+        String fieldLabel = String.isNotBlank(def.label) ? def.label : def.key;
+        return 'Please enter ' + VALIDATION_NOUNS.get(def.validation) + ' for: ' + fieldLabel + '.';
+    }
+
+    private static String normalizeValidation(String validation, String type) {
+        if (type != 'text' || String.isBlank(validation)) {
+            return null;
+        }
+        String v = validation.trim().toLowerCase();
+        return VALIDATION_PATTERNS.containsKey(v) ? v : null;
     }
 
     /**
@@ -228,6 +291,7 @@ global without sharing class DocGenFieldWritebackService { // NOPMD AvoidGlobalM
             String role = stringVal(row.get('signerRole'));
             def.signerRole = String.isBlank(role) ? null : role.trim();
             def.signerOrder = intVal(row.get('signerOrder'));
+            def.validation = normalizeValidation(stringVal(row.get('validation')), def.type);
             Object choicesRaw = row.get('choices');
             if (choicesRaw instanceof List<Object>) {
                 for (Object c : (List<Object>) choicesRaw) {
@@ -274,6 +338,9 @@ global without sharing class DocGenFieldWritebackService { // NOPMD AvoidGlobalM
                 'choices' => def.choices,
                 'listOnCertificate' => def.listOnCertificate
             };
+            if (def.validation != null) {
+                pub.put('validation', def.validation);
+            }
             if (prefill != null && prefill.get(def.key) != null) {
                 pub.put('value', prefill.get(def.key));
             }
@@ -626,6 +693,10 @@ global without sharing class DocGenFieldWritebackService { // NOPMD AvoidGlobalM
             if (def.required && isEmpty) {
                 String fieldLabel = String.isNotBlank(def.label) ? def.label : def.key;
                 throw new AuraHandledException('Please complete the required field: ' + fieldLabel + '.');
+            }
+            String formatMessage = isEmpty ? null : formatError(def, String.valueOf(coerced));
+            if (formatMessage != null) {
+                throw new AuraHandledException(formatMessage);
             }
             clean.put(def.key, coerced);
         }
