@@ -15,10 +15,11 @@
  * it just before saving (verifyConsentText), and when the audit record is
  * written. The audit never takes the text from the browser.
  *
- * Without sharing: called from the guest signing pages, where the template must
- * be readable through the token-bound lookup (see DocGenSignatureGuestSecurity).
+ * With sharing: this class reads no records. The template's text is passed in by
+ * the signing controller, which loads it through its own token-bound lookup
+ * (see DocGenSignatureGuestSecurity); the org default is custom metadata.
  */
-public without sharing class DocGenSignerConsent {
+public with sharing class DocGenSignerConsent {
     /** DeveloperName of the one custom metadata record Portwood reads. */
     public static final String ORG_DEFAULT_RECORD = 'Org_Default';
 
@@ -43,11 +44,6 @@ public without sharing class DocGenSignerConsent {
             return orgText;
         }
         return builtInText();
-    }
-
-    /** Resolves the text for a template Id (null = no template). */
-    public static String resolveForTemplate(Id templateId) {
-        return resolveText(templateText(templateId));
     }
 
     /** Portwood's built-in sentence, in the running user's language. */
@@ -80,28 +76,6 @@ public without sharing class DocGenSignerConsent {
             orgDefaultCache = rows.isEmpty() ? null : rows[0].Consent_Text__c;
         }
         return orgDefaultCache;
-    }
-
-    /** The template's own text, or null (no template, or none set). */
-    public static String templateText(Id templateId) {
-        if (templateId == null) {
-            return null;
-        }
-        // Advisory: a field added in an upgrade must never break signing for users
-        // who get Portwood access through their own permission sets (#534).
-        DocGenFlsGuard.advisoryAssertAccessible(
-            DocGen_Template__c.sObjectType,
-            new Set<String>{ 'Signer_Consent_Text__c' }
-        );
-        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-        List<DocGen_Template__c> rows = [
-            SELECT Signer_Consent_Text__c
-            FROM DocGen_Template__c
-            WHERE Id = :templateId
-            WITH SYSTEM_MODE
-            LIMIT 1
-        ]; // NOPMD ApexCRUDViolation - token-gated signer-facing config read
-        return rows.isEmpty() ? null : rows[0].Signer_Consent_Text__c;
     }
 
     /**
