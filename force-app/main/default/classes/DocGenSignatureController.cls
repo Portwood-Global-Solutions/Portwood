@@ -4145,6 +4145,15 @@ public without sharing class DocGenSignatureController {
     private static void rejectPreparedLegacySave(String token) {
         if (!DocGenSignatureGuestSecurity.isValidTokenShape(token))
             return;
+        // Same guest-aware field check as every other token-bound signer read.
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Signer__c.sObjectType,
+            new Set<String>{ 'Secure_Token__c', 'Signature_Request__c' }
+        );
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Signature_Request__c.sObjectType,
+            new Set<String>{ 'Original_Document_CV_Id__c' }
+        );
         if (
             [
                 SELECT COUNT()
@@ -4160,6 +4169,17 @@ public without sharing class DocGenSignatureController {
         if (!DocGenSignatureGuestSecurity.isValidTokenShape(token))
             throw new AuraHandledException('Invalid security token.');
         DocGenSignatureGuestSecurity.assertSignerReadable(token);
+        // Same guest-aware field check as every other token-bound signer read;
+        // also covers the earlier-signer count below.
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Signer__c.sObjectType,
+            new Set<String>{ 'Signature_Request__c', 'Status__c', 'Sort_Order__c', 'CreatedDate', 'Secure_Token__c' }
+        );
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Signature_Request__c.sObjectType,
+            new Set<String>{ 'Original_Document_CV_Id__c', 'Status__c', 'Expires_At__c' }
+        );
+        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signer__c> people = [
             SELECT
                 Id,

@@ -64,6 +64,14 @@ private class DocGenSignatureTests {
         ];
     }
 
+    private static Integer queuedJobCount() {
+        return [SELECT COUNT() FROM AsyncApexJob WHERE JobType = 'Queueable'];
+    }
+
+    private static String requestStatus(Id requestId) {
+        return [SELECT Status__c FROM DocGen_Signature_Request__c WHERE Id = :requestId].Status__c;
+    }
+
     private static DocGen_Signature_Request__c getTestRequest() {
         return [SELECT Id, Status__c, Secure_Token__c FROM DocGen_Signature_Request__c LIMIT 1];
     }
@@ -4836,13 +4844,21 @@ private class DocGenSignatureTests {
         s.Signature_Reminder_Enabled__c = true;
         s.Signature_Reminder_Hours__c = 1;
         upsert s;
+        // Make the just-created pending signer due for its first reminder.
+        DocGenSignatureReminderSchedulable.testThresholdOverride = System.now().addDays(1);
 
         Test.startTest();
         DocGenSignatureReminderSchedulable scheduler = new DocGenSignatureReminderSchedulable();
         scheduler.execute(null);
         Test.stopTest();
 
-        // Just verify it runs without error — actual email delivery not testable
+        DocGen_Signer__c after = [
+            SELECT Reminders_Sent__c, Reminder_Sent_At__c
+            FROM DocGen_Signer__c
+            WHERE Id = :getTestSigner().Id
+        ];
+        System.assertEquals(1, after.Reminders_Sent__c, 'A due pending signer should be reminded once');
+        System.assertNotEquals(null, after.Reminder_Sent_At__c, 'The reminder time should be recorded');
     }
 
     @isTest
@@ -4850,12 +4866,24 @@ private class DocGenSignatureTests {
         DocGen_Settings__c s = DocGen_Settings__c.getOrgDefaults();
         s.Signature_Reminder_Enabled__c = false;
         upsert s;
+        // The signer would be due; only the disabled switch should stop the reminder.
+        DocGenSignatureReminderSchedulable.testThresholdOverride = System.now().addDays(1);
 
         Test.startTest();
         DocGenSignatureReminderSchedulable scheduler = new DocGenSignatureReminderSchedulable();
         scheduler.execute(null);
         Test.stopTest();
-        // Should exit immediately without errors
+
+        DocGen_Signer__c after = [
+            SELECT Reminders_Sent__c, Reminder_Sent_At__c
+            FROM DocGen_Signer__c
+            WHERE Id = :getTestSigner().Id
+        ];
+        System.assert(
+            after.Reminders_Sent__c == null || after.Reminders_Sent__c == 0,
+            'Disabled reminders must not remind anyone'
+        );
+        System.assertEquals(null, after.Reminder_Sent_At__c, 'Disabled reminders must not record a reminder');
     }
 
     @isTest
@@ -4901,6 +4929,7 @@ private class DocGenSignatureTests {
         ];
         // Status will show either "Sent" or "not sent — no OWA" depending on test org config
         // Either way, the field should not be null (proves updateEmailStatus was called)
+        System.assert(String.isNotBlank(updated.Email_Status__c), 'The send outcome should be recorded on the request');
     }
 
     @isTest
@@ -5385,7 +5414,8 @@ private class DocGenSignatureTests {
         evt.Request_Id__c = req.Id;
         EventBus.publish(evt);
         Test.stopTest();
-        // Exercises the trigger path — PDF generation happens in Queueable
+        // Every signer has signed, so the trigger hands the document to the finalize job.
+        System.assertEquals(1, queuedJobCount(), 'All-signed should queue the signed-PDF job');
     }
 
     @isTest
@@ -5429,6 +5459,8 @@ private class DocGenSignatureTests {
         evt.Request_Id__c = req.Id;
         EventBus.publish(evt);
         Test.stopTest();
+        System.assertEquals(0, queuedJobCount(), 'A signer is still pending, so nothing should be finalized');
+        System.assertEquals(req.Status__c, requestStatus(req.Id), 'The request status should not change');
     }
 
     @isTest
@@ -5445,6 +5477,8 @@ private class DocGenSignatureTests {
         evt.Request_Id__c = req.Id;
         EventBus.publish(evt);
         Test.stopTest();
+        System.assertEquals(0, queuedJobCount(), 'A declined request must not be finalized');
+        System.assertEquals('Declined', requestStatus(req.Id), 'The request should stay Declined');
     }
 
     @isTest
@@ -6037,6 +6071,8 @@ private class DocGenSignatureTests {
         EventBus.publish(evt);
         Test.stopTest();
         // Exercises lines 72-80: remaining > 0, lastSignedSigner != null → sendSignerCompletedNotification
+        System.assertEquals(0, queuedJobCount(), 'A signer is still pending, so nothing should be finalized');
+        System.assertEquals('In Progress', requestStatus(req.Id), 'The request should stay In Progress');
     }
 
     @isTest
@@ -6076,6 +6112,18 @@ private class DocGenSignatureTests {
         EventBus.publish(evt);
         Test.stopTest();
         // Exercises lines 83-110: sequential signing path with nextPendingSigner
+        DocGen_Signature_Request__c after = [
+            SELECT Status__c, Email_Status__c
+            FROM DocGen_Signature_Request__c
+            WHERE Id = :req.Id
+        ];
+        System.assertEquals(0, queuedJobCount(), 'The next signer has not signed, so nothing should be finalized');
+        System.assertEquals('In Progress', after.Status__c, 'The request should stay In Progress');
+        // The trigger reached the next-signer send: its outcome (sent, or why not) is recorded.
+        System.assert(
+            String.isNotBlank(after.Email_Status__c),
+            'The next-signer email outcome should be recorded on the request'
+        );
     }
 
     @isTest
@@ -6094,6 +6142,8 @@ private class DocGenSignatureTests {
         EventBus.publish(evt);
         Test.stopTest();
         // Exercises lines 49-56: decline notification path
+        System.assertEquals(0, queuedJobCount(), 'A declined request must not be finalized');
+        System.assertEquals('Declined', requestStatus(req.Id), 'The request should stay Declined');
     }
 
     @isTest
@@ -6114,6 +6164,7 @@ private class DocGenSignatureTests {
         EventBus.publish(evt);
         Test.stopTest();
         // Exercises lines 58-71: all signed, enqueue PDF + all-signed notification
+        System.assertEquals(1, queuedJobCount(), 'All-signed should queue the template signed-PDF job');
     }
 
     @isTest
@@ -6144,6 +6195,8 @@ private class DocGenSignatureTests {
         EventBus.publish(evt);
         Test.stopTest();
         // Exercises line 43-44: Viewed status counts as remaining (not Signed, not Pending)
+        System.assertEquals(0, queuedJobCount(), 'A Viewed signer still has to sign, so nothing should be finalized');
+        System.assertEquals('In Progress', requestStatus(req.Id), 'The request should stay In Progress');
     }
 
     // =========================================================================
