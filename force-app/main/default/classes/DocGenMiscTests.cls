@@ -11498,6 +11498,157 @@ private class DocGenMiscTests {
         System.assert(!result.contains('{#') && !result.contains('{/'), 'No leaked loop tags: ' + result);
     }
 
+    /** @description #653 dispatch sheet: one repeating row, serialized with or without the x: prefix. */
+    private static String dispatchSheetXml(Boolean prefixed) {
+        String body =
+            '<sheetData>' +
+            '<row r="1"><c r="A1" t="inlineStr"><is><t>Name</t></is></c></row>' +
+            '<row r="2"><c r="A2" t="inlineStr"><is><t>{#Contacts}{LastName}</t></is></c>' +
+            '<c r="B2" t="inlineStr"><is><t>{Department}</t></is></c>' +
+            '<c r="C2" t="inlineStr"><is><t>{Title}{/Contacts}</t></is></c></row>' +
+            '<row r="3"><c r="A3" t="inlineStr"><is><t>Signed off by</t></is></c></row>' +
+            '</sheetData></worksheet>';
+        String ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+        String head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+        if (!prefixed) {
+            return head + '<worksheet xmlns="' + ns + '">' + body;
+        }
+        return head +
+            '<x:worksheet xmlns:x="' +
+            ns +
+            '">' +
+            body.replace('</', '\u0001').replace('<', '<x:').replace('\u0001', '</x:');
+    }
+
+    @IsTest
+    static void testExcelPrefixedWorksheetLoopRowsKeepRecordsTogether() {
+        // #653: with <x:row>/<x:c> the loop row was never found, so the body repeated
+        // inside one row and duplicate B2/C2 cells paired Baker with Diaz's data.
+        Map<String, Object> data = excelLoopData(
+            new List<Map<String, Object>>{
+                new Map<String, Object>{ 'LastName' => 'Baker', 'Department' => 'Parts', 'Title' => 'Bay 1' },
+                new Map<String, Object>{ 'LastName' => 'Chan', 'Department' => 'Packing', 'Title' => 'Bay 2' },
+                new Map<String, Object>{ 'LastName' => 'Diaz', 'Department' => 'Shipping', 'Title' => 'Bay 3' }
+            }
+        );
+        String control = DocGenService.renumberExcelRows(
+            DocGenService.processXmlForTest(
+                DocGenService.normalizeSpreadsheetmlPrefix(dispatchSheetXml(false)),
+                data,
+                'Excel'
+            )
+        );
+        String prefixed = DocGenService.renumberExcelRows(
+            DocGenService.processXmlForTest(
+                DocGenService.normalizeSpreadsheetmlPrefix(dispatchSheetXml(true)),
+                data,
+                'Excel'
+            )
+        );
+
+        System.assertEquals(
+            control.substring(control.indexOf('<sheetData>')),
+            prefixed.substring(prefixed.indexOf('<sheetData>')),
+            'Both namespace forms must produce the same rows'
+        );
+        System.assertEquals(5, prefixed.countMatches('<row '), 'Header, one row per contact, sign-off: ' + prefixed);
+        System.assertEquals(1, prefixed.countMatches('r="B2"'), 'No duplicate cells in one row: ' + prefixed);
+        System.assert(
+            prefixed.contains(
+                '<row r="4"><c r="A4" t="inlineStr"><is><t>Diaz</t></is></c>' +
+                    '<c r="B4" t="inlineStr"><is><t>Shipping</t></is></c>' +
+                    '<c r="C4" t="inlineStr"><is><t>Bay 3</t></is></c></row>'
+            ),
+            'Diaz keeps his own team and bay: ' + prefixed
+        );
+        System.assert(prefixed.contains('<row r="5"><c r="A5"'), 'Sign-off row moves below the loop: ' + prefixed);
+        System.assertEquals(null, parseXmlError(prefixed), 'Normalized sheet must stay well-formed: ' + prefixed);
+    }
+
+    @IsTest
+    static void testNormalizeSpreadsheetmlPrefixLeavesOtherShapesUntouched() {
+        String ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+        String plain = dispatchSheetXml(false);
+        System.assertEquals(plain, DocGenService.normalizeSpreadsheetmlPrefix(plain), 'Default namespace unchanged');
+        String bare = '<worksheet><sheetData/></worksheet>';
+        System.assertEquals(bare, DocGenService.normalizeSpreadsheetmlPrefix(bare), 'Undeclared namespace unchanged');
+        String otherNs = '<x:worksheet xmlns:x="urn:other"><x:sheetData/></x:worksheet>';
+        System.assertEquals(otherNs, DocGenService.normalizeSpreadsheetmlPrefix(otherNs), 'Foreign prefix unchanged');
+        String withDefault = '<x:worksheet xmlns:x="' + ns + '" xmlns="urn:other"><x:sheetData/></x:worksheet>';
+        System.assertEquals(
+            withDefault,
+            DocGenService.normalizeSpreadsheetmlPrefix(withDefault),
+            'A declared default namespace is never overridden'
+        );
+        System.assertEquals(null, DocGenService.normalizeSpreadsheetmlPrefix(null), 'Null passes through');
+
+        String sst =
+            '<?xml version="1.0"?><!-- c --><x:sst xmlns:x="' +
+            ns +
+            '"><x:si><x:t>{Name}</x:t></x:si></x:sst>';
+        System.assertEquals(
+            '<?xml version="1.0"?><!-- c --><sst xmlns="' + ns + '" xmlns:x="' + ns + '"><si><t>{Name}</t></si></sst>',
+            DocGenService.normalizeSpreadsheetmlPrefix(sst),
+            'Prefixed shared strings normalize after a declaration and comment'
+        );
+    }
+
+    @IsTest
+    static void testExcelPrefixedWorkbookGeneratesOneRowPerContact() {
+        // #653 end to end: prefixed shared strings + prefixed worksheet, real Contacts.
+        DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+        tpl.Type__c = 'Excel';
+        tpl.Query_Config__c = 'Name, (SELECT LastName, Department, Title FROM Contacts ORDER BY LastName)';
+        Database.update(tpl, AccessLevel.SYSTEM_MODE);
+        Account acc = new Account(Name = 'Dispatch 653');
+        insert acc;
+        insert new List<Contact>{
+            new Contact(AccountId = acc.Id, LastName = 'Baker', Department = 'Parts', Title = 'Bay 1'),
+            new Contact(AccountId = acc.Id, LastName = 'Chan', Department = 'Packing', Title = 'Bay 2'),
+            new Contact(AccountId = acc.Id, LastName = 'Diaz', Department = 'Shipping', Title = 'Bay 3')
+        };
+
+        String sharedStringsXml =
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+            '<x:sst xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="3">' +
+            '<x:si><x:t>{#Contacts}{LastName}</x:t></x:si>' +
+            '<x:si><x:t>{Department}</x:t></x:si>' +
+            '<x:si><x:t>{Title}{/Contacts}</x:t></x:si>' +
+            '</x:sst>';
+        String sheetXml =
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+            '<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:sheetData>' +
+            '<x:row r="2"><x:c r="A2" t="s"><x:v>0</x:v></x:c><x:c r="B2" t="s"><x:v>1</x:v></x:c>' +
+            '<x:c r="C2" t="s"><x:v>2</x:v></x:c></x:row>' +
+            '</x:sheetData></x:worksheet>';
+        ContentVersion cv = new ContentVersion(
+            Title = 'ExcelPrefixed',
+            PathOnClient = 'ExcelPrefixed.xlsx',
+            VersionData = buildTestXlsx(sharedStringsXml, sheetXml)
+        );
+        insert cv;
+        Id conDocId = [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :cv.Id].ContentDocumentId;
+        insert new ContentDocumentLink(LinkedEntityId = tpl.Id, ContentDocumentId = conDocId, ShareType = 'V');
+
+        Test.startTest();
+        Map<String, Object> result = DocGenService.processDocument(tpl.Id, acc.Id);
+        Test.stopTest();
+
+        String outSheet = new Compression.ZipReader((Blob) result.get('blob'))
+            .extract('xl/worksheets/sheet1.xml')
+            .toString();
+        System.assertEquals(null, parseXmlError(outSheet), 'Generated sheet must be well-formed: ' + outSheet);
+        System.assertEquals(3, outSheet.countMatches('<row '), 'One row per contact: ' + outSheet);
+        System.assert(
+            outSheet.contains('<t>Baker</t>') &&
+                outSheet.indexOf('<t>Parts</t>') < outSheet.indexOf('<t>Chan</t>') &&
+                outSheet.indexOf('<t>Packing</t>') < outSheet.indexOf('<t>Diaz</t>'),
+            'Each contact keeps its own team: ' + outSheet
+        );
+        System.assert(outSheet.contains('<c r="C4"'), 'Third contact lands on row 4: ' + outSheet);
+        System.assert(!outSheet.contains('{#') && !outSheet.contains('{/'), 'No leaked loop tags: ' + outSheet);
+    }
+
     @IsTest
     static void testExcelRowLoopRenumberPreservesAuthoredGaps() {
         // Rows after the loop shift down by the inserted count, but authored blank
@@ -12183,6 +12334,115 @@ private class DocGenMiscTests {
             chart.contains('<c:f>\'Bob\'\'s Sheet\'!$B$2:$B$3</c:f></c:numRef>'),
             'Series covers both lines and the stale cache is dropped: ' + chart
         );
+        String table = out.extract('xl/tables/table1.xml').toString();
+        System.assert(table.contains('ref="A1:B3"><autoFilter ref="A1:B3"/>'), 'Table covers both lines: ' + table);
+        String sheet = out.extract('xl/worksheets/sheet1.xml').toString();
+        System.assert(sheet.contains('<c r="B4"><f>SUM(B2:B3)</f></c>'), 'Total covers both lines: ' + sheet);
+    }
+
+    @IsTest
+    static void testExcelPrefixedWorkbookMovesPrintAreaTablesAndCalc() {
+        // #653: workbook.xml and table parts written with the x: prefix kept the
+        // print area and table on the template rows and never got fullCalcOnLoad.
+        DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+        tpl.Type__c = 'Excel';
+        tpl.Query_Config__c = 'Name, (SELECT Name, Amount FROM Opportunities ORDER BY Name)';
+        Database.update(tpl, AccessLevel.SYSTEM_MODE);
+        Account acc = TestDataFactory.getTestAccount();
+        delete [SELECT Id FROM Opportunity WHERE AccountId = :acc.Id];
+        insert new List<Opportunity>{
+            new Opportunity(
+                Name = 'T1',
+                AccountId = acc.Id,
+                Amount = 1,
+                StageName = 'Prospecting',
+                CloseDate = Date.today()
+            ),
+            new Opportunity(
+                Name = 'T2',
+                AccountId = acc.Id,
+                Amount = 2,
+                StageName = 'Prospecting',
+                CloseDate = Date.today()
+            )
+        };
+        String ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+        String rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
+        String rNs = ' xmlns:r="' + rel.removeEnd('/') + '"';
+        Compression.ZipWriter zw = new Compression.ZipWriter();
+        zw.addEntry(
+            '[Content_Types].xml',
+            Blob.valueOf('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+        );
+        zw.addEntry(
+            'xl/_rels/workbook.xml.rels',
+            Blob.valueOf(
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+                    '<Relationship Id="rId1" Type="' +
+                    rel +
+                    'worksheet" Target="worksheets/sheet1.xml"/></Relationships>'
+            )
+        );
+        zw.addEntry(
+            'xl/workbook.xml',
+            Blob.valueOf(
+                '<x:workbook xmlns:x="' +
+                    ns +
+                    '"' +
+                    rNs +
+                    '><x:sheets><x:sheet name="Lines" sheetId="1" r:id="rId1"/></x:sheets>' +
+                    '<x:definedNames><x:definedName name="_xlnm.Print_Area" localSheetId="0">Lines!$A$1:$B$3</x:definedName>' +
+                    '</x:definedNames><x:calcPr calcId="191029"/></x:workbook>'
+            )
+        );
+        zw.addEntry(
+            'xl/worksheets/sheet1.xml',
+            Blob.valueOf(
+                '<x:worksheet xmlns:x="' +
+                    ns +
+                    '"' +
+                    rNs +
+                    '><x:sheetData>' +
+                    '<x:row r="1"><x:c r="A1" t="inlineStr"><x:is><x:t>Name</x:t></x:is></x:c></x:row>' +
+                    '<x:row r="2"><x:c r="A2" t="inlineStr"><x:is><x:t>{#Opportunities}{Name}</x:t></x:is></x:c>' +
+                    '<x:c r="B2" t="inlineStr"><x:is><x:t>{Amount}{/Opportunities}</x:t></x:is></x:c></x:row>' +
+                    '<x:row r="3"><x:c r="B3"><x:f>SUM(B2)</x:f></x:c></x:row>' +
+                    '</x:sheetData><x:tableParts count="1"><x:tablePart r:id="rId1"/></x:tableParts></x:worksheet>'
+            )
+        );
+        zw.addEntry(
+            'xl/worksheets/_rels/sheet1.xml.rels',
+            Blob.valueOf(
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+                    '<Relationship Id="rId1" Type="' +
+                    rel +
+                    'table" Target="../tables/table1.xml"/></Relationships>'
+            )
+        );
+        zw.addEntry(
+            'xl/tables/table1.xml',
+            Blob.valueOf(
+                '<x:table xmlns:x="' + ns + '" id="1" name="Lines" ref="A1:B2"><x:autoFilter ref="A1:B2"/></x:table>'
+            )
+        );
+        ContentVersion cv = new ContentVersion(
+            Title = 'ExcelPrefixedRanges',
+            PathOnClient = 'ExcelPrefixedRanges.xlsx',
+            VersionData = zw.getArchive()
+        );
+        insert cv;
+        Id conDocId = [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :cv.Id].ContentDocumentId;
+        insert new ContentDocumentLink(LinkedEntityId = tpl.Id, ContentDocumentId = conDocId, ShareType = 'V');
+
+        Test.startTest();
+        Map<String, Object> result = DocGenService.processDocument(tpl.Id, acc.Id);
+        Test.stopTest();
+
+        Compression.ZipReader out = new Compression.ZipReader((Blob) result.get('blob'));
+        String workbook = out.extract('xl/workbook.xml').toString();
+        System.assert(workbook.contains('>Lines!$A$1:$B$4</definedName>'), 'Print area grows: ' + workbook);
+        System.assert(workbook.contains('<calcPr fullCalcOnLoad="1"'), 'Excel recalculates on open: ' + workbook);
+        System.assertEquals(null, parseXmlError(workbook), 'Workbook stays well-formed: ' + workbook);
         String table = out.extract('xl/tables/table1.xml').toString();
         System.assert(table.contains('ref="A1:B3"><autoFilter ref="A1:B3"/>'), 'Table covers both lines: ' + table);
         String sheet = out.extract('xl/worksheets/sheet1.xml').toString();

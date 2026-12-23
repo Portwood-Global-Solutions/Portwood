@@ -979,7 +979,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
 
                 // Excel: capture shared strings table (not merged, just stored)
                 if (templateType == 'Excel' && name == 'xl/sharedStrings.xml') {
-                    excelSharedStringsXml = xml;
+                    excelSharedStringsXml = normalizeSpreadsheetmlPrefix(xml);
                     mr.passthroughEntries.put(name, content); // keep original in ZIP
                     continue;
                 }
@@ -1029,6 +1029,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             try {
                 for (String sheetName : pendingExcelSheets.keySet()) {
                     String xml = pendingExcelSheets.get(sheetName);
+                    // #653: every worksheet scanner matches unprefixed <row>/<c>/<sheetData>.
+                    xml = normalizeSpreadsheetmlPrefix(xml);
                     xml = inlineSharedStrings(xml, sharedStrings);
                     xml = captureGiantOfficeLoop(xml, sheetName, 'row');
                     currentEntryName = sheetName;
@@ -1067,6 +1069,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             } finally {
                 excelDateStyleIndexes = null;
             }
+            // #653: the workbook and table scanners below match unprefixed tags too.
+            normalizeExcelWorkbookPrefixes(mr);
             // Defined names (print area) and tables follow loop-expanded sheets.
             if (!movedSheets.isEmpty()) {
                 remapExcelWorkbookRanges(mr, movedSheets);
@@ -6710,6 +6714,112 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     // ---------------------------------------------------------------------------
     // Excel Shared String Inlining
     // ---------------------------------------------------------------------------
+
+    private static final String SPREADSHEETML_MAIN_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+
+    /**
+     * #653: rewrites a SpreadsheetML part (worksheet, shared strings, workbook,
+     * table) whose root binds the
+     * SpreadsheetML namespace to a prefix (<x:worksheet xmlns:x="...main">, as the
+     * Open XML SDK writes it) to the equivalent default-namespace form. The row
+     * auto-expand, shared-string inlining, renumbering and giant-loop capture all
+     * match unprefixed tags, so a prefixed loop row was never found: the loop body
+     * repeated inside one row and duplicate cells mixed records together.
+     *
+     * Unprefixed parts, the normal case, are returned untouched. Anything unusual
+     * (prefix bound more than once, or a default namespace already declared in the
+     * part) is also returned untouched rather than risk moving elements into the
+     * wrong namespace. The prefix declaration stays on the root, so any attribute
+     * that still uses it remains bound.
+     */
+    @TestVisible
+    private static String normalizeSpreadsheetmlPrefix(String xml) {
+        if (String.isBlank(xml)) {
+            return xml;
+        }
+        // Root element: the first tag that is not an XML declaration, processing
+        // instruction or comment.
+        Integer rootStart = xml.indexOf('<');
+        while (rootStart != -1 && rootStart + 1 < xml.length()) {
+            String marker = xml.substring(rootStart + 1, rootStart + 2);
+            if (marker != '?' && marker != '!') {
+                break;
+            }
+            Integer skipEnd = xml.substring(rootStart, Math.min(rootStart + 4, xml.length())) == '<!--'
+                ? xml.indexOf('-->', rootStart)
+                : xml.indexOf('>', rootStart);
+            if (skipEnd == -1) {
+                return xml;
+            }
+            rootStart = xml.indexOf('<', skipEnd + 1);
+        }
+        if (rootStart == -1) {
+            return xml;
+        }
+        Integer rootTagEnd = xml.indexOf('>', rootStart);
+        if (rootTagEnd == -1) {
+            return xml;
+        }
+        String rootTag = xml.substring(rootStart, rootTagEnd + 1);
+        Integer nameEnd = 1;
+        while (nameEnd < rootTag.length() && !' \t\r\n/>'.contains(rootTag.substring(nameEnd, nameEnd + 1))) {
+            nameEnd++;
+        }
+        String rootName = rootTag.substring(1, nameEnd);
+        Integer colon = rootName.indexOf(':');
+        if (colon <= 0) {
+            return xml;
+        }
+        String prefix = rootName.substring(0, colon);
+        String declaration = 'xmlns:' + prefix + '=';
+        Boolean boundToMain =
+            rootTag.contains(declaration + '"' + SPREADSHEETML_MAIN_NS + '"') ||
+            rootTag.contains(declaration + '\'' + SPREADSHEETML_MAIN_NS + '\'');
+        if (!boundToMain || xml.countMatches(declaration) != 1 || xml.contains('xmlns=')) {
+            return xml;
+        }
+        String rest = xml.substring(rootStart + 1 + rootName.length())
+            .replace('</' + prefix + ':', '</')
+            .replace('<' + prefix + ':', '<');
+        return xml.substring(0, rootStart) +
+            '<' +
+            rootName.substring(colon + 1) +
+            ' xmlns="' +
+            SPREADSHEETML_MAIN_NS +
+            '"' +
+            rest;
+    }
+
+    /**
+     * #653: applies normalizeSpreadsheetmlPrefix to the workbook-level parts the
+     * Excel pass rewrites after the merge: xl/workbook.xml (sheet names, defined
+     * names such as the print area, calcPr) and the table parts. Left prefixed,
+     * their scanners find nothing and the print area, tables and fullCalcOnLoad
+     * silently stay on the template rows. Only a part the helper actually
+     * rewrote is put back, so unprefixed workbooks are not re-encoded.
+     */
+    private static void normalizeExcelWorkbookPrefixes(MergeResult mr) {
+        if (mr == null || mr.passthroughEntries == null) {
+            return;
+        }
+        for (String path : new List<String>(mr.passthroughEntries.keySet())) {
+            Boolean isWorkbookPart =
+                path == 'xl/workbook.xml' || (path.startsWith('xl/tables/') && path.endsWith('.xml'));
+            if (!isWorkbookPart) {
+                continue;
+            }
+            Blob part = mr.passthroughEntries.get(path);
+            if (part == null) {
+                continue;
+            }
+            String xml = part.toString();
+            String normalized = normalizeSpreadsheetmlPrefix(xml);
+            // equals, not !=: Apex string != ignores case.
+            if (!normalized.equals(xml)) {
+                mr.passthroughEntries.put(path, Blob.valueOf(normalized));
+            }
+        }
+    }
 
     /**
      * Parses xl/sharedStrings.xml and returns an ordered list of string values.
