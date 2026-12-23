@@ -20,7 +20,8 @@ Use the Portwood app to build and maintain documents. Use a Salesforce record to
 
 - **Create New** starts a template.
 - **Your Templates** lists saved templates. Use **Search Templates** to find one.
-- A row's **Show actions** menu includes **View**, **Edit**, **Design**, **Clone**, **Export**, and **Delete**.
+- Click a template's name to open its configuration on the **Settings** tab (the same as **Edit**).
+- A row's **Show actions** menu includes **View**, **Edit**, **Design**, **Clone**, **Export**, and **Delete**. **View** and **Edit** both open the configuration on the **Settings** tab.
 - **Design** opens the appropriate editor. **Edit** opens the template's configuration.
 
 ![Your Templates lists saved examples with type, format, base object, and status](docs/images/userguide/v3.60/template-library.png)

@@ -193,6 +193,7 @@ import VER_OUTPUT_FORMAT_FIELD from '@salesforce/schema/DocGen_Template_Version_
 import VER_DOCUMENT_TITLE_FORMAT_FIELD from '@salesforce/schema/DocGen_Template_Version__c.Document_Title_Format__c';
 import VER_HEADER_HTML_FIELD from '@salesforce/schema/DocGen_Template_Version__c.Header_Html__c';
 import VER_FOOTER_HTML_FIELD from '@salesforce/schema/DocGen_Template_Version__c.Footer_Html__c';
+import { templateColumnWidths, draggedColumn } from './templateColumnLayout';
 
 // Field API name map — resolves namespace automatically
 // #236 — every Type__c picklist value this build knows about, mapped to the release
@@ -332,9 +333,27 @@ const F = {
     VerFooterHtml: VER_FOOTER_HTML_FIELD.fieldApiName
 };
 
+// #796 — template list column widths (see templateColumnLayout.js).
+// Matches min-column-width on the template datatable.
+const TEMPLATE_MIN_COLUMN_WIDTH = 70;
+// Description's share of the width; the other columns' shares are their initialWidth.
+const TEMPLATE_DESCRIPTION_WIDTH = 200;
+// Width of the ▼ action column, which keeps the same width at every table width.
+const TEMPLATE_ACTION_COLUMN_WIDTH = 50;
+
 const COLUMNS = [
     { label: 'Category', fieldName: F.Category, sortable: true, initialWidth: 130 },
-    { label: 'Name', fieldName: 'Name', sortable: true, wrapText: true, initialWidth: 220 },
+    // #796 — the whole Name cell opens the template on its Settings tab (the Edit action); see
+    // docGenTemplateDatatable and handleTemplateOpen.
+    {
+        label: 'Name',
+        fieldName: 'Name',
+        type: 'templateName',
+        sortable: true,
+        initialWidth: 220,
+        hideDefaultActions: true,
+        typeAttributes: { rowId: { fieldName: 'Id' } }
+    },
     { label: 'Type', fieldName: F.Type, sortable: true, initialWidth: 90 },
     { label: 'Format', fieldName: F.OutputFormat, sortable: true, initialWidth: 95 },
     { label: 'Base Object', fieldName: 'displayBaseObject', sortable: true, initialWidth: 150 },
@@ -370,6 +389,7 @@ const COLUMNS = [
     { label: 'Description', fieldName: F.Desc, wrapText: true },
     {
         type: 'action',
+        fixedWidth: TEMPLATE_ACTION_COLUMN_WIDTH,
         typeAttributes: {
             rowActions: [
                 { label: 'View', name: 'view' },
@@ -1674,6 +1694,110 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         this.templateSortedDirection = event.detail.sortDirection;
     }
 
+    // #796 — a click (or Enter) on a template's name opens it on the Settings tab, as the
+    // ▼ menu's Edit does.
+    handleTemplateOpen(event) {
+        const rowId = event.detail && event.detail.rowId;
+        const row = (this.templates || []).find((template) => template.Id === rowId);
+        if (row) {
+            this.handleRowAction({ detail: { action: { name: 'edit' }, row } });
+        }
+    }
+
+    // #796 — the template list follows the width of its box (see templateColumnLayout.js).
+    // A ResizeObserver on the box re-fits the columns when the window, the zoom or the
+    // layout changes; a column the user drags keeps its new width.
+    handleTemplateColumnResize(event) {
+        const { columnWidths, isUserTriggered } = event.detail || {};
+        if (!isUserTriggered || !Array.isArray(columnWidths) || columnWidths.length !== COLUMNS.length) {
+            return;
+        }
+        const dragged = draggedColumn(COLUMNS, this._templateAppliedWidths || [], columnWidths);
+        const previous = this._templateUserLayout;
+        this._templateUserLayout = {
+            widths: [...columnWidths],
+            at: this._templateBoxWidth(),
+            // A drag that changed nothing (Description already at its narrowest) keeps
+            // the earlier choice.
+            fillSet: dragged >= 0 ? COLUMNS[dragged].fieldName === F.Desc : Boolean(previous && previous.fillSet)
+        };
+        // Always re-apply: when the fitted widths work out the same as before, the
+        // datatable has still drawn the dragged width and has to be told the fitted one.
+        this._fitTemplateColumns(true);
+    }
+
+    _observeTemplateTable() {
+        const box = this.template.querySelector('.template-table-container');
+        if (box === this._templateTableBox) {
+            return;
+        }
+        this._disconnectTemplateTable();
+        this._templateTableBox = box;
+        this._templateTableWidth = 0;
+        if (!box) {
+            return;
+        }
+        if (typeof ResizeObserver === 'function') {
+            this._templateTableObserver = new ResizeObserver(() => this._scheduleTemplateFit());
+            this._templateTableObserver.observe(box);
+        }
+        this._fitTemplateColumns();
+    }
+
+    _disconnectTemplateTable() {
+        if (this._templateTableObserver) {
+            this._templateTableObserver.disconnect();
+            this._templateTableObserver = null;
+        }
+        clearTimeout(this._templateFitTimer);
+        this._templateFitTimer = null;
+        this._templateTableBox = null;
+    }
+
+    // Re-fit once the size has stopped changing for a moment, so a burst of changes (a
+    // zoom step, a scrollbar appearing) does one re-fit rather than many. A timer, not
+    // requestAnimationFrame: a frame that never runs (background tab) cannot leave the
+    // re-fit stuck (see handleCanvasMouseMove).
+    _scheduleTemplateFit() {
+        clearTimeout(this._templateFitTimer);
+        // eslint-disable-next-line @lwc/lwc/no-async-operation
+        this._templateFitTimer = setTimeout(() => {
+            this._templateFitTimer = null;
+            this._fitTemplateColumns();
+        }, 50);
+    }
+
+    _templateBoxWidth() {
+        const box = this._templateTableBox;
+        // The box border takes 2px; a hidden tab measures 0 and is fitted once shown.
+        return box ? Math.floor(box.clientWidth) - 2 : 0;
+    }
+
+    _fitTemplateColumns(force = false) {
+        const available = this._templateBoxWidth();
+        // A change of a pixel or two (rounding, a scrollbar settling) is ignored, so
+        // the columns cannot keep re-fitting each other.
+        if (available <= 0 || (!force && Math.abs(available - this._templateTableWidth) <= 2)) {
+            return;
+        }
+        this._templateTableWidth = available;
+        const widths = templateColumnWidths(COLUMNS, F.Desc, available, this._templateUserLayout, {
+            minWidth: TEMPLATE_MIN_COLUMN_WIDTH,
+            fillWidth: TEMPLATE_DESCRIPTION_WIDTH
+        });
+        const applied = this._templateAppliedWidths || [];
+        const changed = widths.some((width, index) => width !== applied[index]);
+        if (changed || force) {
+            this._templateAppliedWidths = widths;
+            // The ▼ column's width is its fixedWidth; every other column's is its initialWidth.
+            this.columns = COLUMNS.map((column, index) =>
+                column.fixedWidth
+                    ? { ...column, fixedWidth: widths[index] }
+                    : { ...column, initialWidth: widths[index] }
+            );
+        }
+    }
+
     get hasNoTemplates() {
         return this._samplesChecked && (this.templates || []).length === 0;
     }
@@ -1786,6 +1910,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
 
     disconnectedCallback() {
         this._isConnected = false;
+        this._disconnectTemplateTable();
         this._stopRecordMode();
         this._cancelOverlayClear();
         if (this._selListenerAdded) {
@@ -1985,6 +2110,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         if (this.isRecordVariant) {
             this._afterRecordRender();
         }
+        this._observeTemplateTable();
         // Floating chrome is position: fixed in viewport coordinates, so it can only
         // be placed once the element exists and has been laid out.
         if (this.selectionBubble) {
@@ -6286,7 +6412,8 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
                 );
             }
         } else if (actionName === 'view') {
-            this.openEditModal(row, 'tags');
+            // #796 — View opens on the Settings tab, as a click on the template's name does.
+            this.openEditModal(row, 'details');
         } else if (actionName === 'clone') {
             this.handleCloneTemplate(row);
         } else if (actionName === 'export') {

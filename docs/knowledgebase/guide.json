@@ -239,8 +239,8 @@
             "related": ["choose-format", "template-versions"],
             "aliases": ["13-admin-settings", "13-admin--settings", "131-the-command-hub"],
             "review": {
-                "version": "3.60.0",
-                "date": "2026-10-24",
+                "version": "3.68.0",
+                "date": "2026-12-23",
                 "method": "org-and-source"
             }
         },
