@@ -4800,6 +4800,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         Integer chunkIndex,
         String chunk
     ) {
+        assertPdfTemplateAuthor();
         if (templateId == null) {
             throw new DocGenException('Template ID is required.');
         }
@@ -4834,6 +4835,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         String fileName,
         List<Id> chunkVersionIds
     ) {
+        assertPdfTemplateAuthor();
         if (templateId == null || versionId == null) {
             throw new DocGenException('Template and version are required.');
         }
@@ -4841,6 +4843,18 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             throw new DocGenException('Prepared PDF chunks are required.');
         }
         return System.enqueueJob(new DocGenPdfPreparedBodyQueueable(templateId, versionId, fileName, chunkVersionIds));
+    }
+
+    /**
+     * Saving a prepared fillable-PDF body writes files onto the template and
+     * repoints its version, so only users who can edit templates may start it.
+     * Without this a read-only user's job would fail at the version update,
+     * after the uploaded chunks and the joined PDF were already saved.
+     */
+    private static void assertPdfTemplateAuthor() {
+        if (!Schema.sObjectType.DocGen_Template__c.isUpdateable()) {
+            throw DocGenService.ahe('Only Portwood template authors can save PDF templates.');
+        }
     }
 
     @AuraEnabled(cacheable=false)

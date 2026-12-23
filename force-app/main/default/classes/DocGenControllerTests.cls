@@ -152,6 +152,58 @@ private class DocGenControllerTests {
         );
     }
 
+    @IsTest
+    static void testPreparedPdfBodySaveDeniedForNonAuthor() {
+        // Saving a prepared fillable-PDF body writes files onto the template and
+        // repoints its version. A DocGen_User must be refused before anything is written.
+        DocGen_Template__c tpl = TestDataFactory.getTestTemplate();
+        DocGen_Template_Version__c ver = TestDataFactory.getTestTemplateVersion();
+        User u = buildLowPrivUser();
+        insert new PermissionSetAssignment(
+            AssigneeId = u.Id,
+            PermissionSetId = [SELECT Id FROM PermissionSet WHERE Name = 'DocGen_User' LIMIT 1]
+            .Id
+        );
+        Integer filesBefore = [SELECT COUNT() FROM ContentDocumentLink WHERE LinkedEntityId = :tpl.Id];
+        Id fakeChunkId = ContentVersion.sObjectType.getDescribe().getKeyPrefix() + '000000000001';
+
+        Test.startTest();
+        String chunkMessage;
+        String finalizeMessage;
+        System.runAs(u) {
+            try {
+                DocGenController.savePdfAcroFormPreparedBodyChunk(tpl.Id, 'key', 0, 'JVBERi0=');
+            } catch (AuraHandledException e) {
+                chunkMessage = e.getMessage();
+            }
+            try {
+                DocGenController.finalizePdfAcroFormPreparedBody(
+                    tpl.Id,
+                    ver.Id,
+                    'form.pdf',
+                    new List<Id>{ fakeChunkId }
+                );
+            } catch (AuraHandledException e) {
+                finalizeMessage = e.getMessage();
+            }
+        }
+        Test.stopTest();
+
+        String expected = 'Only Portwood template authors can save PDF templates.';
+        System.assertEquals(expected, chunkMessage, 'Chunk upload must refuse a non-author');
+        System.assertEquals(expected, finalizeMessage, 'Finalize must refuse a non-author');
+        System.assertEquals(
+            filesBefore,
+            [SELECT COUNT() FROM ContentDocumentLink WHERE LinkedEntityId = :tpl.Id],
+            'No file may be attached to the template for a refused caller'
+        );
+        System.assertEquals(
+            0,
+            [SELECT COUNT() FROM AsyncApexJob WHERE ApexClass.Name = 'DocGenPdfPreparedBodyQueueable'],
+            'No prepared-body job may be queued for a refused caller'
+        );
+    }
+
     // -----------------------------------------------------------------------
     // getAllTemplates
     // -----------------------------------------------------------------------
