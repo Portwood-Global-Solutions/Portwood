@@ -102,18 +102,34 @@
 }
 
 .pdf-acroform-mapping__header {
-    align-items: center;
+    align-items: flex-start;
     background: #f9fafb;
     border-bottom: 1px solid #d8dde6;
     display: flex;
+    gap: var(--slds-g-spacing-4, 1rem);
     justify-content: space-between;
     padding: var(--slds-g-spacing-3, 0.75rem);
+}
+
+/* The description beside the actions can be long. Let it take the remaining width
+   and wrap, instead of squeezing the buttons until their labels break onto two lines. */
+.pdf-acroform-mapping__header > .slds-media {
+    flex: 1 1 auto;
+    min-width: 0;
 }
 
 .pdf-acroform-mapping__actions {
     align-items: center;
     display: flex;
+    flex: 0 0 auto;
     gap: 0.5rem;
+    white-space: nowrap;
+}
+
+/* lightning-button's inner <button> sets white-space: normal itself, so the
+   container's nowrap is not enough (same fix as .dg-designer-toolbar__actions). */
+.pdf-acroform-mapping__actions lightning-button button {
+    white-space: nowrap;
 }
 
 .pdf-acroform-mapping__preparing {
