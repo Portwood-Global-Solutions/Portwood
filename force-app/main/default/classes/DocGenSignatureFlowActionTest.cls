@@ -564,4 +564,128 @@ private class DocGenSignatureFlowActionTest {
             'Link Expiration input must set a ~7-day window; delta ms=' + deltaMs
         );
     }
+
+    // =========================================================================
+    // Bursts: more requests than one transaction can create
+    // =========================================================================
+
+    private static DocGenSignatureFlowAction.Request burstRequest(Integer i) {
+        DocGenSignatureFlowAction.Request r = buildRequest();
+        r.signerNames = new List<String>{ 'Burst Signer ' + i };
+        r.signerEmails = new List<String>{ 'burst' + i + '@flow.test' };
+        r.signerRoles = new List<String>{ 'Buyer' };
+        return r;
+    }
+
+    private static Integer requestCount() {
+        DocGen_Template__c tmpl = TestDataFactory.getTestTemplate();
+        return [SELECT COUNT() FROM DocGen_Signature_Request__c WHERE Template__c = :tmpl.Id];
+    }
+
+    @isTest
+    static void testGenerate_burst_createsEveryRequestQueuingWhatDoesNotFit() {
+        // Each request costs ~36 of the 100 synchronous queries. Before queuing,
+        // the third request threw an uncatchable "Too many SOQL queries" and failed
+        // the whole Flow transaction.
+        List<DocGenSignatureFlowAction.Request> rs = new List<DocGenSignatureFlowAction.Request>();
+        for (Integer i = 0; i < 5; i++) {
+            rs.add(burstRequest(i));
+        }
+        Integer before = requestCount();
+
+        Test.startTest();
+        List<DocGenSignatureFlowAction.Result> results = DocGenSignatureFlowAction.generate(rs);
+        Integer createdNow = requestCount() - before;
+        Test.stopTest();
+
+        System.assertEquals(5, results.size(), 'One result per request');
+        System.assertEquals(false, results[0].queued, 'The first request is always created immediately');
+        System.assertEquals(1, results[0].signerUrls.size(), 'An immediate request returns its signer URL');
+        Integer queuedCount = 0;
+        for (Integer i = 0; i < results.size(); i++) {
+            DocGenSignatureFlowAction.Result r = results[i];
+            System.assertEquals(true, r.success, 'Every request succeeds: ' + r.errorMessage);
+            if (r.queued == true) {
+                queuedCount++;
+                System.assertEquals(0, r.signerUrls.size(), 'A queued request has no URL yet');
+                System.assertEquals('Burst Signer ' + i, r.signerNames[0], 'Queued result keeps signer order');
+                System.assert(r.emailStatus.startsWith('Queued'), 'Queued status explains the delay');
+            } else {
+                System.assertEquals(0, queuedCount, 'Once one request is queued, the rest are too');
+            }
+        }
+        System.assert(queuedCount > 0, 'Five requests cannot all fit in one transaction');
+        System.assertEquals(5 - queuedCount, createdNow, 'Only the immediate requests exist before the job runs');
+        System.assertEquals(5, requestCount() - before, 'The background job creates the queued requests');
+    }
+
+    @isTest
+    static void testGenerate_burst_badInputOnQueuedRequestStillStopsFlow() {
+        List<DocGenSignatureFlowAction.Request> rs = new List<DocGenSignatureFlowAction.Request>();
+        for (Integer i = 0; i < 4; i++) {
+            rs.add(burstRequest(i));
+        }
+        rs[3].signerEmails = new List<String>{ '' };
+        Test.startTest();
+        String message;
+        try {
+            DocGenSignatureFlowAction.generate(rs);
+        } catch (DocGenException e) {
+            message = e.getMessage();
+        }
+        Test.stopTest();
+        System.assertEquals(
+            'Signer Email at position 1 is blank.',
+            message,
+            'Input errors stop the Flow whether or not the request was queued'
+        );
+    }
+
+    @isTest
+    static void testGenerate_burst_missingTemplateOnQueuedRequestFailsThatRequest() {
+        List<DocGenSignatureFlowAction.Request> rs = new List<DocGenSignatureFlowAction.Request>();
+        for (Integer i = 0; i < 4; i++) {
+            rs.add(burstRequest(i));
+        }
+        rs[3].templateId = DocGen_Template__c.sObjectType.getDescribe().getKeyPrefix() + '000000000001';
+        Test.startTest();
+        List<DocGenSignatureFlowAction.Result> results = DocGenSignatureFlowAction.generate(rs);
+        Test.stopTest();
+        System.assertEquals(false, results[3].success, 'A missing template is returned as a failure');
+        System.assertEquals(false, results[3].queued, 'A failed request is not queued');
+        System.assert(
+            String.valueOf(results[3].errorMessage).startsWith('Template not found'),
+            'Unexpected error: ' + results[3].errorMessage
+        );
+    }
+
+    @isTest
+    static void testDeprecatedSend_burst_createsEveryRequest() {
+        DocGen_Template__c tmpl = TestDataFactory.getTestTemplate();
+        Account acc = TestDataFactory.getTestAccount();
+        List<DocGenSignaturePdfFlowAction.Request> rs = new List<DocGenSignaturePdfFlowAction.Request>();
+        for (Integer i = 0; i < 4; i++) {
+            DocGenSignaturePdfFlowAction.Request r = new DocGenSignaturePdfFlowAction.Request();
+            r.templateId = tmpl.Id;
+            r.relatedRecordId = acc.Id;
+            DocGenSigner s = new DocGenSigner();
+            s.name = 'Legacy Burst ' + i;
+            s.email = 'legacy' + i + '@flow.test';
+            r.signerRecords = new List<DocGenSigner>{ s };
+            rs.add(r);
+        }
+        Integer before = requestCount();
+        Test.startTest();
+        List<DocGenSignaturePdfFlowAction.Result> results = DocGenSignaturePdfFlowAction.send(rs);
+        Test.stopTest();
+        Integer queuedCount = 0;
+        for (DocGenSignaturePdfFlowAction.Result r : results) {
+            System.assertEquals(true, r.success, 'Deprecated request failed: ' + r.errorMessage);
+            if (r.queued == true) {
+                queuedCount++;
+            }
+        }
+        System.assert(queuedCount > 0, 'Four requests cannot all fit in one transaction');
+        System.assertEquals(4, requestCount() - before, 'Every deprecated-action request is created');
+    }
 }

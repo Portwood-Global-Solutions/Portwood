@@ -96,6 +96,12 @@ global with sharing class DocGenSignaturePdfFlowAction { // NOPMD AvoidGlobalMod
             description='Error details if Success is FALSE. Common: missing document, missing signer data, or permission issues.'
         )
         global String errorMessage;
+
+        @InvocableVariable(
+            label='Queued'
+            description='TRUE when this request was too many for one transaction and is being created by a background job a moment later. Its Signature Request Id and Signer URLs are not returned to this Flow; Portwood emails the signers itself. FALSE when it was created immediately.'
+        )
+        global Boolean queued;
     }
 
     @InvocableMethod(
@@ -107,21 +113,63 @@ global with sharing class DocGenSignaturePdfFlowAction { // NOPMD AvoidGlobalMod
         List<Result> results = new List<Result>();
         if (requests == null)
             return results;
+        // Same transaction budget as "Portwood: Create Signature Request": requests
+        // that fit are created now, the rest by DocGenSignatureFlowQueueable.
+        List<DocGenSignatureFlowAction.Request> queuedRequests = new List<DocGenSignatureFlowAction.Request>();
+        Map<String, Id> templateIdsByApiName = new Map<String, Id>();
+        Set<Id> existingTemplateIds = new Set<Id>();
         for (Request req : requests) {
-            results.add(processOne(req));
+            if (
+                !results.isEmpty() &&
+                (!queuedRequests.isEmpty() || !DocGenSignatureFlowAction.hasRoomForAnotherRequest())
+            ) {
+                DocGenSignatureFlowAction.Request converted = toUnifiedRequest(req);
+                DocGenSignatureFlowAction.Result queuedResult = DocGenSignatureFlowAction.prepareQueued(
+                    converted,
+                    templateIdsByApiName,
+                    existingTemplateIds
+                );
+                if (queuedResult.queued == true) {
+                    queuedRequests.add(converted);
+                }
+                results.add(fromUnifiedResult(queuedResult));
+                continue;
+            }
+            results.add(processMeasured(req));
+        }
+        if (!queuedRequests.isEmpty()) {
+            System.enqueueJob(new DocGenSignatureFlowQueueable(queuedRequests));
         }
         return results;
     }
 
-    private static Result processOne(Request req) {
-        Result r = new Result();
-        r.success = false;
-        r.signerUrls = new List<String>();
-        r.signerNames = new List<String>();
-        r.signerEmails = new List<String>();
-        r.signerRoles = new List<String>();
+    /** Validates a queued request with this action's rules, then converts it. */
+    private static DocGenSignatureFlowAction.Request toUnifiedRequest(Request req) {
+        validateInputs(req);
+        DocGenSignatureFlowAction.Request u = new DocGenSignatureFlowAction.Request();
+        u.templateId = req.templateId;
+        u.relatedRecordId = req.relatedRecordId;
+        u.signerRecords = req.signerRecords;
+        u.signingOrder = req.signingOrder;
+        u.documentTitleFormat = req.documentTitleFormat;
+        return u;
+    }
 
-        // Validation throws (preserves existing Flow behavior where bad input stops the Flow)
+    private static Result fromUnifiedResult(DocGenSignatureFlowAction.Result u) {
+        Result r = new Result();
+        r.signatureRequestId = u.signatureRequestId;
+        r.signerUrls = u.signerUrls;
+        r.signerNames = u.signerNames;
+        r.signerEmails = u.signerEmails;
+        r.signerRoles = u.signerRoles;
+        r.success = u.success;
+        r.errorMessage = u.errorMessage;
+        r.queued = u.queued;
+        return r;
+    }
+
+    /** Input validation. Throws, which deliberately stops the Flow on bad input. */
+    private static List<Map<String, Object>> validateInputs(Request req) {
         if (req == null) {
             throw new DocGenException('Request is null');
         }
@@ -144,6 +192,30 @@ global with sharing class DocGenSignaturePdfFlowAction { // NOPMD AvoidGlobalMod
         if (signerInputs.isEmpty()) {
             throw new DocGenException('At least one signer is required. Pass a Signers collection.');
         }
+        return signerInputs;
+    }
+
+    /** Runs processOne and records its cost in the shared room check. */
+    private static Result processMeasured(Request req) {
+        List<Integer> before = DocGenSignatureFlowAction.usageSnapshot();
+        try {
+            return processOne(req);
+        } finally {
+            DocGenSignatureFlowAction.recordRequestCost(before);
+        }
+    }
+
+    private static Result processOne(Request req) {
+        Result r = new Result();
+        r.success = false;
+        r.queued = false;
+        r.signerUrls = new List<String>();
+        r.signerNames = new List<String>();
+        r.signerEmails = new List<String>();
+        r.signerRoles = new List<String>();
+
+        // Validation throws (preserves existing Flow behavior where bad input stops the Flow)
+        List<Map<String, Object>> signerInputs = validateInputs(req);
 
         // Runtime errors (DML failures, deleted CV) are caught and returned in Result
         try {

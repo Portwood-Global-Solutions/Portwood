@@ -169,6 +169,11 @@ global with sharing class DocGenSignatureFlowAction { // NOPMD AvoidGlobalModifi
             description='Optional. Signing links for this request expire this many days after send (1-365). Leave blank to use the org default from Portwood Settings.'
         )
         global Integer expirationDays;
+
+        // Not a Flow input. Set only when the deprecated "Send Existing Document for
+        // Signature" action hands a request to the background job, so its title
+        // override survives; null otherwise (the title is inherited from the template).
+        public String documentTitleFormat;
     }
 
     global class Result {
@@ -216,7 +221,24 @@ global with sharing class DocGenSignatureFlowAction { // NOPMD AvoidGlobalModifi
             description='Error details if Success is FALSE. Common: template not found, missing signer data, or permission issues.'
         )
         global String errorMessage;
+
+        @InvocableVariable(
+            label='Queued'
+            description='TRUE when this request was too many for one transaction and is being created by a background job a moment later. Its Signature Request Id and Signer URLs are not returned to this Flow; Portwood emails the signers itself. FALSE when it was created immediately.'
+        )
+        global Boolean queued;
     }
+
+    // Each request renders and freezes its document in the caller's transaction:
+    // measured at ~36 SOQL queries, 10-19 DML statements and ~400 ms CPU. A Flow
+    // that sends many requests at once (e.g. record-triggered on a data load) would
+    // otherwise run out of the 100-query limit on the third request, an exception
+    // no code can catch, failing the whole save. Requests that fit are created
+    // now; the rest go to DocGenSignatureFlowQueueable.
+    private static final Integer QUERIES_PER_REQUEST = 45;
+    private static final Integer DML_PER_REQUEST = 25;
+    private static final Integer EMAILS_PER_REQUEST = 2;
+    private static final Integer CPU_MS_PER_REQUEST = 2000;
 
     @InvocableMethod(
         label='Portwood: Create Signature Request'
@@ -227,21 +249,143 @@ global with sharing class DocGenSignatureFlowAction { // NOPMD AvoidGlobalModifi
         List<Result> results = new List<Result>();
         if (requests == null)
             return results;
+        List<Request> queuedRequests = new List<Request>();
+        Map<String, Id> templateIdsByApiName = new Map<String, Id>();
+        Set<Id> existingTemplateIds = new Set<Id>();
         for (Request req : requests) {
-            results.add(processOne(req));
+            // The first request always runs now, as before. Once one request has been
+            // queued, the rest are queued too so they are created in input order.
+            if (!results.isEmpty() && (!queuedRequests.isEmpty() || !hasRoomForAnotherRequest())) {
+                Result queuedResult = prepareQueued(req, templateIdsByApiName, existingTemplateIds);
+                if (queuedResult.queued == true) {
+                    queuedRequests.add(req);
+                }
+                results.add(queuedResult);
+                continue;
+            }
+            results.add(processMeasured(req));
+        }
+        if (!queuedRequests.isEmpty()) {
+            System.enqueueJob(new DocGenSignatureFlowQueueable(queuedRequests));
         }
         return results;
     }
 
-    private static Result processOne(Request req) {
+    /** Whether this transaction still has room for one more full request. */
+    public static Boolean hasRoomForAnotherRequest() {
+        return Limits.getQueries() + Math.max(QUERIES_PER_REQUEST, maxCostSeen[0]) <= Limits.getLimitQueries() &&
+            Limits.getDmlStatements() + Math.max(DML_PER_REQUEST, maxCostSeen[1]) <= Limits.getLimitDmlStatements() &&
+            Limits.getEmailInvocations() + Math.max(EMAILS_PER_REQUEST, maxCostSeen[2]) <=
+            Limits.getLimitEmailInvocations() &&
+            Limits.getCpuTime() + Math.max(CPU_MS_PER_REQUEST, maxCostSeen[3]) <= Limits.getLimitCpuTime();
+    }
+
+    // Largest cost of one request seen in this transaction (queries, DML, email
+    // invocations, CPU ms). A template with many images or child queries costs more
+    // than the defaults above; the room check uses whichever is larger.
+    private static List<Integer> maxCostSeen = new List<Integer>{ 0, 0, 0, 0 };
+
+    private static List<Integer> usageNow() {
+        return new List<Integer>{
+            Limits.getQueries(),
+            Limits.getDmlStatements(),
+            Limits.getEmailInvocations(),
+            Limits.getCpuTime()
+        };
+    }
+
+    private static void recordCost(List<Integer> before) {
+        List<Integer> after = usageNow();
+        for (Integer i = 0; i < after.size(); i++) {
+            maxCostSeen[i] = Math.max(maxCostSeen[i], after[i] - before[i]);
+        }
+    }
+
+    /** For the deprecated action, which shares the same room check. */
+    public static List<Integer> usageSnapshot() {
+        return usageNow();
+    }
+
+    public static void recordRequestCost(List<Integer> before) {
+        recordCost(before);
+    }
+
+    /** Creates one request now and records what it cost, for the room check. */
+    public static Result processMeasured(Request req) {
+        List<Integer> before = usageNow();
+        try {
+            return processOne(req);
+        } finally {
+            recordCost(before);
+        }
+    }
+
+    /**
+     * Validates a request that will be created in the background and builds its
+     * result now. Input errors still throw and stop the Flow, exactly as for a
+     * request created immediately; a template that does not exist is returned as
+     * Success = FALSE, as before. Queued requests always email their signers:
+     * the Flow cannot receive their Signer URLs to send its own emails.
+     */
+    public static Result prepareQueued(Request req, Map<String, Id> templateIdsByApiName, Set<Id> existingTemplateIds) {
+        Result r = newResult();
+        if (req != null && req.templateId == null && String.isNotBlank(req.templateApiName)) {
+            if (!templateIdsByApiName.containsKey(req.templateApiName)) {
+                templateIdsByApiName.put(req.templateApiName, DocGenService.templateIdByApiName(req.templateApiName));
+            }
+            req.templateId = templateIdsByApiName.get(req.templateApiName);
+        }
+        List<Map<String, Object>> signerInputs = validateInputs(req);
+        if (!existingTemplateIds.contains(req.templateId)) {
+            if (!templateExists(req.templateId)) {
+                r.errorMessage = templateNotFoundMessage(req.templateId);
+                return r;
+            }
+            existingTemplateIds.add(req.templateId);
+        }
+        for (Map<String, Object> s : signerInputs) {
+            r.signerNames.add((String) s.get('signerName'));
+            r.signerEmails.add((String) s.get('signerEmail'));
+            r.signerRoles.add((String) s.get('roleName'));
+        }
+        req.sendEmails = true;
+        r.queued = true;
+        r.success = true;
+        r.emailStatus = 'Queued: this request is created by a background job a moment after this Flow finishes, and Portwood emails the signers.';
+        return r;
+    }
+
+    /**
+     * Creates one request that generate() queued. Runs in DocGenSignatureFlowQueueable
+     * as the user who ran the Flow. Failures are logged, since no Flow is waiting.
+     */
+    public static void processQueued(Request req) {
+        try {
+            Result r = processMeasured(req);
+            if (r.success != true) {
+                DocGenErrorLogger.log(
+                    'Queued signature request (Flow) for record ' + req.relatedRecordId,
+                    new DocGenException(r.errorMessage)
+                );
+            }
+        } catch (Exception e) {
+            DocGenErrorLogger.log('Queued signature request (Flow) for record ' + req?.relatedRecordId, e);
+        }
+    }
+
+    private static Result newResult() {
         Result r = new Result();
         r.success = false;
+        r.queued = false;
         r.signerUrls = new List<String>();
         r.signerNames = new List<String>();
         r.signerEmails = new List<String>();
         r.signerRoles = new List<String>();
+        return r;
+    }
 
-        // Validation throws (preserves existing Flow behavior where bad input stops the Flow)
+    /** Input validation. Throws, which deliberately stops the Flow on bad input. */
+    private static List<Map<String, Object>> validateInputs(Request req) {
         if (req == null) {
             throw new DocGenException('Request is null');
         }
@@ -265,6 +409,31 @@ global with sharing class DocGenSignatureFlowAction { // NOPMD AvoidGlobalModifi
                 'At least one signer is required. Pass a Signers collection or Signer Names + Emails.'
             );
         }
+        return signerInputs;
+    }
+
+    private static Boolean templateExists(Id templateId) {
+        List<DocGen_Template__c> tmplCheck = [
+            SELECT Id
+            FROM DocGen_Template__c
+            WHERE Id = :templateId
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ]; // NOPMD ApexCRUDViolation - package-internal existence probe
+        return !tmplCheck.isEmpty();
+    }
+
+    private static String templateNotFoundMessage(Id templateId) {
+        return 'Template not found: ' +
+            templateId +
+            ' — check the Template Id or Template API Name. It may have been deleted, or belong to another org.';
+    }
+
+    private static Result processOne(Request req) {
+        Result r = newResult();
+
+        // Validation throws (preserves existing Flow behavior where bad input stops the Flow)
+        List<Map<String, Object>> signerInputs = validateInputs(req);
 
         // Runtime errors (template not found, DML failures) are caught and returned in Result
         try {
@@ -285,19 +454,8 @@ global with sharing class DocGenSignatureFlowAction { // NOPMD AvoidGlobalModifi
             // INSIDE the try on purpose: template-not-found is a RUNTIME error,
             // which this contract returns to the Flow. The block further up is for
             // INPUT validation, which deliberately stops the Flow instead.
-            List<DocGen_Template__c> tmplCheck = [
-                SELECT Id
-                FROM DocGen_Template__c
-                WHERE Id = :req.templateId
-                WITH SYSTEM_MODE
-                LIMIT 1
-            ]; // NOPMD ApexCRUDViolation - package-internal existence probe
-            if (tmplCheck.isEmpty()) {
-                throw new DocGenException(
-                    'Template not found: ' +
-                        req.templateId +
-                        ' — check the Template Id or Template API Name. It may have been deleted, or belong to another org.'
-                );
+            if (!templateExists(req.templateId)) {
+                throw new DocGenException(templateNotFoundMessage(req.templateId));
             }
             // Resolve signing order. "Single" = an explicit one-signer request (behaves
             // like Parallel for delivery, but lets authors say so clearly — Sarah's #4).
@@ -319,7 +477,7 @@ global with sharing class DocGenSignatureFlowAction { // NOPMD AvoidGlobalModifi
                 req.relatedRecordId,
                 signersJson,
                 signingOrder,
-                null, // documentTitleFormat — inherited from the template
+                req.documentTitleFormat, // null = inherited from the template
                 req.emailMessage, // #193 — optional send-time custom message
                 req.emailSubject, // #193 — optional send-time custom subject
                 req.requireEmailVerification, // #verification — null = inherit template/org
