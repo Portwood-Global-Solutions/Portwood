@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- A bulk job that Salesforce stops before it processes any record now shows **Failed** in Portwood Jobs, with the reason in its error log, instead of staying **Queued**. [Issue #626](https://github.com/Portwood-Global-Solutions/Portwood/issues/626)
+
+### Fixed
+
+- **Bulk jobs stuck at Queued after the batch failed (#626).** When a bulk job's batch failed before reaching any record, for example on a filter naming a field that does not exist, Setup → Apex Jobs showed **Failed** but the Portwood job stayed **Queued** with zero counts and an empty error log. The failure rolled back everything the batch had written, including its link to the job, and the error handler from #728 ignored failures at this stage. The job is now linked to its batch when it is submitted, and the handler marks the job **Failed** and logs the Salesforce error, such as `System.QueryException: No such column 'Not_A_Real_Field__c' on entity 'Account'`. Cancelled and finished jobs are not changed, and jobs that run normally are unchanged.
+
+### Added
+
+- Apex tests for a batch that fails at start: the job is marked Failed with its reason, the reason is logged once when the event is redelivered, cancelled and unrelated jobs are untouched, and an end-to-end submit with an invalid filter ends Failed.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage

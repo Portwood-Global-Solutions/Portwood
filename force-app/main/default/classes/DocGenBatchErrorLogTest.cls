@@ -269,4 +269,91 @@ private class DocGenBatchErrorLogTest {
             'The stopped record is named in the job log: ' + job.Error_Log__c
         );
     }
+
+    // #626 — a batch whose start() throws runs no chunk and no finish(), and the throw
+    // rolls back start()'s own writes, so the job stayed Queued with an empty log.
+
+    private static BatchApexErrorEvent failedStart(String apexJobId, String message) {
+        return (BatchApexErrorEvent) JSON.deserialize(
+            JSON.serialize(
+                new Map<String, Object>{
+                    'AsyncApexJobId' => apexJobId,
+                    'ExceptionType' => 'System.QueryException',
+                    'Message' => message,
+                    'Phase' => 'START'
+                }
+            ),
+            BatchApexErrorEvent.class
+        );
+    }
+
+    @isTest
+    static void failedStartEventMarksTheJobFailedWithItsReason() {
+        Id jobId = jobLinkedToApexJob(null);
+        BatchApexErrorEvent evt = failedStart(APEX_JOB_ID, 'No such column \'Bogus__c\' on entity \'Account\'.');
+
+        // Redelivered: logged once.
+        DocGenBatchFailureLog.record(new List<BatchApexErrorEvent>{ evt, evt });
+
+        DocGen_Job__c job = [SELECT Status__c, Error_Log__c FROM DocGen_Job__c WHERE Id = :jobId];
+        System.assertEquals('Failed', job.Status__c, 'A failed start ends the job');
+        System.assertEquals(
+            DocGenBatchFailureLog.START_FAILURE +
+            'System.QueryException: No such column \'Bogus__c\' on entity \'Account\'.',
+            job.Error_Log__c,
+            'The reason is logged once'
+        );
+    }
+
+    @isTest
+    static void failedStartEventLeavesCancelledAndOtherJobsAlone() {
+        Id cancelledId = jobLinkedToApexJob(null);
+        update new DocGen_Job__c(Id = cancelledId, Status__c = 'Cancelled');
+        Id otherJobId = newJob();
+
+        DocGenBatchFailureLog.record(new List<BatchApexErrorEvent>{ failedStart(APEX_JOB_ID, 'start failed') });
+
+        DocGen_Job__c cancelled = [SELECT Status__c, Error_Log__c FROM DocGen_Job__c WHERE Id = :cancelledId];
+        System.assertEquals('Cancelled', cancelled.Status__c, 'A cancelled job keeps its status');
+        System.assertEquals(null, cancelled.Error_Log__c, 'A cancelled job gets no start-failure line');
+        DocGen_Job__c other = [SELECT Status__c, Error_Log__c FROM DocGen_Job__c WHERE Id = :otherJobId];
+        System.assertEquals('Queued', other.Status__c, 'A job with no matching batch is untouched');
+        System.assertEquals(null, other.Error_Log__c, 'A job with no matching batch is untouched');
+    }
+
+    @isTest
+    static void submittedJobWhoseStartFailsEndsFailed() {
+        // End to end, the shape the issue reported: the filter passes the submit check
+        // but the batch's own query rejects it, so start() throws.
+        DocGen_Template__c tpl = new DocGen_Template__c(
+            Name = 'Batch Start Fail Tpl',
+            Base_Object_API__c = 'Account',
+            Query_Config__c = 'Name'
+        );
+        insert tpl;
+        anAccountId();
+
+        Test.startTest();
+        Id jobId = DocGenBulkController.submitJobInternal(tpl.Id, 'Not_A_Real_Field__c = \'x\'', null, false, 1, false);
+        System.assertNotEquals(
+            null,
+            [SELECT Batch_Apex_Job_Id__c FROM DocGen_Job__c WHERE Id = :jobId].Batch_Apex_Job_Id__c,
+            'Submit links the job to its batch before start() runs'
+        );
+        try {
+            Test.stopTest();
+        } catch (Exception e) {
+            System.debug(LoggingLevel.INFO, 'start() failed as intended: ' + e.getMessage());
+        }
+        Test.getEventBus().deliver();
+
+        DocGen_Job__c job = [SELECT Status__c, Error_Log__c FROM DocGen_Job__c WHERE Id = :jobId];
+        System.assertEquals('Failed', job.Status__c, 'The job does not stay Queued: ' + job.Error_Log__c);
+        System.assert(
+            job.Error_Log__c != null &&
+                job.Error_Log__c.startsWith(DocGenBatchFailureLog.START_FAILURE) &&
+                job.Error_Log__c.contains('Not_A_Real_Field__c'),
+            'The job log names the reason: ' + job.Error_Log__c
+        );
+    }
 }

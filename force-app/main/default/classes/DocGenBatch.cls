@@ -830,7 +830,9 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
 
             DocGenBatch retry = new DocGenBatch(jobId, true, true);
             retry.setReportMergeBatchSize(nextSize);
-            Database.executeBatch(retry, nextSize);
+            // #626 — link the job to the retry now, so a failed retry start() is still logged.
+            Id retryJobId = Database.executeBatch(retry, nextSize);
+            update new DocGen_Job__c(Id = jobId, Batch_Apex_Job_Id__c = retryJobId); // NOPMD ApexCRUDViolation — package-internal; CRUD controlled by permission sets
         } catch (Exception e) {
             Database.rollback(beforeRestart);
             throw e;

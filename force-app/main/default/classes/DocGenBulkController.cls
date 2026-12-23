@@ -1822,7 +1822,14 @@ public with sharing class DocGenBulkController {
             if (fromReport && isMergeOnly) {
                 batch.setReportMergeBatchSize(size);
             }
-            Database.executeBatch(batch, size);
+            Id batchJobId = Database.executeBatch(batch, size);
+
+            // #626 — link the job to its batch now. start() also saves this, but a throw in
+            // start() rolls that write back, and DocGenBatchFailureLog needs the link to mark
+            // the job Failed. Package-internal field (read-only on DocGen_User), written as
+            // DocGenBatch.start() writes it.
+            /* code-analyzer-suppress ApexFlsViolation */
+            Database.update(new DocGen_Job__c(Id = job.Id, Batch_Apex_Job_Id__c = batchJobId), AccessLevel.SYSTEM_MODE);
 
             return job.Id;
         } catch (Exception e) {
