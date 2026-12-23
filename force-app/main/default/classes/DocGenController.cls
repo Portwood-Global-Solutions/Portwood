@@ -2976,6 +2976,46 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         ];
     }
 
+    /** File extensions of the binary bodies Word, Excel, PowerPoint and PDF templates store. */
+    private static final Set<String> BINARY_TEMPLATE_BODY_EXTENSIONS = new Set<String>{
+        'docx',
+        'docm',
+        'dotx',
+        'xlsx',
+        'xlsm',
+        'xltx',
+        'pptx',
+        'pptm',
+        'potx',
+        'pdf',
+        'zip'
+    };
+
+    /**
+     * True when a stored template body can be read back as HTML text (#772).
+     * Rejects Office/PDF bodies by extension, then by content: bytes that are not
+     * valid UTF-8, or that start with the ZIP (`PK\3\4`) or `%PDF-` signature.
+     */
+    public static Boolean isHtmlBodyContent(String pathOnClient, Blob data) {
+        if (data == null) {
+            return false;
+        }
+        String ext = String.isNotBlank(pathOnClient) && pathOnClient.contains('.')
+            ? pathOnClient.substringAfterLast('.').toLowerCase()
+            : '';
+        if (BINARY_TEMPLATE_BODY_EXTENSIONS.contains(ext)) {
+            return false;
+        }
+        String text;
+        try {
+            text = data.toString();
+        } catch (StringException e) {
+            return false;
+        }
+        String zipSignature = 'PK' + String.fromCharArray(new List<Integer>{ 3, 4 });
+        return !text.startsWith(zipSignature) && !text.startsWith('%PDF-');
+    }
+
     /** Returns the next unique legacy-designer HTML body filename for a template. */
     private static String nextLegacyHtmlBodyFileName(Id templateId) {
         String titlePrefix = 'docgen_html_body_' + templateId + '_';
@@ -3425,6 +3465,31 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     if (!links.isEmpty()) {
                         cvId = links[0].ContentDocument.LatestPublishedVersionId;
                     }
+                    // #772 — for an HTML/Canvas version the newest attached file is
+                    // often not a body at all: the old .docx, or a PDF Preview /
+                    // Download Sample output. Only adopt it if it is really HTML.
+                    if (String.isNotBlank(cvId) && DocGenService.isHtmlBacked((String) fields.get('Type__c'))) {
+                        Id linkedBodyId = (Id) cvId;
+                        DocGenFlsGuard.assertAccessible(
+                            ContentVersion.sObjectType,
+                            new Set<String>{ 'PathOnClient', 'VersionData' }
+                        );
+                        /* code-analyzer-suppress ApexFlsViolation */
+                        List<ContentVersion> linkedBodies = [
+                            SELECT PathOnClient, VersionData
+                            FROM ContentVersion
+                            WHERE Id = :linkedBodyId
+                            WITH SYSTEM_MODE
+                            LIMIT 1
+                        ];
+                        if (
+                            linkedBodies.isEmpty() ||
+                            !isHtmlBodyContent(linkedBodies[0].PathOnClient, linkedBodies[0].VersionData)
+                        ) {
+                            cvId = null;
+                            saveResult.put('bodyDropped', true);
+                        }
+                    }
                 }
 
                 // Legacy HTML designer saves must never make two template
@@ -3450,7 +3515,22 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                         WITH SYSTEM_MODE
                         LIMIT 1
                     ];
-                    if (!priorBodies.isEmpty()) {
+                    // #772 — the Type check above reads the NEW type, so switching a
+                    // Word/Excel/PowerPoint/PDF template to HTML or Canvas without a new
+                    // file landed here with the prior .docx/.pdf bytes. Copying those
+                    // made the binary the "HTML body", and every reader then failed with
+                    // "BLOB is not a valid UTF-8 string". Carry forward only a real HTML
+                    // body; otherwise leave the new version without one so the Designer
+                    // opens a clean page and generation reports the missing body.
+                    if (
+                        !priorBodies.isEmpty() &&
+                        !isHtmlBodyContent(priorBodies[0].PathOnClient, priorBodies[0].VersionData)
+                    ) {
+                        cvId = null;
+                        // Tells the admin UI the prior body was dropped, not reused,
+                        // so it doesn't show the "body file was reused" warning.
+                        saveResult.put('bodyDropped', true);
+                    } else if (!priorBodies.isEmpty()) {
                         ContentVersion copy = new ContentVersion();
                         copy.Title = 'docgen_html_body_' + templateId + '_' + Datetime.now().getTime();
                         copy.PathOnClient = nextLegacyHtmlBodyFileName(templateId);

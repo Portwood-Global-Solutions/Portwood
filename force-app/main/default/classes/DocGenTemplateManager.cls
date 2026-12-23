@@ -46,6 +46,7 @@ public with sharing class DocGenTemplateManager {
         ];
 
         Id targetCvId = null;
+        Boolean fromAttachedFileFallback = false;
 
         if (!activeVersions.isEmpty()) {
             targetCvId = activeVersions[0].Content_Version_Id__c;
@@ -53,6 +54,7 @@ public with sharing class DocGenTemplateManager {
 
         // Fallback: If no active version OR active version has null CV ID (legacy/broken data)
         if (targetCvId == null) {
+            fromAttachedFileFallback = true;
             List<ContentDocumentLink> links = [
                 SELECT ContentDocumentId
                 FROM ContentDocumentLink
@@ -110,6 +112,30 @@ public with sharing class DocGenTemplateManager {
             throw new DocGenException('ContentVersion not found.');
         }
 
+        // #772 — an HTML/Canvas version can have no body (a Word template switched to
+        // HTML keeps no body, because the .docx is not HTML). The newest attached file
+        // is then often that .docx, and rendering it as HTML failed with "BLOB is not a
+        // valid UTF-8 string". Only accept an attached file that is really HTML.
+        if (fromAttachedFileFallback && isHtmlBackedTemplate(templateId)) {
+            String ext = String.isBlank(cvs[0].FileExtension) ? '' : '.' + cvs[0].FileExtension;
+            if (!DocGenController.isHtmlBodyContent(ext, cvs[0].VersionData)) {
+                throw new DocGenException('HTML template has no active version body. Upload a template file first.');
+            }
+        }
+
         return EncodingUtil.base64Encode(cvs[0].VersionData);
+    }
+
+    private static Boolean isHtmlBackedTemplate(Id templateId) {
+        DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Type__c' });
+        /* code-analyzer-suppress ApexFlsViolation */
+        List<DocGen_Template__c> templates = [
+            SELECT Type__c
+            FROM DocGen_Template__c
+            WHERE Id = :templateId
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        return !templates.isEmpty() && DocGenService.isHtmlBacked(templates[0].Type__c);
     }
 }
