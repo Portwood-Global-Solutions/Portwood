@@ -989,6 +989,21 @@ For PDF output, simple tables and common fonts are easiest to maintain. Use fixe
 
 Files larger than **10 MB** are rejected by the template uploader. Compress large pictures in Word before uploading.
 
+#### Add a footnote or endnote
+
+Use Word's own footnotes for small print, such as the conditions of an offer.
+
+1. Click at the end of the sentence that needs the note.
+2. In Word, choose **References → Insert Footnote** (or **Insert Endnote**).
+3. Type the note text. You can use tags in it, such as `{Name}`.
+4. Upload the file and generate a sample.
+
+A Word file keeps each footnote at the foot of its page. A PDF shows the number after the sentence and lists the notes, in order, after the last paragraph of the document, under a short line. Endnotes follow the footnotes.
+
+Don't type a small number and a note by hand instead of using Insert Footnote. Portwood can't link a typed number to its note.
+
+**You are done when:** Every note number in the generated PDF has its note text, and the note text shows the record's values instead of tags.
+
 For a full-page Word cover, set the section margins and header/footer distances deliberately. For a cover with artwork at the page edge, Word-to-PDF conversion preserves a distance of zero. Check the cover and first body page for an unwanted extra page.
 
 <a id="import-html"></a>

@@ -87,6 +87,7 @@
         <members>DocGenFlsGuard</members>
         <members>DocGenFlsGuardTest</members>
         <members>DocGenFontController</members>
+        <members>DocGenFootnoteTest</members>
         <members>DocGenFontInspector</members>
         <members>DocGenFontOperation</members>
         <members>DocGenFontService</members>

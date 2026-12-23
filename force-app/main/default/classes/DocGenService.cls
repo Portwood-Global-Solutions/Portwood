@@ -957,7 +957,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 isTargetXml =
                     name == 'word/document.xml' ||
                     (name.startsWith('word/header') && name.endsWith('.xml')) ||
-                    (name.startsWith('word/footer') && name.endsWith('.xml'));
+                    (name.startsWith('word/footer') && name.endsWith('.xml')) ||
+                    isWordNotesPart(name);
             } else if (templateType == 'PowerPoint') {
                 isTargetXml = name.startsWith('ppt/slides/slide') && name.endsWith('.xml');
             } else if (templateType == 'Excel') {
@@ -1233,7 +1234,9 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 String key = cv.Title.substring(xmlPrefix.length());
                 cachedXmlParts.put(key, cv.VersionData.toString());
             }
-            cachedPreDecompAvailable = true;
+            // #661 — parts saved before footnotes were decomposed lack them. Use the
+            // full template file instead, so the notes still reach the PDF.
+            cachedPreDecompAvailable = !preDecomposedPartsMissNotes(cachedXmlParts);
         }
 
         if (!cachedPreDecompAvailable || cachedXmlParts.isEmpty()) {
@@ -1273,6 +1276,21 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         applyPendingImages(mr, true);
 
         return mr;
+    }
+
+    /**
+     * #661 — true when the saved document part references a footnote or endnote
+     * whose part was not saved alongside it (template versions saved before notes
+     * were decomposed).
+     */
+    @TestVisible
+    private static Boolean preDecomposedPartsMissNotes(Map<String, String> parts) {
+        String documentXml = parts.get('word__document.xml');
+        if (String.isBlank(documentXml)) {
+            return false;
+        }
+        return (documentXml.contains('<w:footnoteReference') && !parts.containsKey('word__footnotes.xml')) ||
+            (documentXml.contains('<w:endnoteReference') && !parts.containsKey('word__endnotes.xml'));
     }
 
     /**
@@ -1787,7 +1805,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             } else {
                 Boolean isProcessedXml =
                     (name.startsWith('word/header') && name.endsWith('.xml')) ||
-                    (name.startsWith('word/footer') && name.endsWith('.xml'));
+                    (name.startsWith('word/footer') && name.endsWith('.xml')) ||
+                    isWordNotesPart(name);
                 if (isProcessedXml) {
                     String xml = mergeRunsInTags(reader.extract(name).toString());
                     xml = processXml(xml, recordDataMap);
@@ -2349,7 +2368,11 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 rawDocumentXml = rawXml;
             } else {
                 String originalPath = key.replace('__', '/');
-                if (originalPath.startsWith('word/header') || originalPath.startsWith('word/footer')) {
+                if (
+                    originalPath.startsWith('word/header') ||
+                    originalPath.startsWith('word/footer') ||
+                    isWordNotesPart(originalPath)
+                ) {
                     rawXml = mergeRunsInTags(rawXml);
                     rawXml = processXml(rawXml, recordDataMap);
                     mr.processedXmlEntries.put(originalPath, rawXml);
@@ -2687,7 +2710,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 name == 'word/styles.xml' ||
                 name == 'word/numbering.xml' ||
                 (name.startsWith('word/header') && name.endsWith('.xml')) ||
-                (name.startsWith('word/footer') && name.endsWith('.xml')))) ||
+                (name.startsWith('word/footer') && name.endsWith('.xml')) ||
+                isWordNotesPart(name))) ||
                 (templateType == 'PowerPoint' &&
                 name.startsWith('ppt/slides/slide') &&
                 name.endsWith('.xml'));
@@ -2721,7 +2745,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                     name == 'word/styles.xml' ||
                     name == 'word/numbering.xml' ||
                     (name.startsWith('word/header') && name.endsWith('.xml')) ||
-                    (name.startsWith('word/footer') && name.endsWith('.xml'))
+                    (name.startsWith('word/footer') && name.endsWith('.xml')) ||
+                    isWordNotesPart(name)
                 ) {
                     xmlEntries.put(name, entryBlob.toString());
                 }
@@ -2859,7 +2884,11 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 for (String xmlName : xmlEntries.keySet()) {
                     if (xmlName == 'word/styles.xml') {
                         htmlMr.processedXmlEntries.put(xmlName, xmlEntries.get(xmlName));
-                    } else if (xmlName.startsWith('word/header') || xmlName.startsWith('word/footer')) {
+                    } else if (
+                        xmlName.startsWith('word/header') ||
+                        xmlName.startsWith('word/footer') ||
+                        isWordNotesPart(xmlName)
+                    ) {
                         htmlMr.processedXmlEntries.put(xmlName, mergeRunsInTags(xmlEntries.get(xmlName)));
                     }
                 }
@@ -3955,6 +3984,26 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         }
     }
 
+    /**
+     * #661 — Word keeps footnote and endnote text in their own parts. They carry
+     * merge tags and reader-facing text, so they are merged and rendered like
+     * headers and footers.
+     */
+    @TestVisible
+    private static Boolean isWordNotesPart(String name) {
+        return name == 'word/footnotes.xml' || name == 'word/endnotes.xml';
+    }
+
+    /**
+     * #661 — the XML the Word-to-PDF renderer receives for a template and record.
+     * Tests skip the real render (renderPdf returns a stub), so this exposes it.
+     */
+    @TestVisible
+    private static String pdfSourceXmlForTest(Id templateId, Id recordId) {
+        MergeResult mr = mergeTemplate(templateId, recordId, null, 'PDF');
+        return combineXmlWithHeadersFooters(mr);
+    }
+
     private static String combineXmlWithHeadersFooters(MergeResult mr) {
         if (mr.processedXmlEntries == null) {
             return DocGenHtmlRenderer.resolveHyperlinkRelIds(mr.documentXml, mr.relsXml);
@@ -4043,6 +4092,16 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         }
         if (String.isNotBlank(footersEven)) {
             combinedXml += '<!-- DOCGEN_FOOTER_EVEN_START -->' + footersEven + '<!-- DOCGEN_FOOTER_EVEN_END -->';
+        }
+        // #661 — footnotes and endnotes. Without them the renderer dropped each
+        // reference number and the note text from the PDF.
+        String footnotesXml = mr.processedXmlEntries.get('word/footnotes.xml');
+        if (String.isNotBlank(footnotesXml)) {
+            combinedXml += '<!-- DOCGEN_FOOTNOTES_START -->' + footnotesXml + '<!-- DOCGEN_FOOTNOTES_END -->';
+        }
+        String endnotesXml = mr.processedXmlEntries.get('word/endnotes.xml');
+        if (String.isNotBlank(endnotesXml)) {
+            combinedXml += '<!-- DOCGEN_ENDNOTES_START -->' + endnotesXml + '<!-- DOCGEN_ENDNOTES_END -->';
         }
         return combinedXml;
     }
@@ -13812,7 +13871,8 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             } else {
                 Boolean isProcessedXml =
                     (name.startsWith('word/header') && name.endsWith('.xml')) ||
-                    (name.startsWith('word/footer') && name.endsWith('.xml'));
+                    (name.startsWith('word/footer') && name.endsWith('.xml')) ||
+                    isWordNotesPart(name);
                 if (isProcessedXml) {
                     String xml = mergeRunsInTags(reader.extract(name).toString());
                     xml = processXml(xml, recordDataMap);

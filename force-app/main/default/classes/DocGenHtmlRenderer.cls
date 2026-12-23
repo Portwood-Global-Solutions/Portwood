@@ -252,6 +252,14 @@ public with sharing class DocGenHtmlRenderer {
     // Numbering XML from template — set before calling convertToHtml for list type resolution
     public static String numberingXml;
 
+    // #661 — the document's footnotes and endnotes for the current convertToHtml call.
+    // Set from the DOCGEN_FOOTNOTES / DOCGEN_ENDNOTES markers, cleared once the notes
+    // are rendered. Null outside convertToHtml, so other entry points render no marks.
+    private static NoteSet footnotes;
+    private static NoteSet endnotes;
+    // The mark of the note being rendered, written where the note body has <w:footnoteRef/>.
+    private static String currentNoteMark;
+
     // Unit conversions
     private static final Decimal HALF_POINTS_TO_PT = 0.5; // half-points → pt (÷2)
     private static final Decimal TWIPS_TO_PT = 0.05; // twips → pt (÷20)
@@ -352,9 +360,33 @@ public with sharing class DocGenHtmlRenderer {
             footerXml += extracted.get('content');
         }
         mainXml = extracted.get('remainder');
+        // #661 — footnotes and endnotes. Read before the body so each reference
+        // can write its number, then rendered after the body.
+        extracted = extractMarkerSection(mainXml, 'DOCGEN_FOOTNOTES_START', 'DOCGEN_FOOTNOTES_END');
+        footnotes = parseNotes(
+            extracted.get('content'),
+            'footnote',
+            noteNumberFormat(documentXml, 'w:footnotePr', 'decimal')
+        );
+        mainXml = extracted.get('remainder');
+        extracted = extractMarkerSection(mainXml, 'DOCGEN_ENDNOTES_START', 'DOCGEN_ENDNOTES_END');
+        endnotes = parseNotes(
+            extracted.get('content'),
+            'endnote',
+            noteNumberFormat(documentXml, 'w:endnotePr', 'lowerRoman')
+        );
+        mainXml = extracted.get('remainder');
 
         String bodyContent = extractBodyContent(mainXml);
-        String html = processBodyContent(bodyContent, images);
+        String html;
+        try {
+            html = processBodyContent(bodyContent, images);
+            html += renderNotes(footnotes, images) + renderNotes(endnotes, images);
+        } finally {
+            footnotes = null;
+            endnotes = null;
+            currentNoteMark = null;
+        }
 
         // Watermark resolution order:
         //   1. Admin-uploaded watermark (overrideWatermarkCvId set by caller) —
@@ -3346,6 +3378,10 @@ public with sharing class DocGenHtmlRenderer {
             }
         }
 
+        // #661 — a footnote or endnote reference has no <w:t>, so without this
+        // the reference number was dropped along with the note.
+        runContent += noteMarksForRun(rXml, openTags.contains('<sup>'));
+
         if (runContent.length() == 0) {
             return '';
         }
@@ -3354,6 +3390,196 @@ public with sharing class DocGenHtmlRenderer {
             return '<span style="' + style + '">' + openTags + runContent + closeTags + '</span>';
         }
         return openTags + runContent + closeTags;
+    }
+
+    /**
+     * #661 — footnotes or endnotes of one document. Word places footnotes at the
+     * foot of the page, but Flying Saucer has no per-page footnote area, so the
+     * PDF lists the referenced notes, in reference order, after the body.
+     */
+    private class NoteSet {
+        String kind; // 'footnote' or 'endnote'
+        String numberFormat;
+        Map<String, String> bodyById = new Map<String, String>();
+        List<String> referencedIds = new List<String>();
+        Map<String, String> markById = new Map<String, String>();
+        Integer numbered = 0;
+    }
+
+    /**
+     * Reads <w:footnote> or <w:endnote> elements into a NoteSet. Separator and
+     * continuation notes are layout parts, never referenced, so they are skipped.
+     */
+    @TestVisible
+    private static NoteSet parseNotes(String partXml, String kind, String numberFormat) {
+        NoteSet notes = new NoteSet();
+        notes.kind = kind;
+        notes.numberFormat = numberFormat;
+        if (String.isBlank(partXml)) {
+            return notes;
+        }
+        String openTag = '<w:' + kind + ' ';
+        String closeTag = '</w:' + kind + '>';
+        Integer cursor = 0;
+        while (cursor < partXml.length()) {
+            Integer start = partXml.indexOf(openTag, cursor);
+            if (start == -1) {
+                break;
+            }
+            Integer tagEnd = partXml.indexOf('>', start);
+            if (tagEnd == -1) {
+                break;
+            }
+            String tag = partXml.substring(start, tagEnd + 1);
+            if (tag.endsWith('/>')) {
+                cursor = tagEnd + 1;
+                continue;
+            }
+            Integer noteEnd = partXml.indexOf(closeTag, tagEnd);
+            if (noteEnd == -1) {
+                break;
+            }
+            String id = extractAttr(tag, 'w:' + kind, 'w:id');
+            String type = extractAttr(tag, 'w:' + kind, 'w:type');
+            if (id != null && (type == null || type == 'normal')) {
+                notes.bodyById.put(id, partXml.substring(tagEnd + 1, noteEnd));
+            }
+            cursor = noteEnd + closeTag.length();
+        }
+        return notes;
+    }
+
+    /** The note number format from the document's <w:footnotePr>/<w:endnotePr>, or Word's default. */
+    private static String noteNumberFormat(String documentXml, String propertiesTag, String defaultFormat) {
+        if (String.isBlank(documentXml) || !documentXml.contains('<' + propertiesTag + '>')) {
+            return defaultFormat;
+        }
+        String properties = extractElement(documentXml, propertiesTag);
+        String format = String.isBlank(properties) ? null : extractAttr(properties, 'w:numFmt', 'w:val');
+        return String.isBlank(format) ? defaultFormat : format;
+    }
+
+    /**
+     * Superscript marks for the note references in one run, plus the note's own
+     * mark where a note body carries <w:footnoteRef/> or <w:endnoteRef/>. A
+     * reference with w:customMarkFollows gets no number: Word shows the custom
+     * symbol, which follows as ordinary text.
+     */
+    private static String noteMarksForRun(String rXml, Boolean alreadySuperscript) {
+        if (!rXml.contains('<w:footnote') && !rXml.contains('<w:endnote')) {
+            return '';
+        }
+        String marks = noteReferenceMarks(rXml, footnotes) + noteReferenceMarks(rXml, endnotes);
+        if (
+            currentNoteMark != null &&
+            (rXml.contains('<w:footnoteRef/>') ||
+            rXml.contains('<w:footnoteRef ') ||
+            rXml.contains('<w:endnoteRef/>') ||
+            rXml.contains('<w:endnoteRef '))
+        ) {
+            marks += currentNoteMark;
+        }
+        if (marks.length() == 0) {
+            return '';
+        }
+        return alreadySuperscript ? marks : '<sup>' + marks + '</sup>';
+    }
+
+    private static String noteReferenceMarks(String rXml, NoteSet notes) {
+        if (notes == null || notes.bodyById.isEmpty()) {
+            return '';
+        }
+        String openTag = '<w:' + notes.kind + 'Reference';
+        String marks = '';
+        Integer cursor = 0;
+        while (cursor < rXml.length()) {
+            Integer start = rXml.indexOf(openTag, cursor);
+            if (start == -1) {
+                break;
+            }
+            Integer tagEnd = rXml.indexOf('>', start);
+            if (tagEnd == -1) {
+                break;
+            }
+            String tag = rXml.substring(start, tagEnd + 1);
+            cursor = tagEnd + 1;
+            String id = extractAttr(tag, 'w:' + notes.kind + 'Reference', 'w:id');
+            if (id == null || !notes.bodyById.containsKey(id)) {
+                continue;
+            }
+            if (!notes.markById.containsKey(id)) {
+                String mark = '';
+                if (!tag.contains('w:customMarkFollows="1"') && !tag.contains('w:customMarkFollows="true"')) {
+                    notes.numbered++;
+                    mark = formatNoteNumber(notes.numbered, notes.numberFormat);
+                }
+                notes.markById.put(id, mark);
+                notes.referencedIds.add(id);
+            }
+            marks += notes.markById.get(id).escapeHtml4();
+        }
+        return marks;
+    }
+
+    /** Renders the referenced notes after the body, under a short rule like Word's separator. */
+    private static String renderNotes(NoteSet notes, Map<String, String> images) {
+        if (notes == null || notes.referencedIds.isEmpty()) {
+            return '';
+        }
+        String body = '';
+        for (String id : notes.referencedIds) {
+            currentNoteMark = notes.markById.get(id).escapeHtml4();
+            try {
+                body += processBodyContent(notes.bodyById.get(id), images);
+            } finally {
+                currentNoteMark = null;
+            }
+        }
+        return '<div class="docgen-' +
+            notes.kind +
+            's" style="margin-top: 12pt; page-break-inside: avoid">' +
+            '<div style="width: 2in; border-top: 0.5pt solid #000; margin-bottom: 4pt"></div>' +
+            body +
+            '</div>';
+    }
+
+    /** Word's note number formats; anything else falls back to decimal. */
+    @TestVisible
+    private static String formatNoteNumber(Integer n, String format) {
+        if (format == 'lowerRoman' || format == 'upperRoman') {
+            List<Integer> values = new List<Integer>{ 1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1 };
+            List<String> symbols = new List<String>{
+                'm',
+                'cm',
+                'd',
+                'cd',
+                'c',
+                'xc',
+                'l',
+                'xl',
+                'x',
+                'ix',
+                'v',
+                'iv',
+                'i'
+            };
+            String roman = '';
+            Integer rest = n;
+            for (Integer i = 0; i < values.size(); i++) {
+                while (rest >= values[i]) {
+                    roman += symbols[i];
+                    rest -= values[i];
+                }
+            }
+            return format == 'upperRoman' ? roman.toUpperCase() : roman;
+        }
+        if (format == 'lowerLetter' || format == 'upperLetter') {
+            // Word repeats the letter past z: a..z, aa..zz, aaa..
+            String letter = 'abcdefghijklmnopqrstuvwxyz'.substring(Math.mod(n - 1, 26), Math.mod(n - 1, 26) + 1);
+            String out = letter.repeat((n - 1) / 26 + 1);
+            return format == 'upperLetter' ? out.toUpperCase() : out;
+        }
+        return String.valueOf(n);
     }
 
     // Wingdings/Symbol → Unicode for checkbox/check glyphs. Flying Saucer can't render
