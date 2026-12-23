@@ -103,8 +103,12 @@ private class DocGenControllerCoverageTest {
 
     @IsTest
     static void clearWatermarkImageWithNullIsNoop() {
-        // No exception, no DML, just returns
+        // No exception, no query, no DML, just returns
+        Integer queriesBefore = Limits.getQueries();
+        Integer dmlBefore = Limits.getDmlStatements();
         DocGenController.clearWatermarkImage(null);
+        System.assertEquals(queriesBefore, Limits.getQueries(), 'A null version Id should not query');
+        System.assertEquals(dmlBefore, Limits.getDmlStatements(), 'A null version Id should not write');
     }
 
     @IsTest
@@ -454,9 +458,11 @@ private class DocGenControllerCoverageTest {
         insert tmpl;
         String signersJson = '[{"signerName":"T","signerEmail":"t@t.com","roleName":"Buyer","contactId":""}]';
 
+        List<DocGenSignatureSenderController.SignerResult> results;
+        Exception failure;
         Test.startTest();
         try {
-            DocGenSignatureSenderController.createTemplateSignerRequestWithTitle(
+            results = DocGenSignatureSenderController.createTemplateSignerRequestWithTitle(
                 tmpl.Id,
                 acct.Id,
                 signersJson,
@@ -464,9 +470,23 @@ private class DocGenControllerCoverageTest {
                 '{Name} Signed'
             );
         } catch (Exception e) {
-            // Some setup may not be complete — coverage exercise is the goal.
+            failure = e;
         }
         Test.stopTest();
+
+        System.assertEquals(null, failure, 'Titled request should be created: ' + failure);
+        System.assertEquals(1, results.size(), 'One signer result should be returned');
+        List<DocGen_Signature_Request__c> reqs = [
+            SELECT Document_Title_Format__c
+            FROM DocGen_Signature_Request__c
+            WHERE Template__c = :tmpl.Id
+        ];
+        System.assertEquals(1, reqs.size(), 'One signature request should be created');
+        System.assertEquals(
+            '{Name} Signed',
+            reqs[0].Document_Title_Format__c,
+            'The title format override should be stored on the request'
+        );
     }
 
     @IsTest

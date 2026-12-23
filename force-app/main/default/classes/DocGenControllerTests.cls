@@ -6070,53 +6070,84 @@ private class DocGenControllerTests {
     @isTest
     static void testSaveGeneratedDocument_invalidBlob() {
         Account acc = [SELECT Id FROM Account LIMIT 1];
-        Boolean threw = false;
+        Integer filesBefore = [SELECT COUNT() FROM ContentDocumentLink WHERE LinkedEntityId = :acc.Id];
+        Exception failure;
         try {
             DocGenController.saveGeneratedDocument(acc.Id, 'test.docx', 'not_valid_base64!!!', 'docx');
         } catch (Exception e) {
-            threw = true;
+            failure = e;
         }
-        // May or may not throw — exercises the error handling path
+        System.assertNotEquals(null, failure, 'Invalid base64 must be refused');
+        System.assert(
+            failure.getMessage().startsWith('Error saving document to record'),
+            'Unexpected error: ' + failure.getMessage()
+        );
+        System.assertEquals(
+            filesBefore,
+            [SELECT COUNT() FROM ContentDocumentLink WHERE LinkedEntityId = :acc.Id],
+            'No file should be attached to the record'
+        );
     }
 
     @isTest
     static void testDeleteTemplate_invalidId() {
+        Integer templatesBefore = [SELECT COUNT() FROM DocGen_Template__c];
+        Exception failure;
         try {
             DocGenController.deleteTemplate(null);
         } catch (Exception e) {
-            // Expected — exercises error handling path
+            failure = e;
         }
+        System.assert(failure instanceof AuraHandledException, 'A missing Id must be refused: ' + failure);
+        System.assert(
+            failure.getMessage().startsWith('Error deleting template.'),
+            'Unexpected error: ' + failure.getMessage()
+        );
+        System.assertEquals(templatesBefore, [SELECT COUNT() FROM DocGen_Template__c], 'No template should be deleted');
     }
 
     @isTest
     static void testSaveTemplate_invalidFields() {
-        Boolean threw = false;
+        Integer templatesBefore = [SELECT COUNT() FROM DocGen_Template__c];
+        Exception failure;
         try {
             DocGenController.saveTemplate(new Map<String, Object>{ 'Name' => null }, false, null);
         } catch (Exception e) {
-            threw = true;
+            failure = e;
         }
-        // May or may not throw — exercises the code path
+        System.assert(
+            failure instanceof AuraHandledException,
+            'A save without a template Id must be refused: ' + failure
+        );
+        System.assertEquals(templatesBefore, [SELECT COUNT() FROM DocGen_Template__c], 'No template should be created');
     }
 
     @isTest
     static void testGetContentVersionBase64_invalidId() {
+        Exception failure;
         try {
-            String result = DocGenController.getContentVersionBase64(null);
-            // May return null or throw — either exercises the path
+            DocGenController.getContentVersionBase64(null);
         } catch (Exception e) {
-            // Expected
+            failure = e;
         }
+        System.assert(failure instanceof AuraHandledException, 'A missing Id must be refused: ' + failure);
+        System.assertEquals('Content Version Id is required.', failure.getMessage(), 'Unexpected error message');
     }
 
     @isTest
     static void testGenerateDocumentParts_invalidTemplate() {
         Account acc = [SELECT Id FROM Account LIMIT 1];
+        Exception failure;
         try {
             DocGenController.generateDocumentParts(null, acc.Id, null, null);
         } catch (Exception e) {
-            // Expected — exercises error handling path
+            failure = e;
         }
+        System.assert(failure instanceof AuraHandledException, 'A missing template must be refused: ' + failure);
+        System.assert(
+            failure.getMessage().startsWith('Error generating document parts.'),
+            'Unexpected error: ' + failure.getMessage()
+        );
     }
 
     // =========================================================================
