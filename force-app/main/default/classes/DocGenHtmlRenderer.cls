@@ -252,6 +252,13 @@ public with sharing class DocGenHtmlRenderer {
     // Numbering XML from template — set before calling convertToHtml for list type resolution
     public static String numberingXml;
 
+    // #662 — numbered list items already rendered, per Word list (w:numId), so a list the
+    // author continued after an ordinary paragraph keeps counting instead of restarting
+    // at 1. Reset by the outermost processBodyContent call (the body, or one header or
+    // footer); table cells are rendered inside it and share the count, as in Word.
+    private static Map<String, Integer> listItemCounts = new Map<String, Integer>();
+    private static Integer bodyContentDepth = 0;
+
     // Unit conversions
     private static final Decimal HALF_POINTS_TO_PT = 0.5; // half-points → pt (÷2)
     private static final Decimal TWIPS_TO_PT = 0.05; // twips → pt (÷20)
@@ -1837,6 +1844,18 @@ public with sharing class DocGenHtmlRenderer {
      * Handles consecutive list paragraphs by wrapping them in <ul>/<ol>.
      */
     private static String processBodyContent(String xml, Map<String, String> images) {
+        if (bodyContentDepth == 0) {
+            listItemCounts = new Map<String, Integer>();
+        }
+        bodyContentDepth++;
+        try {
+            return processBodyContentInner(xml, images);
+        } finally {
+            bodyContentDepth--;
+        }
+    }
+
+    private static String processBodyContentInner(String xml, Map<String, String> images) {
         // Pre-pass: unwrap textbox structures (<mc:AlternateContent>, <wps:wsp>,
         // <v:textbox>) so their inner <w:txbxContent> paragraphs flow as regular
         // siblings. Without this, the textbox content is silently dropped because
@@ -1900,6 +1919,7 @@ public with sharing class DocGenHtmlRenderer {
                 if (li.isList) {
                     // Collect consecutive list paragraphs
                     List<String> listItems = new List<String>();
+                    List<String> itemNumIds = new List<String>{ li.numId };
                     Boolean isNumbered = li.isNumbered;
                     listItems.add(elements[i]);
                     Integer j = i + 1;
@@ -1909,9 +1929,19 @@ public with sharing class DocGenHtmlRenderer {
                             break;
                         }
                         listItems.add(elements[j]);
+                        itemNumIds.add(nextLi.numId);
                         j++;
                     }
-                    result += renderList(listItems, isNumbered, images);
+                    // #662 — a group that continues a Word list already started above
+                    // (same w:numId, an ordinary paragraph in between) starts where it
+                    // left off.
+                    Integer startAt = 1 + itemCountSoFar(li.numId);
+                    for (String itemNumId : itemNumIds) {
+                        if (itemNumId != null) {
+                            listItemCounts.put(itemNumId, itemCountSoFar(itemNumId) + 1);
+                        }
+                    }
+                    result += renderList(listItems, isNumbered, images, startAt);
                     i = j;
                 } else {
                     String firstEffectivePPr = resolveEffectiveParagraphPPr(extractElement(elements[i], 'w:pPr'));
@@ -1977,6 +2007,7 @@ public with sharing class DocGenHtmlRenderer {
                 ilvl = '0';
             }
             li.isNumbered = isNumberedList(numId, ilvl);
+            li.numId = numId;
             return li;
         }
 
@@ -1990,12 +2021,33 @@ public with sharing class DocGenHtmlRenderer {
         return li;
     }
 
+    // #662 — list items rendered so far for a Word list (w:numId); 0 when none.
+    private static Integer itemCountSoFar(String numId) {
+        if (numId == null || !listItemCounts.containsKey(numId)) {
+            return 0;
+        }
+        return listItemCounts.get(numId);
+    }
+
     /**
-     * Renders a group of consecutive list paragraphs as <ul> or <ol>.
+     * Renders a group of consecutive list paragraphs as <ul> or <ol>. A numbered group
+     * that continues an earlier one (startAt > 1) writes its own numbers: Blob.toPdf
+     * (Flying Saucer) ignores <ol start>, <li value> and counter-reset on list-item, so
+     * the native marker would restart at 1. Each item instead carries its number in a
+     * hanging span (width plus padding pulled back by the negative margin), laid out where
+     * the native marker sits, so the text lines up with the list above it.
      */
-    private static String renderList(List<String> listItems, Boolean isNumbered, Map<String, String> images) {
+    @TestVisible
+    private static String renderList(
+        List<String> listItems,
+        Boolean isNumbered,
+        Map<String, String> images,
+        Integer startAt
+    ) {
         String tag = isNumbered ? 'ol' : 'ul';
-        String result = '<' + tag + '>';
+        Boolean writeNumbers = isNumbered && startAt != null && startAt > 1;
+        String result = writeNumbers ? '<ol style="list-style-type: none">' : '<' + tag + '>';
+        Integer itemNumber = startAt;
         for (String pXml : listItems) {
             String content = processRuns(pXml, images);
             if (String.isBlank(content)) {
@@ -2007,6 +2059,15 @@ public with sharing class DocGenHtmlRenderer {
             String style = '';
             if (String.isNotBlank(pPr)) {
                 style = applyBorderSpacePadding(parseParagraphStyle(pPr), pPr);
+            }
+
+            if (writeNumbers) {
+                content =
+                    '<span style="display: inline-block; width: 1.5em; margin-left: -1.9em; text-align: right; padding-right: 0.4em">' +
+                    itemNumber +
+                    '.</span>' +
+                    content;
+                itemNumber++;
             }
 
             result += '<li' + (String.isNotBlank(style) ? ' style="' + style + '"' : '') + '>' + content + '</li>';
@@ -6212,6 +6273,8 @@ public with sharing class DocGenHtmlRenderer {
     private class ListInfo {
         Boolean isList;
         Boolean isNumbered;
+        // The Word list (w:numId) the paragraph belongs to; null for list styles without numPr.
+        String numId;
     }
 
     // ---------------------------------------------------------------------------
