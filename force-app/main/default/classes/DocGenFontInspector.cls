@@ -1,5 +1,5 @@
 /** Bounded, authoritative static TrueType inspection. No browser metadata is trusted. */
-public class DocGenFontInspector {
+public with sharing class DocGenFontInspector {
     public static final Integer MAX_FONT_BYTES = 9 * 1024 * 1024;
     private static final String BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
     private String data;
