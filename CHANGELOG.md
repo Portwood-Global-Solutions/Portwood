@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- A numbered list in a Word template keeps counting after a note between two steps, so the PDF shows 1, 2, 3 just as Word does instead of starting again at 1. [Issue #662](https://github.com/Portwood-Global-Solutions/Portwood/issues/662)
+
+### Fixed
+
+- **Word-to-PDF restarted a continued numbered list (#662).** `DocGenHtmlRenderer.processBodyContent` rendered each run of consecutive list paragraphs as its own `<ol>`, so a list the author continued after an ordinary paragraph (same `w:numId`) began again at 1 in the PDF. The renderer now counts the items already rendered for each `w:numId` across the body, table cells included, and a continued group carries on from that count. Because `Blob.toPdf` ignores `<ol start>`, `<li value>` and `counter-reset` on list items, a continued group writes its own numbers in a hanging span that lines up with the native markers. Lists Word restarted (a new `w:numId`), bullet lists and lists with no paragraph in between are unchanged.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage

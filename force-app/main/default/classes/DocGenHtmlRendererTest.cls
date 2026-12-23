@@ -3925,4 +3925,131 @@ private class DocGenHtmlRendererTest {
             'the non-Latin letter is in a Unicode-font run'
         );
     }
+
+    // #662 — a Word list continued after an ordinary paragraph keeps counting.
+    private static final String NUMBERING_662 =
+        '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+        '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>' +
+        '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>' +
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>' +
+        '<w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>' +
+        '<w:num w:numId="3"><w:abstractNumId w:val="1"/></w:num>' +
+        '</w:numbering>';
+
+    private static String listItem662(String numId, String text) {
+        return '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="' +
+            numId +
+            '"/></w:numPr></w:pPr><w:r><w:t>' +
+            text +
+            '</w:t></w:r></w:p>';
+    }
+
+    private static String plain662(String text) {
+        return '<w:p><w:r><w:t>' + text + '</w:t></w:r></w:p>';
+    }
+
+    private static String doc662(String body) {
+        return '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+            body +
+            '</w:body></w:document>';
+    }
+
+    private static String marker662(Integer n) {
+        return 'padding-right: 0.4em">' + n + '.</span>';
+    }
+
+    @IsTest
+    static void continuedNumberedListKeepsCountingAfterAParagraph() {
+        DocGenHtmlRenderer.numberingXml = NUMBERING_662;
+        String html = DocGenHtmlRenderer.convertToHtml(
+            doc662(
+                listItem662('1', 'Confirm the delivery date') +
+                    listItem662('1', 'Check the delivery address') +
+                    plain662('If the address is wrong, call the depot.') +
+                    listItem662('1', 'Sign the receipt') +
+                    listItem662('1', 'Keep your copy')
+            )
+        );
+        DocGenHtmlRenderer.numberingXml = null;
+
+        Integer firstList = html.indexOf('<ol>');
+        Integer continued = html.indexOf('<ol style="list-style-type: none">');
+        System.assert(firstList >= 0, 'the first two steps are a native ordered list: ' + html);
+        System.assert(continued > firstList, 'the continued steps write their own numbers: ' + html);
+        System.assert(
+            html.indexOf('If the address is wrong') > firstList && html.indexOf('If the address is wrong') < continued,
+            'the paragraph sits between the two parts of the list'
+        );
+        System.assert(
+            html.contains(marker662(3) + 'Sign the receipt'),
+            'Sign the receipt is numbered 3, not 1: ' + html
+        );
+        System.assert(html.contains(marker662(4) + 'Keep your copy'), 'the next step is 4');
+        System.assert(!html.contains(marker662(1)), 'nothing restarts at 1');
+    }
+
+    @IsTest
+    static void restartedNumberedListStartsAgainAtOne() {
+        // Word's Restart Numbering gives the new part its own w:numId.
+        DocGenHtmlRenderer.numberingXml = NUMBERING_662;
+        String html = DocGenHtmlRenderer.convertToHtml(
+            doc662(
+                listItem662('1', 'First list, one') +
+                    listItem662('1', 'First list, two') +
+                    plain662('A new section.') +
+                    listItem662('2', 'Second list, one')
+            )
+        );
+        DocGenHtmlRenderer.numberingXml = null;
+
+        System.assertEquals(2, html.countMatches('<ol>'), 'both parts are plain ordered lists: ' + html);
+        System.assert(!html.contains('list-style-type: none'), 'a different list is not continued');
+    }
+
+    @IsTest
+    static void continuedListCountsItemsInsideTables() {
+        // Word counts a list in document order, table cells included.
+        DocGenHtmlRenderer.numberingXml = NUMBERING_662;
+        String html = DocGenHtmlRenderer.convertToHtml(
+            doc662(
+                listItem662('1', 'Before the table') +
+                    '<w:tbl><w:tr><w:tc>' +
+                    listItem662('1', 'Inside the table') +
+                    '</w:tc></w:tr></w:tbl>' +
+                    plain662('After the table.') +
+                    listItem662('1', 'After the paragraph')
+            )
+        );
+        DocGenHtmlRenderer.numberingXml = null;
+
+        System.assert(html.contains(marker662(2) + 'Inside the table'), 'the cell item is 2: ' + html);
+        System.assert(html.contains(marker662(3) + 'After the paragraph'), 'the next item is 3: ' + html);
+    }
+
+    @IsTest
+    static void listCountsStartAfreshForEachDocument() {
+        DocGenHtmlRenderer.numberingXml = NUMBERING_662;
+        String body = doc662(listItem662('1', 'Only step') + plain662('Note.') + listItem662('1', 'Second step'));
+        String first = DocGenHtmlRenderer.convertToHtml(body);
+        String second = DocGenHtmlRenderer.convertToHtml(body);
+        DocGenHtmlRenderer.numberingXml = null;
+
+        System.assert(first.contains(marker662(2) + 'Second step'), 'first document: ' + first);
+        System.assert(
+            second.contains(marker662(2) + 'Second step'),
+            'a second document in the same transaction starts again at 1, so its next step is 2: ' + second
+        );
+    }
+
+    @IsTest
+    static void bulletListSplitByAParagraphStaysBulleted() {
+        DocGenHtmlRenderer.numberingXml = NUMBERING_662;
+        String html = DocGenHtmlRenderer.convertToHtml(
+            doc662(listItem662('3', 'Bullet one') + plain662('Note.') + listItem662('3', 'Bullet two'))
+        );
+        DocGenHtmlRenderer.numberingXml = null;
+
+        System.assertEquals(2, html.countMatches('<ul>'), 'both parts stay bullet lists: ' + html);
+        System.assert(!html.contains('</span>Bullet two'), 'no number is written in front of a bullet');
+    }
 }

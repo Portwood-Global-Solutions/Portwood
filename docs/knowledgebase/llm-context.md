@@ -989,6 +989,21 @@ For PDF output, simple tables and common fonts are easiest to maintain. Use fixe
 
 Files larger than **10 MB** are rejected by the template uploader. Compress large pictures in Word before uploading.
 
+#### Continue a numbered list after a note
+
+You can put an ordinary paragraph, such as a note or a warning, between two numbered steps, and keep the numbering going after it.
+
+1. In Word, type your numbered steps.
+2. Between two steps, add the note as a normal paragraph (turn numbering off for that line).
+3. On the next step, Word may restart at 1. If it does, right-click the number and choose **Continue Numbering**.
+4. Upload the file and generate a PDF.
+
+The PDF numbers the steps the same way Word does. For example, steps 1 and 2, the note, then step 3.
+
+To start again at 1 instead, right-click the number in Word and choose **Restart at 1**.
+
+**You are done when:** The step numbers in the PDF match the numbers in Word, and any sentence that refers to a step number (such as "see step 3") points to the right step.
+
 For a full-page Word cover, set the section margins and header/footer distances deliberately. For a cover with artwork at the page edge, Word-to-PDF conversion preserves a distance of zero. Check the cover and first body page for an unwanted extra page.
 
 <a id="import-html"></a>
