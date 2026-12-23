@@ -6531,11 +6531,14 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                     if (!found) {
                         // If first segment doesn't match, it may be the base object name
                         // (e.g., "Contact" in {!Contact.FirstName}). Skip it and continue.
+                        // #644 — not when it names a lookup on this record: an empty lookup
+                        // is absent from the map, and skipping it read the record's own
+                        // field ({Account.Name} printed a Contact's own Name).
                         if (
                             i == 0 &&
                             parts.size() > 1 &&
                             !part.endsWithIgnoreCase('__r') &&
-                            (inferBaseObject || isAggregateRowType(data, part))
+                            ((inferBaseObject && !isEmptyParentLookup(data, part)) || isAggregateRowType(data, part))
                         ) {
                             continue;
                         }
@@ -6557,6 +6560,41 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             }
         }
         return current;
+    }
+
+    // #644 — lower-cased lookup relationship names per SObject type, cached per transaction.
+    private static Map<Schema.SObjectType, Set<String>> lookupNamesByType = new Map<Schema.SObjectType, Set<String>>();
+
+    // #644 — true when `relName` is a lookup relationship of the row's own record type
+    // (known from its Id) rather than the type's own name. Such a segment is missing
+    // from the map because the lookup is empty, so the tag must resolve to nothing.
+    // Rows with no Id (plain test maps, custom data providers) keep the old behaviour.
+    private static Boolean isEmptyParentLookup(Map<String, Object> row, String relName) {
+        Object rawId = row.get('Id');
+        if (rawId == null) {
+            return false;
+        }
+        Schema.SObjectType rowType;
+        try {
+            rowType = Id.valueOf(String.valueOf(rawId)).getSObjectType();
+        } catch (Exception ignored) {
+            return false;
+        }
+        if (rowType == null || rowType.getDescribe().getName().equalsIgnoreCase(relName)) {
+            return false;
+        }
+        Set<String> lookupNames = lookupNamesByType.get(rowType);
+        if (lookupNames == null) {
+            lookupNames = new Set<String>();
+            for (Schema.SObjectField f : rowType.getDescribe().fields.getMap().values()) {
+                String rn = f.getDescribe().getRelationshipName();
+                if (rn != null) {
+                    lookupNames.add(rn.toLowerCase());
+                }
+            }
+            lookupNamesByType.put(rowType, lookupNames);
+        }
+        return lookupNames.contains(relName.toLowerCase());
     }
 
     // Only an actual record type can qualify an aggregate field. Dropping an absent
@@ -13121,6 +13159,9 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
                 return out;
             }
             SObject row = rows[0];
+            // #644 — the Id tells resolveValue the record type, so an empty lookup
+            // such as {Account.Name} titles as blank instead of the record's own Name.
+            out.put('Id', row.Id);
             for (String path : fieldPaths) {
                 Object val = walkRelationshipPath(row, path);
                 if (val == null) {

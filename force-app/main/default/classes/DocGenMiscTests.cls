@@ -7658,6 +7658,79 @@ private class DocGenMiscTests {
         System.assert(result.contains('SkipPrefix'), 'Should skip base object prefix and resolve Name, got: ' + result);
     }
 
+    // #644 — an empty lookup is absent from the data map; its tags must render blank,
+    // not fall through to the record's own field of the same name.
+    @IsTest
+    static void testIssue644EmptyLookupRendersBlank() {
+        Contact con = new Contact(FirstName = 'Nina', LastName = 'NoAccount', Phone = '555-111-1111');
+        insert con;
+        // Shape of the retriever's map for a Contact with no Account: no 'Account' key.
+        Map<String, Object> noAcct = new Map<String, Object>{
+            'Id' => con.Id,
+            'Name' => 'Nina NoAccount',
+            'Phone' => '555-111-1111'
+        };
+        Map<String, Object> linked = new Map<String, Object>{
+            'Id' => con.Id,
+            'Name' => 'Nina NoAccount',
+            'Phone' => '555-111-1111',
+            'Account' => new Map<String, Object>{ 'Name' => 'Acme', 'Phone' => '555-999-9999' }
+        };
+        String tpl = 'Co=[{Account.Name}] Ph=[{Account.Phone}] Self=[{Contact.Name}] Bang=[{!Account.Name}]';
+
+        Test.startTest();
+        String emptyResult = DocGenService.processXmlForTest(tpl, noAcct);
+        String linkedResult = DocGenService.processXmlForTest(tpl, linked);
+        Test.stopTest();
+
+        System.assert(emptyResult.contains('Co=[]'), 'Empty lookup Name must be blank, got: ' + emptyResult);
+        System.assert(emptyResult.contains('Ph=[]'), 'Empty lookup Phone must be blank, got: ' + emptyResult);
+        System.assert(emptyResult.contains('Bang=[]'), '{!Account.Name} must be blank too, got: ' + emptyResult);
+        System.assert(
+            emptyResult.contains('Self=[Nina NoAccount]'),
+            'The record type prefix must still resolve, got: ' + emptyResult
+        );
+        System.assert(linkedResult.contains('Co=[Acme]'), 'A set lookup resolves, got: ' + linkedResult);
+        System.assert(linkedResult.contains('Ph=[555-999-9999]'), 'A set lookup resolves, got: ' + linkedResult);
+    }
+
+    // #644 — same rule inside a loop row: an empty lookup on the row is blank.
+    @IsTest
+    static void testIssue644EmptyLookupInLoopRowRendersBlank() {
+        Account acc = new Account(Name = 'Loop Parent');
+        insert acc;
+        Contact con = new Contact(LastName = 'RowNoBoss', AccountId = acc.Id);
+        insert con;
+        Map<String, Object> data = new Map<String, Object>{
+            'Id' => acc.Id,
+            'Name' => 'Loop Parent',
+            'Contacts' => new Map<String, Object>{
+                'totalSize' => 1,
+                'records' => new List<Object>{ new Map<String, Object>{ 'Id' => con.Id, 'Name' => 'RowNoBoss' } }
+            }
+        };
+
+        Test.startTest();
+        String result = DocGenService.processXmlForTest('{#Contacts}({ReportsTo.Name}|{Name}){/Contacts}', data);
+        Test.stopTest();
+
+        System.assert(result.contains('(|RowNoBoss)'), 'Empty row lookup must be blank, got: ' + result);
+    }
+
+    // #644 — document titles: {Account.Name} on a Contact with no Account is blank.
+    @IsTest
+    static void testIssue644TitleEmptyLookupRendersBlank() {
+        Contact con = new Contact(FirstName = 'Nina', LastName = 'NoAccount');
+        insert con;
+        String fmt = '[{Account.Name}] {LastName}';
+
+        Test.startTest();
+        String title = DocGenService.generateDocTitle(fmt, DocGenService.loadRecordDataForTitle(con.Id, fmt));
+        Test.stopTest();
+
+        System.assertEquals('[] NoAccount', title, 'An empty lookup must title as blank');
+    }
+
     // =========================================================================
     // DocGenService — resolveValue with SObject instance
     // =========================================================================

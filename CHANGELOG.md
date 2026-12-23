@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- A tag that reads a related record, such as `{Account.Name}` on a Contact, is left blank when there is no related record, instead of showing the record's own details. [Issue #644](https://github.com/Portwood-Global-Solutions/Portwood/issues/644)
+
+### Fixed
+
+- **Empty lookups printed the record's own fields (#644).** On a Contact with no Account, `{Account.Name}` and `{Account.Phone}` printed the Contact's own name and personal phone, with no error, so a letter could show a person's private number as the company phone. The same happened in document titles, and inside loops, where `{ReportsTo.Name}` on a row with no manager printed the row's own name. An empty lookup is missing from the merged data, and Portwood mistook its name for the object's own prefix, as in `{Contact.Name}`, and dropped it. These tags now render blank, as documented. Filled lookups, and tags that start with the object's own name such as `{Contact.Name}` or `{!Contact.FirstName}`, are unchanged. Large-dataset documents already rendered these tags blank.
+
+### Added
+
+- Apex tests for empty lookups in the document body, loop rows and document titles, and a check in `scripts/e2e-07-syntax7.apex` covering the body, title and large-dataset paths.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
