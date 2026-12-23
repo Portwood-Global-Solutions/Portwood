@@ -318,6 +318,20 @@ for (Object o : specs) {
     if (tp != null && tp != '') ver.${ns}Type__c = tp;
     insert ver;
 
+    // LINK THE BODY FILE TO THE TEMPLATE (#636).
+    //
+    // uploadCv publishes the body over REST before the template exists, so the
+    // file starts out linked to nobody but the installing admin. Generation reads
+    // it in a with-sharing class, and SYSTEM_MODE does not lift file sharing, so
+    // every other user could open the template and then failed with "Error
+    // retrieving template data: ContentVersion not found." A template saved in
+    // the app never hits this: it publishes the body with FirstPublishLocationId
+    // set to the template. This link gives the installed body the same access
+    // (ShareType V, Visibility AllUsers): anyone who can read the template can
+    // read its body.
+    Id bodyDocId = [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :(Id) s.get('cvId') LIMIT 1].ContentDocumentId;
+    insert new ContentDocumentLink(ContentDocumentId = bodyDocId, LinkedEntityId = tpl.Id, ShareType = 'V', Visibility = 'AllUsers');
+
     // THE DESIGNER READS A DIFFERENT FILE.
     //
     // Generation resolves the body through the version's Content_Version_Id__c,
