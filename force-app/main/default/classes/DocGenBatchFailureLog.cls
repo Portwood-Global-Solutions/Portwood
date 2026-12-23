@@ -18,9 +18,14 @@
 public without sharing class DocGenBatchFailureLog {
     // Every line written here contains this text; DocGenBatch finds the lines by it.
     public static final String MARKER = ' — Salesforce stopped this record before Portwood could log it: ';
+    // #626: the line written when the batch fails before any record runs.
+    public static final String START_FAILURE = 'Bulk generation could not start. Salesforce stopped the batch: ';
+    // A job still waiting on its batch. Never overwrites Cancelled or a finished status.
+    private static final Set<String> OPEN_STATUSES = new Set<String>{ 'Queued', 'Processing', 'Recovering' };
     private static final Integer MAX_LOG_LENGTH = 32000;
 
     public static void record(List<BatchApexErrorEvent> events) {
+        recordStartFailures(events);
         List<BatchApexErrorEvent> chunks = new List<BatchApexErrorEvent>();
         Set<Id> eventJobIds = new Set<Id>();
         for (BatchApexErrorEvent evt : events) {
@@ -84,6 +89,49 @@ public without sharing class DocGenBatchFailureLog {
                 }
             }
             job.Error_Log__c = log;
+        }
+        if (!jobs.isEmpty()) {
+            Database.update(jobs, AccessLevel.SYSTEM_MODE);
+        }
+    }
+
+    /**
+     * #626: a batch whose start() throws runs no chunk and no finish(), and the throw
+     * rolls back everything start() wrote. The job stayed Queued with an empty log
+     * while Apex Jobs showed Failed. The batch Id is saved when the job is submitted,
+     * so the START event can still find the job: mark it Failed and log the reason.
+     */
+    private static void recordStartFailures(List<BatchApexErrorEvent> events) {
+        Map<String, String> lineByBatch = new Map<String, String>();
+        for (BatchApexErrorEvent evt : events) {
+            if (evt.Phase == 'START' && String.isNotBlank(evt.AsyncApexJobId)) {
+                lineByBatch.put(
+                    String.valueOf(Id.valueOf(evt.AsyncApexJobId)),
+                    START_FAILURE + evt.ExceptionType + ': ' + evt.Message
+                );
+            }
+        }
+        if (lineByBatch.isEmpty()) {
+            return;
+        }
+        List<DocGen_Job__c> jobs;
+        try {
+            jobs = [
+                SELECT Id, Batch_Apex_Job_Id__c, Error_Log__c
+                FROM DocGen_Job__c
+                WHERE Batch_Apex_Job_Id__c IN :lineByBatch.keySet() AND Status__c IN :OPEN_STATUSES
+                WITH SYSTEM_MODE
+                FOR UPDATE
+            ];
+        } catch (QueryException e) {
+            throw new EventBus.RetryableException(e.getMessage());
+        }
+        for (DocGen_Job__c job : jobs) {
+            String line = lineByBatch.get(job.Batch_Apex_Job_Id__c);
+            if (job.Error_Log__c == null || !job.Error_Log__c.contains(line)) {
+                job.Error_Log__c = append(job.Error_Log__c, line);
+            }
+            job.Status__c = 'Failed';
         }
         if (!jobs.isEmpty()) {
             Database.update(jobs, AccessLevel.SYSTEM_MODE);
