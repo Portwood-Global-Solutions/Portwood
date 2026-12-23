@@ -1480,9 +1480,12 @@ public without sharing class DocGenSignatureService {
 
                     // Build image URL map for template images (no signature images needed)
                     Map<String, String> imageUrlMap = new Map<String, String>();
-                    if (imagesByRelId != null) {
+                    if (imagesByRelId != null && !imagesByRelId.isEmpty()) {
+                        // For non-signature images, save as CV and use relative URL.
+                        // All images are inserted in one DML after the loop.
+                        List<String> relIds = new List<String>();
+                        List<ContentVersion> imgCvs = new List<ContentVersion>();
                         for (String relId : imagesByRelId.keySet()) {
-                            // For non-signature images, save as CV and use relative URL
                             String base64Val = imagesByRelId.get(relId);
                             String ext = (base64Val.startsWith('/9j/') || base64Val.startsWith('/9J/'))
                                 ? 'jpeg'
@@ -1492,14 +1495,18 @@ public without sharing class DocGenSignatureService {
                             imgCv.PathOnClient = 'docgen_sig_img_' + relId + '.' + ext;
                             imgCv.VersionData = EncodingUtil.base64Decode(base64Val);
                             imgCv.FirstPublishLocationId = requestId;
-                            // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Create").
-                            DocGenFlsGuard.assertCreateable(
-                                imgCv,
-                                new Set<String>{ 'Title', 'PathOnClient', 'VersionData', 'FirstPublishLocationId' }
-                            );
-                            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-                            Database.insert(new List<ContentVersion>{ imgCv }, false, AccessLevel.SYSTEM_MODE);
-                            imageUrlMap.put(relId, '/sfc/servlet.shepherd/version/download/' + imgCv.Id);
+                            relIds.add(relId);
+                            imgCvs.add(imgCv);
+                        }
+                        // v2.0.1 — per-field access check.
+                        DocGenFlsGuard.assertCreateable(
+                            imgCvs,
+                            new Set<String>{ 'Title', 'PathOnClient', 'VersionData', 'FirstPublishLocationId' }
+                        );
+                        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+                        Database.insert(imgCvs, false, AccessLevel.SYSTEM_MODE);
+                        for (Integer i = 0; i < imgCvs.size(); i++) {
+                            imageUrlMap.put(relIds[i], '/sfc/servlet.shepherd/version/download/' + imgCvs[i].Id);
                         }
                     }
 
