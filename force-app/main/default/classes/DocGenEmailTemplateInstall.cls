@@ -49,6 +49,7 @@ global with sharing class DocGenEmailTemplateInstall implements InstallHandler {
         for (DocGen_Email_Template__c t : [
             SELECT Type__c
             FROM DocGen_Email_Template__c
+            WHERE Type__c IN :DocGenEmailTemplateService.ALL_TYPES
             WITH SYSTEM_MODE
         ]) {
             // NOPMD
@@ -92,7 +93,7 @@ global with sharing class DocGenEmailTemplateInstall implements InstallHandler {
 
         DocGenFlsGuard.assertCreateable(
             toInsert,
-            new Set<String>{ 'Type__c', 'Subject__c', 'Body_Html__c', 'Is_Active__c', 'Description__c' }
+            new Set<String>{ 'Name', 'Type__c', 'Subject__c', 'Body_Html__c', 'Is_Active__c', 'Description__c' }
         );
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         Database.insert(toInsert, AccessLevel.SYSTEM_MODE);
