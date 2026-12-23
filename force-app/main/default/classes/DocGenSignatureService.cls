@@ -1400,7 +1400,8 @@ public without sharing class DocGenSignatureService {
      * Much simpler than the old 2-stage pipeline since there are no image blobs to manage.
      */
     // CxSAST: without sharing required for guest user signing context; access gated by cryptographic token
-    public class SignaturePdfQueueable implements Queueable, Database.AllowsCallouts {
+    // Inner classes do not inherit the outer class's sharing, so state it here.
+    public without sharing class SignaturePdfQueueable implements Queueable, Database.AllowsCallouts {
         private Id requestId;
 
         public SignaturePdfQueueable(Id requestId) {
@@ -1554,6 +1555,8 @@ public without sharing class DocGenSignatureService {
                                 cvRes.getErrors()[0].getMessage()
                         );
                     }
+                    DocGenFlsGuard.assertAccessible(ContentVersion.sObjectType, new Set<String>{ 'ContentDocumentId' });
+                    /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
                     protectedSignedContentDocumentId = [
                         SELECT ContentDocumentId
                         FROM ContentVersion
@@ -1692,7 +1695,8 @@ public without sharing class DocGenSignatureService {
      * Merges template with record data, stamps typed-name signatures into XML, renders PDF.
      */
     // CxSAST: without sharing required for guest user signing context; access gated by cryptographic token
-    public class TemplateSignaturePdfQueueable implements Queueable, Database.AllowsCallouts {
+    // Inner classes do not inherit the outer class's sharing, so state it here.
+    public without sharing class TemplateSignaturePdfQueueable implements Queueable, Database.AllowsCallouts {
         private Id requestId;
 
         public TemplateSignaturePdfQueueable(Id requestId) {
@@ -1850,6 +1854,8 @@ public without sharing class DocGenSignatureService {
                                 cvRes.getErrors()[0].getMessage()
                         );
                     }
+                    DocGenFlsGuard.assertAccessible(ContentVersion.sObjectType, new Set<String>{ 'ContentDocumentId' });
+                    /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
                     protectedSignedContentDocumentId = [
                         SELECT ContentDocumentId
                         FROM ContentVersion
