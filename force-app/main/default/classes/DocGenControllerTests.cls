@@ -122,6 +122,36 @@ private class DocGenControllerTests {
         }
     }
 
+    @IsTest
+    static void testPreviewRecordDataDeniedForNonAuthor() {
+        // A DocGen_User can generate documents but cannot edit templates, so the
+        // template-design preview (which runs a browser-supplied query config) is refused.
+        Account acc = TestDataFactory.getTestAccount();
+        User u = buildLowPrivUser();
+        insert new PermissionSetAssignment(
+            AssigneeId = u.Id,
+            PermissionSetId = [SELECT Id FROM PermissionSet WHERE Name = 'DocGen_User' LIMIT 1]
+            .Id
+        );
+
+        Test.startTest();
+        String message;
+        System.runAs(u) {
+            try {
+                DocGenController.previewRecordData(acc.Id, 'Account', 'Name');
+            } catch (AuraHandledException e) {
+                message = e.getMessage();
+            }
+        }
+        Test.stopTest();
+
+        System.assertEquals(
+            'Only Portwood template authors can preview record data.',
+            message,
+            'A user without Edit on DocGen_Template__c must not run the preview query'
+        );
+    }
+
     // -----------------------------------------------------------------------
     // getAllTemplates
     // -----------------------------------------------------------------------

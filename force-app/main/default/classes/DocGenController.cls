@@ -2245,6 +2245,13 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
      */
     @AuraEnabled
     public static Map<String, Object> previewRecordData(Id recordId, String baseObject, String queryConfig) {
+        // Template-design preview only (query builder, Canvas designer, template editor).
+        // The query config comes from the browser, so only template authors (Edit on
+        // DocGen_Template__c, granted by DocGen_Admin) may run it. Document generation
+        // reads the saved config and does not come through here.
+        if (!Schema.sObjectType.DocGen_Template__c.isUpdateable()) {
+            throw DocGenService.ahe('Only Portwood template authors can preview record data.');
+        }
         if (recordId == null || String.isBlank(baseObject) || String.isBlank(queryConfig)) {
             return null;
         }
