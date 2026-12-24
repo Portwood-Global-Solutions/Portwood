@@ -5669,20 +5669,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             // native file-preview overlay (LWS forbids blob: iframes). One
             // preview file per template — prior previews are deleted first.
             String previewTitle = 'dg_pdf_preview_' + templateId;
-            List<ContentVersion> old = [
-                SELECT ContentDocumentId
-                FROM ContentVersion
-                WHERE Title = :previewTitle AND IsLatest = TRUE
-                WITH SYSTEM_MODE
-                LIMIT 10
-            ]; // NOPMD ApexCRUDViolation — internal preview artifacts, owner-scoped cleanup
-            if (!old.isEmpty()) {
-                Set<Id> docIds = new Set<Id>();
-                for (ContentVersion c : old) {
-                    docIds.add(c.ContentDocumentId);
-                }
-                delete [SELECT Id FROM ContentDocument WHERE Id IN :docIds]; // NOPMD ApexCRUDViolation
-            }
+            purgePreviousPreviews(previewTitle);
             ContentVersion cv = new ContentVersion(
                 Title = previewTitle,
                 PathOnClient = 'preview.pdf',
@@ -5709,6 +5696,60 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             DocGenService.draftHtmlBodyOverride = null;
             DocGenService.draftHeaderHtmlOverride = null;
             DocGenService.draftFooterHtmlOverride = null;
+        }
+    }
+
+    /**
+     * Removes this template's earlier designer preview files for good (#493).
+     *
+     * A preview is a throwaway: one file per click, needed only until the native
+     * viewer has shown it. A plain delete leaves each one in the Recycle Bin, so
+     * every click added a file there until someone emptied it. Here the previous
+     * live preview is deleted and then purged, and any previews an older version
+     * already sent to the Recycle Bin are purged too.
+     *
+     * Matches only the exact 'dg_pdf_preview_<templateId>' title this method
+     * writes, so documents users generate or save are never touched. Cleanup
+     * must never fail the preview itself: a purge error leaves the file in the
+     * Recycle Bin, as before.
+     */
+    @TestVisible
+    private static void purgePreviousPreviews(String previewTitle) {
+        List<ContentVersion> old = [
+            SELECT ContentDocumentId
+            FROM ContentVersion
+            WHERE Title = :previewTitle AND IsLatest = TRUE
+            WITH SYSTEM_MODE
+            LIMIT 10
+        ]; // NOPMD ApexCRUDViolation — internal preview artifacts, owner-scoped cleanup
+        // Keyed by Id: a file deleted just now also matches the IsDeleted query
+        // below, and emptyRecycleBin rejects a list with a duplicate Id.
+        Map<Id, ContentDocument> toPurge = new Map<Id, ContentDocument>();
+        if (!old.isEmpty()) {
+            Set<Id> docIds = new Set<Id>();
+            for (ContentVersion c : old) {
+                docIds.add(c.ContentDocumentId);
+            }
+            List<ContentDocument> live = [SELECT Id FROM ContentDocument WHERE Id IN :docIds]; // NOPMD ApexCRUDViolation
+            delete live; // NOPMD ApexCRUDViolation
+            toPurge.putAll(live);
+        }
+        try {
+            // Previews deleted earlier (before this fix, or by a purge that failed).
+            toPurge.putAll(
+                [
+                    SELECT Id
+                    FROM ContentDocument
+                    WHERE Title = :previewTitle AND IsDeleted = TRUE
+                    LIMIT 200
+                    ALL ROWS
+                ] // NOPMD ApexCRUDViolation — internal preview artifacts
+            );
+            if (!toPurge.isEmpty()) {
+                Database.emptyRecycleBin(toPurge.values());
+            }
+        } catch (Exception e) {
+            String noop = e.getMessage(); // NOPMD — non-fatal; the file stays in the Recycle Bin
         }
     }
 
