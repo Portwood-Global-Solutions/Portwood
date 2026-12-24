@@ -6811,6 +6811,13 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this._visualOriginalCode = null;
             this._visualEnteredDom = null;
         }
+        // #803 — only an HTML template has a designer body to reload. Word, Excel,
+        // PowerPoint and PDF versions hold binary files: reading one as HTML failed
+        // and toasted "Could not load HTML body" beside "Version activated", although
+        // the activation itself had worked. Their staged state above is still cleared.
+        if (this.editTemplateType !== 'HTML') {
+            return;
+        }
         await this._loadBodyIntoEditor();
         const body = this._lastUploadedHtmlText || '';
         if (!body.trim()) {
