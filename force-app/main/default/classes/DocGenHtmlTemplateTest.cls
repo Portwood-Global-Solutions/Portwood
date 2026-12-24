@@ -1298,6 +1298,86 @@ private class DocGenHtmlTemplateTest {
         System.assertEquals(0, previews, 'Data preview must not persist a preview file');
     }
 
+    // #493 — preview files are throwaways: replacing one must not leave the old one
+    // in the Recycle Bin, and the cleanup must never reach a user's own files.
+    private static Id insertFile(String title, Id linkTo) {
+        ContentVersion cv = new ContentVersion(
+            Title = title,
+            PathOnClient = 'file.pdf',
+            VersionData = Blob.valueOf('%PDF-1.4 test'),
+            FirstPublishLocationId = linkTo
+        );
+        insert cv;
+        return [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :cv.Id].ContentDocumentId;
+    }
+
+    // Files still really in the Recycle Bin. IsDeleted alone is not enough: a purged
+    // (emptyRecycleBin) file keeps showing up in ALL ROWS queries for a while, so
+    // try an undelete — it only succeeds for a file that is in the bin — and roll back.
+    private static Integer binnedCount(String title) {
+        Integer inBin = 0;
+        for (ContentDocument cd : [SELECT Id FROM ContentDocument WHERE Title = :title AND IsDeleted = TRUE ALL ROWS]) {
+            Savepoint sp = Database.setSavepoint();
+            Boolean restorable = Database.undelete(cd.Id, false).isSuccess();
+            Database.rollback(sp);
+            if (restorable) {
+                inBin++;
+            }
+        }
+        return inBin;
+    }
+
+    @IsTest
+    static void previewCleanupPurgesOldPreviewsAndSparesOtherFiles() {
+        Account acct = [SELECT Id FROM Account LIMIT 1];
+        Id tmplId = createHtmlTemplate(null, null, '<html><body><p>{Name}</p></body></html>');
+        String previewTitle = 'dg_pdf_preview_' + tmplId;
+
+        // A preview an older version already soft-deleted, a user's own deleted
+        // file, and the current live preview.
+        Id oldPreview = insertFile(previewTitle, tmplId);
+        delete new ContentDocument(Id = oldPreview);
+        Id usersFile = insertFile('Quote ' + tmplId, acct.Id);
+        delete new ContentDocument(Id = usersFile);
+        insertFile(previewTitle, tmplId);
+        System.assertEquals(1, binnedCount(previewTitle), 'setup: one preview already in the Recycle Bin');
+
+        Test.startTest();
+        DocGenController.purgePreviousPreviews(previewTitle);
+        Test.stopTest();
+
+        System.assertEquals(
+            0,
+            [SELECT COUNT() FROM ContentDocument WHERE Title = :previewTitle],
+            'live preview removed'
+        );
+        System.assertEquals(0, binnedCount(previewTitle), 'no preview may be left in the Recycle Bin');
+        System.assertEquals(1, binnedCount('Quote ' + tmplId), 'a user\'s own deleted file must be left alone');
+    }
+
+    @IsTest
+    static void previewDraftPdfReplacesPreviewWithoutFillingRecycleBin() {
+        Account acct = [SELECT Id FROM Account LIMIT 1];
+        Id tmplId = createHtmlTemplate(null, null, '<html><body><p>{Name}</p></body></html>');
+        String previewTitle = 'dg_pdf_preview_' + tmplId;
+        insertFile(previewTitle, tmplId); // the previous click's preview
+
+        Test.startTest();
+        Map<String, Object> result = DocGenController.previewDraftPdf(
+            tmplId,
+            acct.Id,
+            '<html><body><p>Second click {Name}</p></body></html>',
+            null,
+            null
+        );
+        Test.stopTest();
+
+        List<ContentDocument> live = [SELECT Id FROM ContentDocument WHERE Title = :previewTitle];
+        System.assertEquals(1, live.size(), 'exactly one live preview');
+        System.assertEquals(result.get('contentDocumentId'), live[0].Id, 'the live preview is the new one');
+        System.assertEquals(0, binnedCount(previewTitle), 'the replaced preview must not sit in the Recycle Bin');
+    }
+
     @IsTest
     static void previewDraftPdfRejectsEmptyDraft() {
         Account acct = [SELECT Id FROM Account LIMIT 1];

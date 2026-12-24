@@ -35,6 +35,27 @@ try {
     System.debug('TEMPLATE CREATED: FAIL - ' + e.getMessage());
 }
 
+// #493 — a preview from an earlier click, already sent to the Recycle Bin the way
+// older versions left it. The next preview must purge it. Seeded without a
+// FirstPublishLocationId: creating AND deleting a record-linked file in one
+// transaction makes the platform fault with 'entity is deleted'.
+if (tmpl != null) {
+    try {
+        ContentVersion oldPreview = new ContentVersion(
+            Title = 'dg_pdf_preview_' + tmpl.Id,
+            PathOnClient = 'preview.pdf',
+            VersionData = Blob.valueOf('%PDF-1.4 old preview')
+        );
+        insert oldPreview;
+        delete new ContentDocument(
+            Id = [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :oldPreview.Id]
+            .ContentDocumentId
+        );
+    } catch (Exception e) {
+        System.debug('OLD PREVIEW SEED: ' + e.getMessage());
+    }
+}
+
 if (acct != null && tmpl != null) {
     try {
         String draftHtml =
@@ -94,6 +115,32 @@ if (acct != null && tmpl != null) {
     } catch (Exception e) {
         fail++;
         System.debug('PREVIEW DRAFT PDF: FAIL - ' + e.getMessage() + ' line ' + e.getLineNumber());
+    }
+}
+
+if (tmpl != null) {
+    // A purged file can still appear in ALL ROWS for a while, so count only the ones
+    // an undelete could restore (= really in the Recycle Bin), rolling each back.
+    Integer binned = 0;
+    for (ContentDocument cd : [
+        SELECT Id
+        FROM ContentDocument
+        WHERE Title = :('dg_pdf_preview_' + tmpl.Id) AND IsDeleted = TRUE
+        ALL ROWS
+    ]) {
+        Savepoint sp = Database.setSavepoint();
+        Boolean restorable = Database.undelete(cd.Id, false).isSuccess();
+        Database.rollback(sp);
+        if (restorable) {
+            binned++;
+        }
+    }
+    if (binned == 0) {
+        pass++;
+        System.debug('PREVIEW RECYCLE BIN EMPTY (#493): PASS');
+    } else {
+        fail++;
+        System.debug('PREVIEW RECYCLE BIN EMPTY (#493): FAIL - ' + binned + ' preview file(s) in the Recycle Bin');
     }
 }
 
