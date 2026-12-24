@@ -4301,6 +4301,11 @@ public without sharing class DocGenSignatureController {
             }
         }
 
+        // #773 — every "Signed:" line reads in ONE zone, the org's default: the earlier
+        // signers' lines are formatted here, the completing signer's line in the browser
+        // with the zone returned below (not the guest user's or the signer's computer's).
+        String certTimeZone = certificateTimeZoneId();
+
         Integer othersUnsigned = 0;
         List<Map<String, Object>> roster = new List<Map<String, Object>>();
         for (DocGen_Signer__c s : allSigners) {
@@ -4316,7 +4321,7 @@ public without sharing class DocGenSignatureController {
                     'status' => s.Status__c,
                     'signedAt' => (a != null &&
                         a.Signed_Date__c != null)
-                        ? a.Signed_Date__c.format('MMMM d, yyyy h:mm a z')
+                        ? a.Signed_Date__c.format('MMMM d, yyyy h:mm a z', certTimeZone)
                         : null,
                     'ip' => a != null ? a.IP_Address__c : null,
                     'consent' => a != null ? a.Consent_Captured__c == true : false,
@@ -4372,8 +4377,30 @@ public without sharing class DocGenSignatureController {
             // Completion carries the SAME verify link as the typed/server certificate.
             // Null when no Site URL is configured or the request has no token — the
             // cert then omits the link (file-drop verification still works).
-            'verifyUrl' => DocGenSignatureService.buildVerifyUrl(reqId)
+            'verifyUrl' => DocGenSignatureService.buildVerifyUrl(reqId),
+            // #773 — the zone the browser formats the completing signer's line in, and
+            // the label Apex's 'z' gives it now, so that line matches the others exactly.
+            'timeZone' => certTimeZone,
+            'timeZoneLabel' => System.now().format('z', certTimeZone)
         };
+    }
+
+    /**
+     * #773 — the org's default time zone for Certificate of Completion times. The org's
+     * zone, not the running user's, so a Site guest user's setting can't change it.
+     * Falls back to the running user's zone if the org can't be read.
+     */
+    private static String certificateTimeZoneId() {
+        try {
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            List<Organization> org = [SELECT TimeZoneSidKey FROM Organization WITH SYSTEM_MODE LIMIT 1];
+            if (!org.isEmpty() && String.isNotBlank(org[0].TimeZoneSidKey)) {
+                return org[0].TimeZoneSidKey;
+            }
+        } catch (Exception e) {
+            System.debug(LoggingLevel.WARN, 'Certificate time zone fell back to the user zone: ' + e.getMessage());
+        }
+        return UserInfo.getTimeZone().getID();
     }
 
     /**

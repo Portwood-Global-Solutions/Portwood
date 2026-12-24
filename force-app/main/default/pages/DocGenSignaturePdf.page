@@ -2929,9 +2929,48 @@
                     // Build a timestamp matching the server audit format
                     // ('MMMM d, yyyy h:mm a z') so the completing signer's cert line reads
                     // consistently with the other signers' server-formatted lines (no
-                    // locale "at", includes a timezone abbreviation).
-                    function nowStamp() {
-                        var d = new Date();
+                    // locale "at", includes a timezone abbreviation). With `timeZone` (the
+                    // org zone from getSignatureCertificate, #773) it reads in that zone,
+                    // labelled with `zoneLabel` when given; otherwise, or if the browser
+                    // doesn't know the zone, in the computer's own zone.
+                    function nowStamp(d, timeZone, zoneLabel) {
+                        d = d || new Date();
+                        if (timeZone) {
+                            try {
+                                var p = {};
+                                new Intl.DateTimeFormat('en-US', {
+                                    timeZone: timeZone,
+                                    year: 'numeric',
+                                    month: 'long',
+                                    day: 'numeric',
+                                    hour: 'numeric',
+                                    minute: '2-digit',
+                                    hour12: true,
+                                    timeZoneName: 'short'
+                                })
+                                    .formatToParts(d)
+                                    .forEach(function (part) {
+                                        p[part.type] = part.value;
+                                    });
+                                var zone = zoneLabel || p.timeZoneName || '';
+                                return (
+                                    p.month +
+                                    ' ' +
+                                    p.day +
+                                    ', ' +
+                                    p.year +
+                                    ' ' +
+                                    p.hour +
+                                    ':' +
+                                    p.minute +
+                                    ' ' +
+                                    (p.dayPeriod || '').toUpperCase() +
+                                    (zone ? ' ' + zone : '')
+                                );
+                            } catch (e3) {
+                                /* unknown zone: fall through to the computer's zone */
+                            }
+                        }
                         try {
                             var month = d.toLocaleString('en-US', { month: 'long' });
                             var hours = d.getHours();
@@ -3300,7 +3339,8 @@
                             return Promise.reject(new Error('PDFLib not loaded'));
                         }
                         var rgb = PDFLib.rgb;
-                        var capStamp = nowStamp();
+                        // Signing moment, formatted on the certificate once the org zone is known (#773).
+                        var capWhen = new Date();
                         // Short date for the inline caption (full timestamp lives on the
                         // certificate page) so the caption fits beside the signature without
                         // bleeding into an adjacent column.
@@ -3711,7 +3751,13 @@
                                                 // record; the cert links to the verify page rather
                                                 // than printing an in-file hash that could never
                                                 // match the delivered file.
-                                                addCertificatePage(doc, helv, helvBold, cert, capStamp);
+                                                addCertificatePage(
+                                                    doc,
+                                                    helv,
+                                                    helvBold,
+                                                    cert,
+                                                    nowStamp(capWhen, cert.timeZone, cert.timeZoneLabel)
+                                                );
                                             }
                                             return doc.save();
                                         });

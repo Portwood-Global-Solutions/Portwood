@@ -442,6 +442,16 @@ check('composite: a non-Latin signer name does not break the caption', (await PD
     check('formFields: unanswered optional fields are simply not stamped', (await PDFLib.PDFDocument.load(emptyAnswers)).getPageCount() === 1);
 }
 
+// #773 — the completing signer's certificate line reads in the org zone, not the computer's
+{
+    const t = new Date(Date.UTC(2026, 11, 17, 7, 58, 12)); // 2026-12-17 07:58:12 UTC
+    eq('nowStamp: org zone given, reads in that zone', core.nowStamp(t, 'America/Los_Angeles'), 'December 16, 2026 11:58 PM PST');
+    eq('nowStamp: server zone label wins', core.nowStamp(t, 'Asia/Kolkata', 'IST'), 'December 17, 2026 1:28 PM IST');
+    eq('nowStamp: noon is 12 PM', core.nowStamp(new Date(Date.UTC(2026, 5, 1, 12, 5)), 'UTC'), 'June 1, 2026 12:05 PM UTC');
+    eq('nowStamp: midnight is 12 AM', core.nowStamp(new Date(Date.UTC(2026, 5, 1, 0, 5)), 'UTC'), 'June 1, 2026 12:05 AM UTC');
+    check('nowStamp: an unknown zone falls back to the computer zone', core.nowStamp(t, 'Not/AZone') === core.nowStamp(t));
+}
+
 // size guard constant is what the measured ceiling implies
 check('size ceiling is under the 3 MB that passed and over zero', core.MAX_COMPOSITE_BASE64_CHARS < 3 * 1024 * 1024 && core.MAX_COMPOSITE_BASE64_CHARS > 1000000);
 

@@ -396,8 +396,49 @@ export function signerDateContext() {
     return zone + '|' + locale;
 }
 
-/** Timestamp in the server audit format ('MMMM d, yyyy h:mm a z'). */
-export function nowStamp(d = new Date()) {
+/**
+ * Timestamp in the server audit format ('MMMM d, yyyy h:mm a z'). With `timeZone` (the
+ * org zone from getSignatureCertificate, #773) it reads in that zone, labelled with
+ * `zoneLabel` when given, so it matches the server-formatted lines; otherwise, or if the
+ * zone is unknown to the browser, in the computer's own zone.
+ */
+export function nowStamp(d = new Date(), timeZone, zoneLabel) {
+    if (timeZone) {
+        try {
+            const p = {};
+            new Intl.DateTimeFormat('en-US', {
+                timeZone,
+                year: 'numeric',
+                month: 'long',
+                day: 'numeric',
+                hour: 'numeric',
+                minute: '2-digit',
+                hour12: true,
+                timeZoneName: 'short'
+            })
+                .formatToParts(d)
+                .forEach((part) => {
+                    p[part.type] = part.value;
+                });
+            const tz = zoneLabel || p.timeZoneName || '';
+            return (
+                p.month +
+                ' ' +
+                p.day +
+                ', ' +
+                p.year +
+                ' ' +
+                p.hour +
+                ':' +
+                p.minute +
+                ' ' +
+                (p.dayPeriod || '').toUpperCase() +
+                (tz ? ' ' + tz : '')
+            );
+        } catch (e) {
+            /* unknown zone: fall through to the computer's zone */
+        }
+    }
     try {
         const month = d.toLocaleString('en-US', { month: 'long' });
         const hours = d.getHours();
@@ -775,7 +816,7 @@ export async function compositeSignedPdf({
 }) {
     const { rgb } = PDFLib;
     const when = now || new Date();
-    const capStamp = nowStamp(when);
+    const capStamp = nowStamp(when, cert && cert.timeZone, cert && cert.timeZoneLabel);
     const capShort = shortDate(when);
     const doc = await PDFLib.PDFDocument.load(sourceBytes);
     const oblique = await doc.embedFont(PDFLib.StandardFonts.HelveticaOblique);
