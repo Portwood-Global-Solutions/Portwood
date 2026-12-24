@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- The Certificate of Completion now shows every signer's signing time in the same time zone, the org's default, so a request signed within a minute no longer looks hours or a day apart. [Issue #773](https://github.com/Portwood-Global-Solutions/Portwood/issues/773)
+
+### Fixed
+
+- **Signing times in two time zones on the Certificate of Completion (#773).** On a request with two or more signers, the certificate drawn when the last person signs printed every earlier signer's time in the Salesforce user's time zone, which on a public site is the site guest user's, and the last signer's time in the time zone of their own computer. When those differed, three people who signed within one minute could read as `December 16, 2026 11:57 PM PST` for the first two and `December 17, 2026 1:28 PM GMT+5:30` for the last. Every line now uses the org's default time zone (**Setup → Company Information**), whoever signs last and wherever their computer is. This applies to the public signing page, in-person signing and the **Portwood: Sign in Flow** component. The saved signing times were always correct, and certificates already in signed PDFs are not changed.
+
+### Added
+
+- An Apex test that checks the certificate's signing times and time zone use the org's zone, and checks in `scripts/qa/flow-signer-core-check.mjs` for the completing signer's time.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage

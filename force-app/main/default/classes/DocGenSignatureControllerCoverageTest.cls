@@ -817,6 +817,24 @@ private class DocGenSignatureControllerCoverageTest {
         System.assertEquals(false, firstRow.get('isMe'));
         System.assertEquals(null, roster[1].get('signedAt'), 'Unsigned signer has no audit time');
         System.assertEquals(true, roster[1].get('isMe'));
+
+        // #773 — earlier signers' times read in the org's default zone, and that zone is
+        // returned so the completing signer's browser formats its line in it too.
+        String orgTz = [SELECT TimeZoneSidKey FROM Organization LIMIT 1].TimeZoneSidKey;
+        System.assertEquals(orgTz, cert.get('timeZone'), 'Certificate zone is the org default zone');
+        System.assertEquals(System.now().format('z', orgTz), cert.get('timeZoneLabel'), 'Zone label for the org zone');
+        Datetime signedDate = [
+            SELECT Signed_Date__c
+            FROM DocGen_Signature_Audit__c
+            WHERE Signature_Request__c = :req.Id
+            LIMIT 1
+        ]
+        .Signed_Date__c;
+        System.assertEquals(
+            signedDate.format('MMMM d, yyyy h:mm a z', orgTz),
+            firstRow.get('signedAt'),
+            'Signed time formatted in the org zone'
+        );
     }
 
     // #601 — the drawn certificate lists every signer's "On Certificate" answers, so the
