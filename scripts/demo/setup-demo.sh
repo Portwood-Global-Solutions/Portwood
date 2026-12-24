@@ -9,9 +9,11 @@
 # WHAT THIS IS
 # -----------
 # The same scratch-org bootstrap the QA harness uses (scripts/qa/setup-org.sh),
-# plus the demo schema, ~2,400 seeded records and the 31-template example
-# library. A demo org and a test org want almost exactly the same thing — the
-# product deployed, permissions assigned, components placed on a record page and
+# plus the demo schema, ~2,400 seeded records and the template example
+# library: the 23 HTML templates in this repo, plus 8 Word/PowerPoint ones when
+# their builders are present locally (they are not committed; see step 4).
+# A demo org and a test org want almost exactly the same thing — the product
+# deployed, permissions assigned, components placed on a record page and
 # realistic data to point at — so this reuses that bootstrap rather than
 # maintaining a second one that drifts.
 #
@@ -20,9 +22,10 @@
 # scripts/demo/   — this tooling: schema, seed, install, reset. INTERNAL. It was
 #                   written for one specific sandbox and removed from the repo in
 #                   #174; restored here, pointed at an arbitrary org alias.
-# DEMO TEMPLATES/ — the example library: html/ bodies, the docx/pptx builders,
-#                   and the two markdown files. PUBLISHED. Nothing in it is
-#                   org-specific, and the #174 trim still holds for what ships.
+# DEMO TEMPLATES/ — the example library: html/ bodies and the two markdown
+#                   files (the docx/pptx builders are not committed).
+#                   PUBLISHED. Nothing in it is org-specific, and the #174
+#                   trim still holds for what ships.
 #
 # The installer's manifest names bodies relative to the library ("html/…",
 # "docx/out/…"), so it resolves the two roots separately rather than assuming
@@ -126,9 +129,19 @@ for s in seed-01-core seed-02-events seed-03-education seed-04-records seed-05-g
 done
 
 # ── 4. templates ────────────────────────────────────────────────────────────
+# The Word and PowerPoint builders have never been committed (#637): the
+# published library is HTML only (see DEMO TEMPLATES/README.md). Run each one
+# only when it is present. Without this check, set -e stopped the whole setup
+# here, before a single template was installed. The installer then skips the
+# manifest entries whose .docx/.pptx was not built, and says which.
 say "Building Word + PowerPoint template binaries"
-python3 "$DEMO/docx/build_docx.py" >/dev/null
-python3 "$DEMO/pptx/build_pptx.py" >/dev/null
+for builder in "$DEMO/docx/build_docx.py" "$DEMO/pptx/build_pptx.py"; do
+    if [[ -f "$builder" ]]; then
+        python3 "$builder" >/dev/null
+    else
+        echo "   ${builder#"$ROOT/"} is not in this checkout; its templates will be skipped"
+    fi
+done
 
 say "Installing the template library"
 node "$HERE/install/install.mjs" "$ORG"

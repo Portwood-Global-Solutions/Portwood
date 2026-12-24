@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // ============================================================================
 // Portwood DocGen DEMO — Template installer
-//   1. Reads install/manifest.json
+//   1. Reads install/manifest.json, skipping entries whose body file is not
+//      in this checkout (the uncommitted Word/PowerPoint builds, #637)
 //   2. Uploads each template body file as a ContentVersion (REST)
 //   3. Creates namespaced DocGen_Template__c + active DocGen_Template_Version__c
 //      (DML insert — works in a subscriber org; no global save method needed)
@@ -137,6 +138,40 @@ async function main() {
     let templates = manifest.templates;
     if (ONLY) templates = templates.filter((t) => ONLY.includes(t.key));
 
+    // SKIP TEMPLATES WHOSE BODY IS NOT IN THIS CHECKOUT (#637).
+    //
+    // The 8 Word/PowerPoint entries point at docx/out/ and pptx/out/, which are
+    // only produced by builders that were never committed: the published
+    // library is HTML only. One missing file used to throw out of uploadCv on
+    // the second manifest entry, so a full install created 0 templates and
+    // left the bodies already uploaded behind in the org. Check every path
+    // before contacting the org at all. A maintainer who does have the
+    // builders still gets the whole catalog. Covered offline by
+    // scripts/qa/demo-install-missing-body-check.mjs.
+    const missing = [];
+    const present = [];
+    for (const t of templates) {
+        try {
+            await fs.access(path.join(DEMO_ROOT, t.file));
+            present.push(t);
+        } catch {
+            missing.push(t);
+        }
+    }
+    if (missing.length) {
+        console.log(`Skipping ${missing.length} template(s) whose body file is not in this checkout:`);
+        missing.forEach((t) => console.log(`   ${t.key} (${t.file})`));
+        if (!present.length) {
+            console.error(
+                `\nERROR: none of the requested templates has a body file in this checkout. ` +
+                    `The Word and PowerPoint examples need the docx/pptx builders, which are not ` +
+                    `in the repo; the HTML examples under "DEMO TEMPLATES/html/" install as they are.`
+            );
+            process.exit(1);
+        }
+    }
+    templates = present;
+
     const org = await orgInfo(ORG);
     // DETECTED, not read from the manifest. The manifest hardcodes
     // "portwoodglobal__" because it was written for a sandbox with the managed
@@ -213,7 +248,8 @@ async function main() {
             });
         await fs.unlink(tmp).catch(() => {});
     }
-    console.log(`Done. Created ${totalCreated}/${specs.length} templates.`);
+    const skippedNote = missing.length ? ` ${missing.length} skipped (body file not in this checkout).` : '';
+    console.log(`Done. Created ${totalCreated}/${specs.length} templates.${skippedNote}`);
     // Exit non-zero when nothing landed. "Done. Created 0/31." followed by exit 0
     // is how a demo org came out with a full data set and no templates at all,
     // and the calling script cheerfully printed "ready to demo".
