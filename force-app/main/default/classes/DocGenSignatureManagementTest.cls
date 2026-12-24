@@ -44,6 +44,63 @@ private class DocGenSignatureManagementTest {
     }
 
     @IsTest
+    static void signerActionLocksItsRequest() {
+        Account record = new Account(Name = 'Signer lock');
+        insert record;
+        DocGen_Signature_Request__c request = makeRequest(record.Id, 'Parallel');
+        DocGen_Signer__c signer = makeSigner(request.Id, 1, 'Pending');
+
+        Test.startTest();
+        DocGenSignatureGuestSecurity.assertSignerWritableFields(signer.Secure_Token__c);
+        Test.stopTest();
+
+        Assert.isTrue(
+            DocGenSignatureGuestSecurity.isSignerRequestLocked(signer.Secure_Token__c),
+            'A signing action must lock the signer\'s request before it writes.'
+        );
+    }
+
+    @IsTest
+    static void unknownOrMalformedTokenTakesNoLock() {
+        String unknown = EncodingUtil.convertToHex(Crypto.generateAesKey(256));
+
+        Test.startTest();
+        DocGenSignatureGuestSecurity.lockSignerRequest(unknown);
+        DocGenSignatureGuestSecurity.lockSignerRequest('not-a-token');
+        Test.stopTest();
+
+        Assert.isFalse(DocGenSignatureGuestSecurity.isSignerRequestLocked(unknown));
+        Assert.isFalse(DocGenSignatureGuestSecurity.isSignerRequestLocked('not-a-token'));
+    }
+
+    @IsTest
+    static void correctedSignerOldTokenTakesNoLock() {
+        Account record = new Account(Name = 'Signer lock after correction');
+        insert record;
+        DocGen_Signature_Request__c request = makeRequest(record.Id, 'Parallel');
+        DocGen_Signer__c signer = makeSigner(request.Id, 1, 'Pending');
+        String oldToken = signer.Secure_Token__c;
+
+        Test.startTest();
+        DocGenSignatureManagementController.correctEmail(
+            record.Id,
+            request.Id,
+            signer.Id,
+            signer.Signer_Email__c,
+            'corrected@example.test'
+        );
+        DocGenSignatureGuestSecurity.lockSignerRequest(oldToken);
+        Test.stopTest();
+
+        Assert.isFalse(
+            DocGenSignatureGuestSecurity.isSignerRequestLocked(oldToken),
+            'After a correction the old link must not resolve to the request.'
+        );
+        String newToken = [SELECT Secure_Token__c FROM DocGen_Signer__c WHERE Id = :signer.Id].Secure_Token__c;
+        Assert.areNotEqual(oldToken, newToken, 'The correction must issue a new token.');
+    }
+
+    @IsTest
     static void correctionRotatesTokenAndAuditsOnlySelectedSigner() {
         Account record = new Account(Name = 'Signature management');
         insert record;

@@ -91,32 +91,54 @@ public with sharing class DocGenSignatureGuestSecurity {
     public static void lockSignerRequest(String token) {
         if (!isValidTokenShape(token) || lockedSignerTokens.contains(token))
             return;
-        // Same guard as every other guest signer read: system mode is required
-        // because the guest cannot see signer records, and the token is the
-        // capability. Only Signature_Request__c is read, to take the row lock.
+        // Same guard as every other guest signer read. Only Signature_Request__c
+        // is read, to take the row lock; the token is the capability.
         DocGenFlsGuard.guestAssertAccessible(
             DocGen_Signer__c.sObjectType,
             new Set<String>{ 'Signature_Request__c', 'Secure_Token__c' }
         );
-        List<DocGen_Signer__c> signers = [
-            SELECT Signature_Request__c
-            FROM DocGen_Signer__c
-            WHERE Secure_Token__c = :token
-            WITH SYSTEM_MODE
-            LIMIT 1
-        ];
-        if (signers.isEmpty())
-            return;
-        Id requestId = signers[0].Signature_Request__c;
-        List<DocGen_Signature_Request__c> requests = [
-            SELECT Id
-            FROM DocGen_Signature_Request__c
-            WHERE Id = :requestId
-            WITH SYSTEM_MODE
-            FOR UPDATE
-        ];
-        if (!requests.isEmpty())
+        if (new LockElevated().lockRequestForToken(token))
             lockedSignerTokens.add(token);
+    }
+
+    @TestVisible
+    private static Boolean isSignerRequestLocked(String token) {
+        return lockedSignerTokens.contains(token);
+    }
+
+    /**
+     * The only code in this class that ignores record sharing.
+     *
+     * Guest signers share no Portwood records (the request's external sharing
+     * model is Private), and WITH SYSTEM_MODE still applies the declaring
+     * class's sharing. Under the outer class's with sharing, the token lookup
+     * returns no row for a guest and the lock is never taken, so a sender's
+     * email correction or resend could race the signer. This class finds the
+     * one signer whose 64-character token matches (shape checked by the
+     * caller), reads only its request Id, and locks that request FOR UPDATE.
+     * It returns only whether the lock was taken; no record reaches the caller.
+     */
+    private without sharing class LockElevated {
+        private Boolean lockRequestForToken(String token) {
+            List<DocGen_Signer__c> signers = [
+                SELECT Signature_Request__c
+                FROM DocGen_Signer__c
+                WHERE Secure_Token__c = :token
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ];
+            if (signers.isEmpty())
+                return false;
+            Id requestId = signers[0].Signature_Request__c;
+            List<DocGen_Signature_Request__c> requests = [
+                SELECT Id
+                FROM DocGen_Signature_Request__c
+                WHERE Id = :requestId
+                WITH SYSTEM_MODE
+                FOR UPDATE
+            ];
+            return !requests.isEmpty();
+        }
     }
 
     /**
