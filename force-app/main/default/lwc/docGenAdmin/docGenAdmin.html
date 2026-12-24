@@ -5757,13 +5757,27 @@
                                                     canvas — boxes, tables, images, shapes and codes placed where they
                                                     print.
                                                 </p>
-                                                <lightning-button
-                                                    variant="brand"
-                                                    label="Open Canvas Designer"
-                                                    icon-name="utility:brush"
-                                                    onclick={handleOpenDesignerFromModal}
-                                                    title="Full-screen canvas: drag boxes onto the page and see exactly what prints."
-                                                ></lightning-button>
+                                                <!-- #820: only for a saved Canvas Type. Before the save the
+                                                     active version still holds the old body. -->
+                                                <template lwc:if={showModalCanvasDesignerButton}>
+                                                    <lightning-button
+                                                        variant="brand"
+                                                        label="Open Canvas Designer"
+                                                        icon-name="utility:brush"
+                                                        onclick={handleOpenDesignerFromModal}
+                                                        title="Full-screen canvas: drag boxes onto the page and see exactly what prints."
+                                                    ></lightning-button>
+                                                </template>
+                                                <template lwc:else>
+                                                    <p class="slds-text-body_small">
+                                                        <lightning-icon
+                                                            icon-name="utility:info"
+                                                            size="xx-small"
+                                                            class="slds-var-m-right_xx-small"
+                                                        ></lightning-icon>
+                                                        {unsavedTypeDesignerHint}
+                                                    </p>
+                                                </template>
                                             </div>
                                         </template>
                                         <template if:true={isEditTypeHtml}>
@@ -5773,6 +5787,16 @@
                                                 "Download → Web Page" <code>.zip</code>. Images are extracted and linked
                                                 automatically.
                                             </p>
+                                            <template lwc:if={isEditTypeChangeUnsaved}>
+                                                <p class="slds-text-body_small slds-var-m-bottom_x-small">
+                                                    <lightning-icon
+                                                        icon-name="utility:info"
+                                                        size="xx-small"
+                                                        class="slds-var-m-right_xx-small"
+                                                    ></lightning-icon>
+                                                    {unsavedTypeDesignerHint}
+                                                </p>
+                                            </template>
                                             <input
                                                 type="file"
                                                 class="docgen-html-file-input"
@@ -5790,16 +5814,20 @@
                                             <!-- Legacy, and no longer the brand action. New work goes on
                                                  the canvas; this stays for the HTML templates that already
                                                  exist, because their render path is supported forever even
-                                                 though this editor is not where anyone should start. -->
-                                            <lightning-button
-                                                variant="neutral"
-                                                label="Legacy designer"
-                                                icon-name="utility:brush"
-                                                onclick={handleOpenDesignerFromModal}
-                                                title="The older visual designer. New templates are better built on a Canvas."
-                                                class="slds-var-m-left_x-small"
-                                            >
-                                            </lightning-button>
+                                                 though this editor is not where anyone should start.
+                                                 #820: only for a saved HTML Type; the hint above stands in
+                                                 for it while a Type change is unsaved. -->
+                                            <template lwc:if={showModalLegacyDesignerButton}>
+                                                <lightning-button
+                                                    variant="neutral"
+                                                    label="Legacy designer"
+                                                    icon-name="utility:brush"
+                                                    onclick={handleOpenDesignerFromModal}
+                                                    title="The older visual designer. New templates are better built on a Canvas."
+                                                    class="slds-var-m-left_x-small"
+                                                >
+                                                </lightning-button>
+                                            </template>
                                             <lightning-button
                                                 label="Copy AI Prompt"
                                                 icon-name="utility:copy"

@@ -678,6 +678,11 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     @track editTemplateBrand = '';
     @track brandOptions = [];
     @track editTemplateType;
+    // #820 — the Type the open template has in Salesforce, as last loaded: from
+    // the template row, then from its active version (whose body is what the
+    // Designer would open). editTemplateType follows the picklist before any
+    // save, so comparing the two tells an unsaved Type change apart.
+    _savedTemplateType = null;
     // @track so children re-render when it arrives. The canvas mounts before the
     // template record finishes loading, and without this the Data picker was handed
     // undefined for the base object and rendered nothing at all.
@@ -5337,6 +5342,33 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         return this.editTemplateType === 'HTML';
     }
 
+    /**
+     * #820 — the Type picklist was changed but not saved. The Designer opens the
+     * SAVED active version's body, so offering it now opened a Word/Excel/
+     * PowerPoint/PDF body as HTML and failed with "BLOB is not a valid UTF-8
+     * string". The Designer buttons wait until the change is saved.
+     */
+    get isEditTypeChangeUnsaved() {
+        return (
+            !!this.editTemplateId &&
+            this._savedTemplateType != null &&
+            this.editTemplateType !== this._savedTemplateType
+        );
+    }
+
+    get showModalLegacyDesignerButton() {
+        return this.isEditTypeHtml && !this.isEditTypeChangeUnsaved;
+    }
+
+    get showModalCanvasDesignerButton() {
+        return this.isCanvasTemplate && !this.isEditTypeChangeUnsaved;
+    }
+
+    get unsavedTypeDesignerHint() {
+        const designer = this.editTemplateType === 'Canvas' ? 'Canvas Designer' : 'Designer';
+        return `Save as New Version to switch this template to ${this.editTemplateType}, then open the ${designer}.`;
+    }
+
     get isEditTypePdf() {
         return this.editTemplateType === 'PDF';
     }
@@ -6409,6 +6441,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.editTemplateCategory = row[F.Category];
             this.editTemplateBrand = row[F.Brand] || '';
             this.editTemplateType = row[F.Type];
+            this._savedTemplateType = row[F.Type];
             this.editTemplateObject = row[F.BaseObject];
             const loadedOutputFormat = row[F.OutputFormat] || 'Native';
             this.editTemplateOutputFormat = this.editTemplateType === 'PowerPoint' ? 'Native' : loadedOutputFormat;
@@ -6742,6 +6775,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         }
         if (active[F.Type] != null) {
             this.editTemplateType = active[F.Type];
+            this._savedTemplateType = active[F.Type];
         }
         if (active[F.BaseObject] != null) {
             this.editTemplateObject = active[F.BaseObject];
@@ -14694,7 +14728,21 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             this.htmlEditorDirty = false;
         } catch (err) {
             const msg = err && err.body && err.body.message ? err.body.message : (err && err.message) || String(err);
-            this.showToast('Could not load HTML body', msg, 'error');
+            if (/not a valid UTF-8/i.test(msg)) {
+                // #820 — the active version's body is a Word, Excel, PowerPoint or
+                // PDF file, not HTML text. The modal no longer offers the Designer
+                // for an unsaved Type change, but a template whose saved Type and
+                // body disagree can still get here; say what happened rather than
+                // showing the raw platform error.
+                this.showToast(
+                    'This template has no HTML body yet',
+                    'Its current file is a Word, Excel, PowerPoint or PDF document, which the Designer cannot open. ' +
+                        'Build the page here, or upload an HTML file, then Save as New Version.',
+                    'info'
+                );
+            } else {
+                this.showToast('Could not load HTML body', msg, 'error');
+            }
             this._syncHtmlBodyEditorDom('');
         } finally {
             this.isLoadingHtmlBody = false;
@@ -14804,6 +14852,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             fields[OUTPUT_FORMAT_FIELD.fieldApiName] = 'PDF';
             await updateRecord({ fields });
             this.editTemplateType = 'HTML';
+            this._savedTemplateType = 'HTML';
             this.editTemplateOutputFormat = 'PDF';
             this.showDocxHtmlViewer = false;
             // Stage the tuned HTML as the body through the standard pipeline.
@@ -15721,6 +15770,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         }
         this.editTemplateId = null;
         this.editTemplateType = null;
+        this._savedTemplateType = null;
         this.activeMainTab = 'design';
     }
 
@@ -15754,6 +15804,7 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
         // Return to the Designer (Beta) picker, not the main template table.
         this.editTemplateId = null;
         this.editTemplateType = null;
+        this._savedTemplateType = null;
         this.activeMainTab = 'design';
     }
 
