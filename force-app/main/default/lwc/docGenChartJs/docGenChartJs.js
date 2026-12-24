@@ -45,6 +45,25 @@ export function isStyleSupported(style) {
 }
 
 /**
+ * True when a tag from getChartTagsForTemplate counts a filtered subset of its
+ * relationship, so the unfiltered browser sweep cannot serve it (#656). The
+ * server sets rowsFiltered from Query Config; the modifier check is a backstop.
+ */
+export function isRowsFiltered(tag) {
+    if (!tag) {
+        return false;
+    }
+    if (tag.rowsFiltered) {
+        return true;
+    }
+    const opts = tag.options || {};
+    return Object.keys(opts).some((k) => {
+        const key = k.trim().toLowerCase();
+        return (key === 'where' || key === 'groupby') && String(opts[k] || '').trim() !== '';
+    });
+}
+
+/**
  * Rounds half-up to 1 decimal. JS `toFixed` rounds half-to-even on some values,
  * which would drift from Apex's HALF_UP and make the chart disagree with the
  * {#ChartBucket} table rendered beside it.
@@ -484,6 +503,20 @@ export async function prepareChartsClientSide({ templateId, recordId, ChartCtor,
             'Portwood: client-side charts skipped — ' +
                 `tag ${bad ? bad.relName + '.' + bad.fieldApi + ' (' + bad.style + ')' : 'unknown'} ` +
                 'is unsupported or has no resolvable child relationship. Using the Apex chart path.'
+        );
+        return null;
+    }
+
+    // getChildRecordPage returns EVERY child of the record. A tag whose rows the
+    // template filters (a WHERE/LIMIT on the relationship in Query Config, or a
+    // where=/groupBy= modifier) would be counted over the wrong set — the chart
+    // showed every contact while the table beside it showed only the matches
+    // (#656). The Apex path counts the rows the template actually loaded.
+    const filtered = tags.find((t) => isRowsFiltered(t));
+    if (filtered) {
+        console.warn(
+            'Portwood: client-side charts skipped — ' +
+                `tag ${filtered.relName}.${filtered.fieldApi} counts a filtered set of rows. Using the Apex chart path.`
         );
         return null;
     }

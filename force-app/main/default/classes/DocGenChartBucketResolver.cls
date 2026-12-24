@@ -187,7 +187,9 @@ public with sharing class DocGenChartBucketResolver {
                     Boolean forceSoql = String.isNotBlank(groupByField) || String.isNotBlank(whereClause);
                     if (buckets == null) {
                         List<Object> records = forceSoql ? null : resolveRecords(data, relName);
-                        if (records != null && !records.isEmpty()) {
+                        // An empty list is a loaded relationship whose rows the template's own
+                        // filter excluded: zero buckets, not "count every child by SOQL" (#656).
+                        if (records != null) {
                             buckets = computeBucketsWithSplit(records, fieldApi, splitDelim);
                         } else {
                             buckets = tryFallbackSoqlAggregateAdvanced(
@@ -335,7 +337,9 @@ public with sharing class DocGenChartBucketResolver {
         List<Map<String, Object>> buckets;
         Boolean forceSoql = String.isNotBlank(groupByField) || String.isNotBlank(whereClause);
         List<Object> records = forceSoql ? null : resolveRecords(data, relName);
-        if (records != null && !records.isEmpty()) {
+        // An empty list is a loaded relationship whose rows the template's own
+        // filter excluded: zero buckets, not "count every child by SOQL" (#656).
+        if (records != null) {
             buckets = computeBucketsWithSplit(records, fieldApi, splitDelim);
         } else {
             buckets = tryFallbackSoqlAggregateAdvanced(

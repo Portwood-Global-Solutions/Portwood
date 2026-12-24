@@ -250,6 +250,40 @@ try {
     fail++;
     System.debug('FLOW ADDITIONAL DATA (#707) FAIL: ' + e.getMessage() + ' ' + e.getStackTraceString());
 }
+// #656: the template's subquery filter matched no contacts, so the relationship is
+// loaded but empty. The chart must say so, not count every contact by SOQL.
+try {
+    Account a656 = new Account(Name = 'E2E 656');
+    insert a656;
+    insert new List<Contact>{
+        new Contact(LastName = 'Parts', Department = 'Parts', AccountId = a656.Id),
+        new Contact(LastName = 'Service', Department = 'Service', AccountId = a656.Id)
+    };
+    String x656 = '{#ChartBucket:Contacts:Department}[{key}:{count}]{:else}NONE{/ChartBucket}';
+    Map<String, Object> none656 = new Map<String, Object>{
+        'Id' => a656.Id,
+        'Contacts' => new Map<String, Object>{ 'totalSize' => 0, 'records' => new List<Object>() }
+    };
+    Map<String, Object> one656 = new Map<String, Object>{
+        'Id' => a656.Id,
+        'Contacts' => new Map<String, Object>{
+            'totalSize' => 1,
+            'records' => new List<Object>{ new Map<String, Object>{ 'Department' => 'Service' } }
+        }
+    };
+    String r0 = DocGenService.processXmlForTest(x656, none656);
+    String r1 = DocGenService.processXmlForTest(x656, one656);
+    if (r0 == 'NONE' && r1 == '[Service:1]') {
+        pass++;
+        System.debug('CHART FILTERED RELATIONSHIP (#656) PASS');
+    } else {
+        fail++;
+        System.debug('CHART FILTERED RELATIONSHIP (#656) FAIL: zero=' + r0 + ' one=' + r1);
+    }
+} catch (Exception e) {
+    fail++;
+    System.debug('CHART FILTERED RELATIONSHIP (#656) FAIL: ' + e.getMessage());
+}
 Database.rollback(sp);
 System.debug(
     'E2E-07-SYNTAX7 — PASS: ' + pass + '  FAIL: ' + fail + (fail == 0 ? '  ALL TESTS PASSED' : '  FAILURES DETECTED')

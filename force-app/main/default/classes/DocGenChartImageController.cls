@@ -793,6 +793,13 @@ public with sharing class DocGenChartImageController {
         //            via chartBucketMap. Both are aggregated in the same sweep.
         @AuraEnabled
         public String kind;
+        // True when the rows this tag counts are a filtered subset of the child
+        // relationship: the template's Query Config puts a WHERE or LIMIT on it, or
+        // the tag carries where= / groupBy=. The browser sweep pages every child of
+        // the record with no filter, so it must hand these tags to the Apex path,
+        // which counts the rows the template actually loaded (#656).
+        @AuraEnabled
+        public Boolean rowsFiltered = false;
     }
 
     /**
@@ -811,11 +818,11 @@ public with sharing class DocGenChartImageController {
 
         DocGenFlsGuard.assertAccessible(
             DocGen_Template__c.sObjectType,
-            new Set<String>{ 'Type__c', 'Base_Object_API__c' }
+            new Set<String>{ 'Type__c', 'Base_Object_API__c', 'Query_Config__c' }
         );
         /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template__c> templates = [
-            SELECT Id, Type__c, Base_Object_API__c
+            SELECT Id, Type__c, Base_Object_API__c, Query_Config__c
             FROM DocGen_Template__c
             WHERE Id = :templateId
             WITH SYSTEM_MODE
@@ -848,6 +855,8 @@ public with sharing class DocGenChartImageController {
             }
         }
 
+        Set<String> filteredRels = filteredRelationships(template.Query_Config__c);
+
         if (hasChart) {
             for (ParsedChartTag tag : findTopLevelChartTags(body)) {
                 ChartTagInfo info = new ChartTagInfo();
@@ -858,6 +867,7 @@ public with sharing class DocGenChartImageController {
                 info.style = String.isBlank(tag.style) ? 'bar' : tag.style;
                 info.options = tag.options == null ? new Map<String, String>() : tag.options;
                 applyRelationship(info, relMap);
+                info.rowsFiltered = isRowsFiltered(info, filteredRels);
                 out.add(info);
             }
         }
@@ -875,10 +885,179 @@ public with sharing class DocGenChartImageController {
                 info.style = 'bucket';
                 info.options = ref.mods == null ? new Map<String, String>() : ref.mods;
                 applyRelationship(info, relMap);
+                info.rowsFiltered = isRowsFiltered(info, filteredRels);
                 out.add(info);
             }
         }
         return out;
+    }
+
+    private static Boolean isRowsFiltered(ChartTagInfo info, Set<String> filteredRels) {
+        if (info.relName != null && filteredRels.contains(info.relName.toLowerCase())) {
+            return true;
+        }
+        if (info.options != null) {
+            for (String k : info.options.keySet()) {
+                String key = k == null ? '' : k.trim().toLowerCase();
+                if ((key == 'where' || key == 'groupby') && String.isNotBlank(info.options.get(k))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Lower-cased keys (alias or relationship name) of the base record's child
+     * relationships that the Query Config filters with a WHERE or caps with a LIMIT.
+     * Reads all four config shapes: V1 flat subqueries, V2 'children', V3 'nodes'
+     * (direct children of the root only). V4 providers and anything unparseable
+     * return an empty set, which keeps today's behaviour for them.
+     */
+    @TestVisible
+    private static Set<String> filteredRelationships(String queryConfig) {
+        Set<String> out = new Set<String>();
+        if (String.isBlank(queryConfig)) {
+            return out;
+        }
+        String cfg = queryConfig.trim();
+        try {
+            if (!cfg.startsWith('{')) {
+                for (String subquery : topLevelParenGroups(cfg)) {
+                    String rel = v1FilteredRelationship(subquery);
+                    if (rel != null) {
+                        out.add(rel);
+                    }
+                }
+                return out;
+            }
+            Map<String, Object> root = (Map<String, Object>) JSON.deserializeUntyped(cfg);
+            Object versionObj = root.get('v');
+            Integer version = versionObj != null ? Integer.valueOf(String.valueOf(versionObj)) : 2;
+            if (version == 4) {
+                return out;
+            }
+            if (version >= 3) {
+                List<Object> nodes = (List<Object>) root.get('nodes');
+                if (nodes == null) {
+                    return out;
+                }
+                String rootId = null;
+                for (Object o : nodes) {
+                    Map<String, Object> n = (Map<String, Object>) o;
+                    if (n.get('parentNode') == null) {
+                        rootId = (String) n.get('id');
+                        break;
+                    }
+                }
+                for (Object o : nodes) {
+                    Map<String, Object> n = (Map<String, Object>) o;
+                    if (rootId == null || !rootId.equals(n.get('parentNode'))) {
+                        continue;
+                    }
+                    String alias = (String) n.get('alias');
+                    String key = String.isNotBlank(alias) ? alias : (String) n.get('relationshipName');
+                    if (String.isNotBlank(key) && restricts(n.get('where'), n.get('whereClause'), n.get('limit'))) {
+                        out.add(key.toLowerCase());
+                    }
+                }
+            } else {
+                List<Object> children = (List<Object>) root.get('children');
+                if (children == null) {
+                    return out;
+                }
+                for (Object o : children) {
+                    Map<String, Object> c = (Map<String, Object>) o;
+                    String rel = (String) c.get('rel');
+                    if (String.isNotBlank(rel) && restricts(c.get('where'), null, c.get('limit'))) {
+                        out.add(rel.toLowerCase());
+                    }
+                }
+            }
+        } catch (Exception e) {
+            // Unreadable config: report nothing filtered, exactly as before this check.
+            out.clear();
+        }
+        return out;
+    }
+
+    private static Boolean restricts(Object whereA, Object whereB, Object limitVal) {
+        return (whereA != null && String.isNotBlank(String.valueOf(whereA))) ||
+            (whereB != null && String.isNotBlank(String.valueOf(whereB))) ||
+            (limitVal != null && String.isNotBlank(String.valueOf(limitVal)));
+    }
+
+    /** The text inside each outermost (...) of a V1 config, quote-aware. */
+    private static List<String> topLevelParenGroups(String cfg) {
+        List<String> groups = new List<String>();
+        Integer depth = 0;
+        Integer start = -1;
+        Boolean inQuote = false;
+        for (Integer i = 0; i < cfg.length(); i++) {
+            String ch = cfg.substring(i, i + 1);
+            if (ch == '\'' && (i == 0 || cfg.substring(i - 1, i) != '\\')) {
+                inQuote = !inQuote;
+            }
+            if (inQuote) {
+                continue;
+            }
+            if (ch == '(') {
+                if (depth == 0) {
+                    start = i + 1;
+                }
+                depth++;
+            } else if (ch == ')' && depth > 0) {
+                depth--;
+                if (depth == 0 && start >= 0) {
+                    groups.add(cfg.substring(start, i));
+                    start = -1;
+                }
+            }
+        }
+        return groups;
+    }
+
+    /**
+     * For one V1 subquery ("SELECT a, b FROM Contacts WHERE ..."), the lower-cased
+     * relationship name when it carries a WHERE or LIMIT at its own level, else null.
+     * Words inside quotes and inside nested grandchild subqueries are ignored.
+     */
+    private static String v1FilteredRelationship(String subquery) {
+        // Blank out quoted literals and nested (...) so only this level's keywords remain.
+        String flat = '';
+        Integer depth = 0;
+        Boolean inQuote = false;
+        for (Integer i = 0; i < subquery.length(); i++) {
+            String ch = subquery.substring(i, i + 1);
+            if (ch == '\'' && (i == 0 || subquery.substring(i - 1, i) != '\\')) {
+                inQuote = !inQuote;
+                flat += ' ';
+                continue;
+            }
+            if (inQuote) {
+                flat += ' ';
+                continue;
+            }
+            if (ch == '(') {
+                depth++;
+            }
+            flat += depth > 0 ? ' ' : ch;
+            if (ch == ')' && depth > 0) {
+                depth--;
+            }
+        }
+        List<String> words = flat.normalizeSpace().split(' ');
+        String rel = null;
+        Boolean restricted = false;
+        for (Integer i = 0; i < words.size(); i++) {
+            String w = words[i].toLowerCase();
+            if (w == 'from' && i + 1 < words.size() && rel == null) {
+                rel = words[i + 1].toLowerCase();
+            } else if (rel != null && (w == 'where' || w == 'limit')) {
+                restricted = true;
+            }
+        }
+        return restricted ? rel : null;
     }
 
     private static void applyRelationship(ChartTagInfo info, Map<String, Schema.ChildRelationship> relMap) {
