@@ -55,6 +55,9 @@ public with sharing class DocGenSetupController {
         // needs no reliance on a custom-setting defaultValue.
         result.put('Signature_Hide_Decline__c', s != null && s.Signature_Hide_Decline__c == true);
         result.put('Signature_Type_Only__c', s != null && s.Signature_Type_Only__c == true);
+        // #776 — "Allow Signer Comments" org-wide switch. Checkbox defaults false
+        // (unchecked = only templates that turned the box on themselves show it).
+        result.put('Signature_Allow_Comment__c', s != null && s.Signature_Allow_Comment__c == true);
         return result;
     }
 
@@ -508,6 +511,32 @@ public with sharing class DocGenSetupController {
         Set<String> declineFields = new Set<String>{ 'Signature_Hide_Decline__c' };
         DocGenFlsGuard.assertCreateable(settings, declineFields);
         DocGenFlsGuard.assertUpdateable(settings, declineFields);
+        /* code-analyzer-suppress ApexFlsViolation */
+        Database.upsert(settings, AccessLevel.SYSTEM_MODE);
+    }
+
+    /**
+     * #776 — saves the org-wide "Allow Signer Comments" switch. Resolved live on every
+     * signing-page load (DocGenSignatureController.validateToken), like Decline.
+     * Checked shows the comment box on every template's signing pages. Unchecked (the
+     * default) shows it only on templates that turned it on themselves via
+     * Signer_Comment_Enabled__c; source-document sends with no template follow this
+     * switch alone.
+     * @param allowComment true shows the signer comment box everywhere; false (the default) leaves it to each template.
+     */
+    @AuraEnabled
+    public static void saveCommentSettings(Boolean allowComment) {
+        if (
+            !FeatureManagement.checkPermission('DocGen_Admin_Access') &&
+            !Schema.sObjectType.DocGen_Settings__c.isUpdateable()
+        ) {
+            throw DocGenService.ahe('Insufficient privileges to modify Portwood settings.');
+        }
+        DocGen_Settings__c settings = DocGen_Settings__c.getOrgDefaults();
+        settings.Signature_Allow_Comment__c = (allowComment == true);
+        Set<String> commentFields = new Set<String>{ 'Signature_Allow_Comment__c' };
+        DocGenFlsGuard.assertCreateable(settings, commentFields);
+        DocGenFlsGuard.assertUpdateable(settings, commentFields);
         /* code-analyzer-suppress ApexFlsViolation */
         Database.upsert(settings, AccessLevel.SYSTEM_MODE);
     }

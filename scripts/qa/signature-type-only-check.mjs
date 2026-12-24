@@ -16,6 +16,9 @@ const names = [
     'openSignModal',
     'syncSignatureInputState',
     'updateSignSubmitState',
+    // #776 — the comment box is synced whenever the modal's step changes
+    'isCommentEnabled',
+    'syncCommentBox',
     'handleSpotSubmit',
     'handleSignSubmit',
     'formatPickedDate'

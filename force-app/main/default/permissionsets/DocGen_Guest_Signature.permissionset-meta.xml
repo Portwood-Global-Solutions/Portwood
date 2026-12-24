@@ -425,6 +425,11 @@
     </fieldPermissions>
     <fieldPermissions>
         <editable>false</editable>
+        <field>DocGen_Signer__c.Signer_Comment__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>false</editable>
         <field>DocGen_Signer__c.Signer_Email__c</field>
         <readable>true</readable>
     </fieldPermissions>
@@ -466,6 +471,11 @@
     <fieldPermissions>
         <editable>false</editable>
         <field>DocGen_Template__c.Flatten_PDF__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>false</editable>
+        <field>DocGen_Template__c.Signer_Comment_Enabled__c</field>
         <readable>true</readable>
     </fieldPermissions>
     <fieldPermissions>

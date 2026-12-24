@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Signers can leave an optional comment when they sign. An administrator turns the comment box on for every template, or for individual templates, and the comment reaches the sender, the signer record and the Certificate of Completion. Nothing changes until an administrator turns it on.
+
+- Signers can add an optional comment before they sign, and the sender sees it on the signed document's certificate and in the signer-completed email. [Issue #776](https://github.com/Portwood-Global-Solutions/Portwood/issues/776)
+
+### Added
+
+- **Signer comment box (#776).** A **Comment (optional)** box, up to 500 characters, at the final consent step of the signing page, the older HTML signing page and the Flow signer. **Allow Signer Comments** in Signature Settings shows it on every template; while that is off, **Signer Comment Box** in a template's settings shows it for that template only. Requests with no template, such as prepared or uploaded PDFs, follow the organization switch. Like Decline, the setting is read each time a signing page opens. The comment is saved before the signature, and the server checks the setting again and refuses a save once the signer has signed or declined, before email verification, or after the link expires. It is stored in the new **Signer Comment** field on the signer and printed on the Certificate of Completion. Another signer's comment is shared only once everyone has signed.
+- **Comment in the sender's email (#776).** The **Signer Completed** email includes `Comment: "…"` when the signer left one. A new `{SignerComment}` token places it; templates that do not use the token, including those seeded at install, get the line at the end of the message.
+- New fields: **Allow Signer Comments** (Portwood Settings), **Signer Comment Box** (Template) and **Signer Comment** (Signer). All are off or empty by default, are included in the packaged permission sets and layouts, and are carried by template and settings export and import.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage

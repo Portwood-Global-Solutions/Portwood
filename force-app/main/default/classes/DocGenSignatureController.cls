@@ -301,6 +301,16 @@ public without sharing class DocGenSignatureController {
         public String consentText;
         @AuraEnabled
         public String consentHash;
+        // #776 — optional signer comment box. Shown when the org switch
+        // (Signature_Allow_Comment__c) is on — for every template — OR, for a template
+        // send, that template's own Signer_Comment_Enabled__c is on. Resolved live, like
+        // Decline. Saved through saveSignerComment, which re-checks the same gate.
+        @AuraEnabled
+        public Boolean commentEnabled;
+        @AuraEnabled
+        public Integer commentMaxLength;
+        @AuraEnabled
+        public String signerComment;
         // Signer form fields to render during e-signing. PUBLIC-SAFE projection
         // only — {key,label,type,required,choices}. The writeback flags and the
         // base-object field API names from the template config are deliberately
@@ -592,11 +602,13 @@ public without sharing class DocGenSignatureController {
             new Set<String>{ 'Form_Fields_Snapshot__c' }
         );
         assertConsentTextReadable();
+        assertCommentFieldsReadable();
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signer__c> signers = [
             SELECT
                 Id,
                 Status__c,
+                Signer_Comment__c,
                 Signer_Name__c,
                 Signer_Email__c,
                 Role_Name__c,
@@ -618,7 +630,8 @@ public without sharing class DocGenSignatureController {
                 Signature_Request__r.Form_Fields_Snapshot__c,
                 Signature_Request__r.Template__r.Hide_Signer_Decline__c,
                 Signature_Request__r.Template__r.Signature_Type_Only__c,
-                Signature_Request__r.Template__r.Signer_Consent_Text__c
+                Signature_Request__r.Template__r.Signer_Consent_Text__c,
+                Signature_Request__r.Template__r.Signer_Comment_Enabled__c
             FROM DocGen_Signer__c
             WHERE Secure_Token__c = :token
             WITH SYSTEM_MODE
@@ -1036,6 +1049,10 @@ public without sharing class DocGenSignatureController {
         res.showDecline = !orgHidesDecline && !templateHidesDecline;
         res.typeOnly = requiresTypedSignature(parentReq);
         applyConsentText(res, parentReq.Template__r?.Signer_Consent_Text__c);
+        // #776 — optional signer comment box, resolved live like Decline.
+        res.commentEnabled = isSignerCommentEnabled(parentReq);
+        res.commentMaxLength = SIGNER_COMMENT_MAX_LENGTH;
+        res.signerComment = res.commentEnabled ? signer.Signer_Comment__c : null;
 
         // Count total and signed signers
         // SYSTEM_MODE required: guest profile has no Portwood CRUD by design; access is gated by token-bound lookup. See DocGenSignatureGuestSecurity for the security model.
@@ -1208,6 +1225,137 @@ public without sharing class DocGenSignatureController {
             'consentText' => text,
             'consentHash' => hash
         };
+    }
+
+    // =========================================================================
+    // #776 — Signer comment box
+    // =========================================================================
+
+    /** Longest comment the server stores, so it fits on the one-page certificate. */
+    @TestVisible
+    private static final Integer SIGNER_COMMENT_MAX_LENGTH = 500;
+
+    // #776 — the comment fields arrived in an upgrade: an advisory read, so a signer
+    // whose access comes from the org's own permission sets is never blocked.
+    private static void assertCommentFieldsReadable() {
+        DocGenFlsGuard.advisoryAssertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{ 'Signer_Comment_Enabled__c' }
+        );
+        DocGenFlsGuard.advisoryAssertAccessible(DocGen_Signer__c.sObjectType, new Set<String>{ 'Signer_Comment__c' });
+    }
+
+    // #776 — off by default. The org switch turns the box on for every template; while
+    // it is off, a single template can still turn it on for itself. A request with no
+    // template (source-document or prepared-PDF send) follows the org switch alone.
+    // Resolved live, like Decline.
+    private static Boolean isSignerCommentEnabled(DocGen_Signature_Request__c request) {
+        DocGen_Settings__c settings = DocGen_Settings__c.getOrgDefaults();
+        if (settings != null && settings.Signature_Allow_Comment__c == true) {
+            return true;
+        }
+        return request.Template__c != null &&
+            request.Template__r != null &&
+            request.Template__r.Signer_Comment_Enabled__c == true;
+    }
+
+    /**
+     * #776 — saves the signer's optional comment. Called by every signing surface
+     * just before it saves the signature (after the consent check), only while the
+     * comment box is shown. The server re-checks the same gate validateToken uses,
+     * refuses once the signer has signed or declined, trims the text and caps it at
+     * SIGNER_COMMENT_MAX_LENGTH characters. A blank comment clears the field.
+     * Guest write allowlist: DocGen_Signer__c.Signer_Comment__c only.
+     */
+    @AuraEnabled
+    @RemoteAction
+    public static Map<String, Object> saveSignerComment(String token, String comment) {
+        if (!DocGenSignatureGuestSecurity.isValidTokenShape(token)) {
+            return new Map<String, Object>{ 'success' => false, 'message' => 'Invalid security token.' };
+        }
+        DocGenSignatureGuestSecurity.assertSignerWritableFields(token);
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Signer__c.sObjectType,
+            new Set<String>{
+                'Status__c',
+                'Signature_Request__c',
+                'PIN_Verified_At__c',
+                'CreatedDate',
+                'Secure_Token__c'
+            }
+        );
+        assertCommentFieldsReadable();
+        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+        List<DocGen_Signer__c> signers = [
+            SELECT
+                Id,
+                Status__c,
+                Signer_Comment__c,
+                PIN_Verified_At__c,
+                CreatedDate,
+                Signature_Request__r.Status__c,
+                Signature_Request__r.Expires_At__c,
+                Signature_Request__r.Require_Email_Verification__c,
+                Signature_Request__r.Template__c,
+                Signature_Request__r.Template__r.Signer_Comment_Enabled__c
+            FROM DocGen_Signer__c
+            WHERE Secure_Token__c = :token
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        if (signers.isEmpty()) {
+            return new Map<String, Object>{ 'success' => false, 'message' => 'Signer not found.' };
+        }
+        DocGen_Signer__c signer = signers[0];
+        DocGen_Signature_Request__c request = signer.Signature_Request__r;
+        if (DocGenSignatureExpiry.isExpired(request.Expires_At__c, signer.CreatedDate)) {
+            return new Map<String, Object>{ 'success' => false, 'message' => 'This signature link has expired.' };
+        }
+        if (request.Status__c == 'Cancelled') {
+            return new Map<String, Object>{
+                'success' => false,
+                'message' => 'This signature request has been cancelled.'
+            };
+        }
+        if (signer.Status__c == 'Signed' || signer.Status__c == 'Declined') {
+            return new Map<String, Object>{
+                'success' => false,
+                'message' => 'This signature request is already complete.'
+            };
+        }
+        // Email verification (when required) must be done before anything is written.
+        if (request.Require_Email_Verification__c != false && signer.PIN_Verified_At__c == null) {
+            return new Map<String, Object>{
+                'success' => false,
+                'message' => 'Please verify your email before signing.'
+            };
+        }
+        // Server-side gate, not just a hidden box.
+        if (!isSignerCommentEnabled(request)) {
+            return new Map<String, Object>{
+                'success' => false,
+                'message' => 'Comments are not available for this document.'
+            };
+        }
+        String cleaned = String.isBlank(comment) ? null : comment.trim().left(SIGNER_COMMENT_MAX_LENGTH);
+        // String.equals, not ==: Apex == ignores case, and a case-only edit must save.
+        Boolean unchanged = cleaned == null
+            ? signer.Signer_Comment__c == null
+            : cleaned.equals(signer.Signer_Comment__c);
+        if (unchanged) {
+            return new Map<String, Object>{ 'success' => true };
+        }
+        DocGen_Signer__c toUpdate = new DocGen_Signer__c(Id = signer.Id, Signer_Comment__c = cleaned);
+        DocGenFlsGuard.guestAssertUpdateable(toUpdate, new Set<String>{ 'Signer_Comment__c' });
+        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+        Database.SaveResult sr = Database.update(toUpdate, false, AccessLevel.SYSTEM_MODE);
+        if (!sr.isSuccess()) {
+            return new Map<String, Object>{
+                'success' => false,
+                'message' => 'We could not save your comment. Please try again.'
+            };
+        }
+        return new Map<String, Object>{ 'success' => true };
     }
 
     private static SignatureInitResponse validateLegacyRequest(DocGen_Signature_Request__c req) {
@@ -4265,9 +4413,19 @@ public without sharing class DocGenSignatureController {
                 'Field_Data_Json__c'
             }
         );
+        // #776 — the signer comment arrived in an upgrade: advisory read.
+        DocGenFlsGuard.advisoryAssertAccessible(DocGen_Signer__c.sObjectType, new Set<String>{ 'Signer_Comment__c' });
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signer__c> allSigners = [
-            SELECT Id, Signer_Name__c, Role_Name__c, Signer_Email__c, Status__c, PIN_Verified_At__c, Field_Data_Json__c
+            SELECT
+                Id,
+                Signer_Name__c,
+                Role_Name__c,
+                Signer_Email__c,
+                Status__c,
+                PIN_Verified_At__c,
+                Field_Data_Json__c,
+                Signer_Comment__c
             FROM DocGen_Signer__c
             WHERE Signature_Request__c = :reqId
             WITH SYSTEM_MODE
@@ -4325,6 +4483,15 @@ public without sharing class DocGenSignatureController {
                     'isMe' => s.Id == myId
                 }
             );
+        }
+        // #776 — signer comments for the drawn certificate. Like the form responses below,
+        // another signer's comment is shared only once every other signer has signed (the
+        // certificate is drawn only then); the completing signer always gets their own.
+        for (Integer i = 0; i < allSigners.size(); i++) {
+            DocGen_Signer__c s = allSigners[i];
+            if (String.isNotBlank(s.Signer_Comment__c) && (s.Id == myId || othersUnsigned == 0)) {
+                roster[i].put('comment', s.Signer_Comment__c);
+            }
         }
 
         // #601 — Form Field Responses for the drawn certificate. Each signer input is owned

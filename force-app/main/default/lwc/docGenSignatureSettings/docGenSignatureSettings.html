@@ -251,6 +251,25 @@
                     </div>
                 </div>
 
+                <!-- ===== SIGNER COMMENTS (#776) ===== -->
+                <div class="slds-section slds-is-open slds-m-top_medium">
+                    <h3 class="slds-section__title slds-theme_shade slds-p-around_x-small">
+                        <span class="slds-text-title_caps">Signer Comments</span>
+                    </h3>
+                    <div class="slds-section__content slds-p-top_small">
+                        <lightning-input
+                            type="toggle"
+                            label="Allow Signer Comments"
+                            checked={allowComment}
+                            onchange={handleAllowCommentChange}
+                            message-toggle-active="Every signing page shows a comment box"
+                            message-toggle-inactive="Only templates that turn it on show a comment box"
+                            field-level-help="Off by default. Turn this on to let signers add an optional comment (up to 500 characters) before they sign, on every template. While it is off, an individual template can still turn on Signer Comment Box for itself; sends with no template follow this switch alone. The comment is saved on the signer and printed on the signing certificate."
+                        >
+                        </lightning-input>
+                    </div>
+                </div>
+
                 <div class="slds-section slds-is-open slds-m-top_medium">
                     <h3 class="slds-section__title slds-theme_shade slds-p-around_x-small">
                         <span class="slds-text-title_caps">Signature Input Method</span>

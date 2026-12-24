@@ -61,6 +61,10 @@
                 <behavior>Readonly</behavior>
                 <field>Decline_Reason__c</field>
             </layoutItems>
+            <layoutItems>
+                <behavior>Readonly</behavior>
+                <field>Signer_Comment__c</field>
+            </layoutItems>
         </layoutColumns>
         <layoutColumns>
             <layoutItems>

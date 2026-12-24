@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Signer_Comment__c</fullName>
+    <description
+    >Optional comment the signer typed on the signing page before signing (#776). Written only while the comment box is enabled (org switch Signature_Allow_Comment__c, or for a template send the template's Signer_Comment_Enabled__c), capped at 500 characters by the server, and locked once the signer has signed or declined. Printed on the signing certificate.</description>
+    <externalId>false</externalId>
+    <label>Signer Comment</label>
+    <length>2000</length>
+    <type>LongTextArea</type>
+    <visibleLines>3</visibleLines>
+</CustomField>

@@ -18,7 +18,7 @@
  *   • PIN-hash second factor (verifyPin), email-delivered, 6-digit
  *   • Token-bound record lookup (Secure_Token__c equality only)
  *   • Field-allowlist write set (Status__c, PIN_*__c, Decline_Reason__c,
- *     PIN_Verified_At__c, Signature_Data__c) — each documented at the
+ *     PIN_Verified_At__c, Signature_Data__c, Signer_Comment__c) — each documented at the
  *     call site
  *
  * USER_MODE would either:
@@ -122,6 +122,9 @@ public with sharing class DocGenSignatureGuestSecurity {
      *   • PIN_Verified_At__c
      *   • Decline_Reason__c
      *   • Signature_Data__c (typed-name capture)
+     *   • Signer_Comment__c — #776 optional signer comment, written only by
+     *     DocGenSignatureController.saveSignerComment while the comment box is enabled,
+     *     trimmed and capped server-side, refused once the signer signed or declined
      *   • Secure_Token__c (one-shot rotate on resend)
      *   • Field_Data_Json__c — signer form-field values collected at signing,
      *     validated server-side against the template config (required enforced,

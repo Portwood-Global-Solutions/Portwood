@@ -548,7 +548,8 @@ global with sharing class DocGenMigrationRest {
                 'Signature_Skip_Email_Verification__c',
                 'Signature_Prefill_Signer_Email__c',
                 'Signature_Hide_Decline__c',
-                'Signature_Type_Only__c'
+                'Signature_Type_Only__c',
+                'Signature_Allow_Comment__c'
             }
         );
         return DocGenSetupController.getSettingsFresh();
@@ -574,6 +575,7 @@ global with sharing class DocGenMigrationRest {
         );
         DocGenSetupController.saveDeclineSettings((Boolean) settings.get('Signature_Hide_Decline__c'));
         DocGenSetupController.saveSignatureInputSettings((Boolean) settings.get('Signature_Type_Only__c'));
+        DocGenSetupController.saveCommentSettings((Boolean) settings.get('Signature_Allow_Comment__c'));
         DocGenSetupController.saveReminderSettings(
             (Boolean) settings.get('Signature_Reminder_Enabled__c'),
             getInteger(settings, 'Signature_Reminder_Hours__c'),

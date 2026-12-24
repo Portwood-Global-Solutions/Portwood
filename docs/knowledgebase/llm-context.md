@@ -2279,7 +2279,7 @@ If email verification is required, request the code, check the intended inbox, a
 3. At a signature or initials field, draw with your mouse/finger or type the value.
 4. Choose **Save** to return to the document or **Save & Next** to continue to the next field when offered.
 5. Complete any requested date fields.
-6. Review the final confirmation, give electronic-signature consent, and submit.
+6. Review the final confirmation, give electronic-signature consent, and submit. If a **Comment (optional)** box is shown, you can add a note for the sender before you submit. It appears on the Certificate of Completion, so everyone who receives the signed document can read it.
 
 On the signing page you can edit the typed name with ink still on the pad. The drawing takes precedence when ink is present. Clear the pad to use the typed name. If the org or template requires typed signatures, type both signatures and initials.
 
@@ -2498,6 +2498,16 @@ PIN emails need a working sender even if you distribute signing links yourself. 
 #### 5. Set the defaults
 
 Choose expiration, reminders, email verification, email pre-fill, and whether Decline is available. Verification settings can be inherited or overridden on templates and individual sends; check what the actual send will use.
+
+**Signer comments.** Turn on **Allow Signer Comments** to give signers an optional comment box, up to 500 characters, at the final consent step. The comment is saved on the signer record, printed on the Certificate of Completion, and added to the sender's **Signer Completed** email. To offer it on one template only, leave the organization switch off and turn on **Signer Comment Box** in that template's settings.
+
+| Allow Signer Comments | Template's Signer Comment Box | Comment box shown     |
+| --------------------- | ----------------------------- | --------------------- |
+| On                    | Off or On                     | On every template     |
+| Off                   | On                            | On that template only |
+| Off                   | Off                           | No                    |
+
+Signature requests with no template, such as a prepared or uploaded PDF, follow **Allow Signer Comments** alone. Like Decline, the setting is read each time a signing page opens, so it also reaches requests that were already sent.
 
 #### 6. Test the public path
 
@@ -5707,13 +5717,15 @@ Open **Portwood → Email Templates**, pick the **Brand**, then the email type. 
 | Signature Request         | `{SignerName}`, `{SenderName}`, `{CompanyName}`, `{DocumentTitle}`, `{RoleName}`, `{Message}`, `{ActionButton}`, `{DocumentInfo}`, `{SecurityNote}`, `{SignatureUrl}`, `{ExpirationHours}`, `{LogoUrl}` |
 | Signature Reminder        | `{SignerName}`, `{SenderName}`, `{CompanyName}`, `{DocumentTitle}`, `{RoleName}`, `{Message}`, `{ActionButton}`, `{DocumentInfo}`, `{SecurityNote}`, `{SignatureUrl}`, `{ExpirationHours}`, `{LogoUrl}` |
 | Email Verification Code   | `{VerificationCode}`, `{Pin}`, `{ExpirationMinutes}`, `{CompanyName}`, `{LogoUrl}`                                                                                                                      |
-| Signer Completed          | `{SignerName}`, `{RoleName}`, `{RequestId}`, `{CompanyName}`, `{LogoUrl}`                                                                                                                               |
+| Signer Completed          | `{SignerName}`, `{RoleName}`, `{SignerComment}`, `{RequestId}`, `{CompanyName}`, `{LogoUrl}`                                                                                                            |
 | All Signatures Complete   | `{RequestId}`, `{CompanyName}`, `{LogoUrl}`                                                                                                                                                             |
 | Signer Declined           | `{SignerName}`, `{RoleName}`, `{Message}`, `{RequestId}`, `{CompanyName}`, `{LogoUrl}`                                                                                                                  |
 | Signature Request Revoked | `{SignerName}`, `{SenderName}`, `{CompanyName}`, `{DocumentTitle}`, `{RoleName}`, `{Message}`, `{RequestId}`, `{LogoUrl}`                                                                               |
 | Completion Confirmation   | `{SignerName}`, `{DocumentTitle}`, `{CompanyName}`, `{LogoUrl}`                                                                                                                                         |
 
 `{CompanyName}`, `{BrandColor}`, and `{LogoUrl}` are resolved through branding. `{Message}` is supplied by the send/template message when that email supports it. Missing or unknown ordinary tokens resolve to empty; a value visible in a generic sample preview is not proof that a production sender supplies it for every email type. In particular, do not assume `{DocumentTitle}` is supplied to every sender-notification type.
+
+`{SignerComment}` holds the signer's optional comment as `Comment: "…"`, or nothing when they left none. When the **Signer Completed** template does not place `{SignerComment}`, the comment is added at the end of the message, so templates seeded or customized before comments existed still show it. Place the token yourself to choose where it appears.
 
 Values in HTML bodies are HTML-escaped. Shared assets use the separate `{%asset:asset-key}` syntax to resolve to a public image URL. In an email, write the `<img>` yourself; document asset tags use a different image-embedding path.
 

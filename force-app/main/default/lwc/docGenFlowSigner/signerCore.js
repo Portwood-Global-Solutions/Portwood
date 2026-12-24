@@ -660,6 +660,21 @@ export function addCertificatePage(PDFLib, doc, fonts, cert, meStamp, ip, userAg
             if (ua.length > 95) ua = ua.substring(0, 95) + '…';
             page.drawText(captionSafe('Device: ' + ua), { x: 60, y, size: 7.5, font: helv, color: gray });
         }
+        // #776 — the signer's optional comment (getSignatureCertificate adds it to the roster).
+        if (s.comment) {
+            y -= 12;
+            const flat = String(s.comment).replace(/[\r\n\t]+/g, ' ');
+            y = drawWrappedText(page, captionSafe('Comment: "' + flat + '"'), {
+                x: 60,
+                y,
+                size: 9,
+                font: helv,
+                color: gray,
+                maxWidth: CERT_LINE_WIDTH - 6,
+                lineHeight: 12
+            });
+            y += 12;
+        }
         y -= 22;
     });
     // Form Field Responses: the fields flagged "On Certificate" (mirrors the server certificate's

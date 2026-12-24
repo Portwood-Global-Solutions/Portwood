@@ -51,6 +51,16 @@ PIN emails need a working sender even if you distribute signing links yourself. 
 
 Choose expiration, reminders, email verification, email pre-fill, and whether Decline is available. Verification settings can be inherited or overridden on templates and individual sends; check what the actual send will use.
 
+**Signer comments.** Turn on **Allow Signer Comments** to give signers an optional comment box, up to 500 characters, at the final consent step. The comment is saved on the signer record, printed on the Certificate of Completion, and added to the sender's **Signer Completed** email. To offer it on one template only, leave the organization switch off and turn on **Signer Comment Box** in that template's settings.
+
+| Allow Signer Comments | Template's Signer Comment Box | Comment box shown     |
+| --------------------- | ----------------------------- | --------------------- |
+| On                    | Off or On                     | On every template     |
+| Off                   | On                            | On that template only |
+| Off                   | Off                           | No                    |
+
+Signature requests with no template, such as a prepared or uploaded PDF, follow **Allow Signer Comments** alone. Like Decline, the setting is read each time a signing page opens, so it also reaches requests that were already sent.
+
 #### 6. Test the public path
 
 Create a test request for an inbox you control. Open the public link in a private browser window that is not signed into Salesforce. Verify the code email, document preview, signing, completion, and saved file.

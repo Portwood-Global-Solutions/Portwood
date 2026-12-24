@@ -841,6 +841,24 @@
                     font-size: 0.84rem;
                     line-height: 1.5;
                 }
+                /* #776 — optional signer comment at the consent step */
+                #sign-modal #modal-comment-group {
+                    margin-top: 1.25rem;
+                }
+                #sign-modal #modal-signer-comment {
+                    width: 100%;
+                    box-sizing: border-box;
+                    min-height: 72px;
+                    resize: vertical;
+                    font-family: inherit;
+                    padding: 0.6rem 0.75rem;
+                }
+                #sign-modal .comment-count {
+                    text-align: right;
+                    font-size: 0.75rem;
+                    color: #706e6b;
+                    margin-top: 2px;
+                }
                 /* #719 — admin-set text keeps its line breaks; long text scrolls */
                 #sign-modal .consent-row label.consent-text {
                     white-space: pre-line;
@@ -1129,6 +1147,19 @@
                              during per-spot capture. Built + validated by renderFormFields /
                              validateFormFields. -->
                         <div id="modal-form-fields" style="display: none"></div>
+                        <!-- #776 — optional signer comment, shown at the consent step only while
+                             validateToken.commentEnabled. Saved by saveSignerComment before signing. -->
+                        <div class="form-group" id="modal-comment-group" style="display: none">
+                            <label for="modal-signer-comment">Comment (optional)</label>
+                            <textarea
+                                id="modal-signer-comment"
+                                class="form-input"
+                                rows="3"
+                                maxlength="500"
+                                placeholder="Add a note for the sender, if you like"
+                            ></textarea>
+                            <div id="modal-comment-count" class="comment-count">0 / 500</div>
+                        </div>
                         <div class="consent-row" style="margin: 0">
                             <input id="modal-consent-checkbox" type="checkbox" />
                             <!-- #719 — replaced with the server-resolved text (plain text) on load -->
@@ -2094,7 +2125,8 @@
                             signerData && signerData.consentHash ? signerData.consentHash : '',
                             function (result, event) {
                                 if (event.status && result && result.current === true) {
-                                    onCurrent();
+                                    // #776 — save the optional comment first, then sign.
+                                    saveSignerCommentThen(onCurrent, onStopped);
                                     return;
                                 }
                                 if (event.status && result && result.consentText) {
@@ -2113,6 +2145,73 @@
                         );
                     }
 
+                    // ===== #776 SIGNER COMMENT =====
+                    function isCommentEnabled() {
+                        return !!(signerData && signerData.commentEnabled === true);
+                    }
+
+                    function commentMaxLength() {
+                        return signerData && signerData.commentMaxLength > 0 ? signerData.commentMaxLength : 500;
+                    }
+
+                    function updateCommentCount() {
+                        var box = document.getElementById('modal-signer-comment');
+                        var count = document.getElementById('modal-comment-count');
+                        if (box && count) count.textContent = box.value.length + ' / ' + commentMaxLength();
+                    }
+
+                    // Set up once after validateToken: the limit and any comment already saved.
+                    function initCommentBox() {
+                        var box = document.getElementById('modal-signer-comment');
+                        if (!box || !isCommentEnabled()) return;
+                        box.setAttribute('maxlength', String(commentMaxLength()));
+                        box.value = signerData.signerComment || '';
+                        box.addEventListener('input', updateCommentCount);
+                        updateCommentCount();
+                    }
+
+                    // Shown only where the consent checkbox is (the guided final step and the
+                    // legacy consent step), and only when the comment box is enabled.
+                    function syncCommentBox() {
+                        var group = document.getElementById('modal-comment-group');
+                        if (!group) return;
+                        var atConsent = modalMode === 'final' || (modalMode === 'pdf' && legacyConsentStep);
+                        group.style.display = isCommentEnabled() && atConsent ? '' : 'none';
+                    }
+
+                    // Called after the consent check passes, just before the signature save.
+                    // With the box off this goes straight on; the server re-checks the gate.
+                    function saveSignerCommentThen(onSaved, onStopped) {
+                        if (!isCommentEnabled()) {
+                            onSaved();
+                            return;
+                        }
+                        var box = document.getElementById('modal-signer-comment');
+                        var comment = box ? box.value.trim() : '';
+                        if (!comment && !signerData.signerComment) {
+                            onSaved();
+                            return;
+                        }
+                        Visualforce.remoting.Manager.invokeAction(
+                            '{!$RemoteAction.DocGenSignatureController.saveSignerComment}',
+                            token,
+                            comment,
+                            function (result, event) {
+                                if (event.status && result && result.success === true) {
+                                    signerData.signerComment = comment;
+                                    onSaved();
+                                    return;
+                                }
+                                onStopped(
+                                    result && result.message
+                                        ? result.message
+                                        : 'We could not save your comment. Please try again.'
+                                );
+                            },
+                            { escape: false }
+                        );
+                    }
+
                     // ===== STEP 1: VALIDATE TOKEN =====
                     Visualforce.remoting.Manager.invokeAction(
                         '{!$RemoteAction.DocGenSignatureController.validateToken}',
@@ -2122,6 +2221,7 @@
                             if (event.status && result && result.isValid) {
                                 signerData = result;
                                 applyConsentText();
+                                initCommentBox();
                                 if (result.requiresPin) {
                                     initVerifyScreen(result);
                                     // #verification — pre-fill: skip the "type your email" step and
@@ -3032,6 +3132,15 @@
                         return y;
                     }
 
+                    // #776 — free text typed by a signer can hold characters the standard
+                    // Helvetica font cannot encode (pdf-lib throws on them), so keep printable
+                    // Latin-1 plus the few WinAnsi punctuation marks and replace the rest.
+                    function certSafeText(text) {
+                        return String(text == null ? '' : text)
+                            .replace(/[\r\n\t]+/g, ' ')
+                            .replace(/[^\x20-\x7E\xA0-\xFF\u2013\u2014\u2018\u2019\u201C\u201D\u2026\u20AC]/g, '?');
+                    }
+
                     function addCertificatePage(doc, helv, helvBold, cert, meStamp) {
                         var rgb = PDFLib.rgb;
                         var gray = rgb(0.44, 0.43, 0.42);
@@ -3099,6 +3208,22 @@
                             if (ua) {
                                 if (ua.length > 95) ua = ua.substring(0, 95) + '…';
                                 page.drawText('Device: ' + ua, { x: 60, y: y, size: 7.5, font: helv, color: gray });
+                            }
+                            // #776 — the signer's optional comment, wrapped. The completing
+                            // signer's is the one just saved from this page.
+                            var cmt = s.isMe && isCommentEnabled() ? signerData.signerComment || s.comment : s.comment;
+                            if (cmt) {
+                                y -= 12;
+                                y = drawWrappedText(page, 'Comment: "' + certSafeText(cmt) + '"', {
+                                    x: 60,
+                                    y: y,
+                                    size: 9,
+                                    font: helv,
+                                    color: gray,
+                                    maxWidth: CERT_LINE_WIDTH - 6,
+                                    lineHeight: 12
+                                });
+                                y += 12;
                             }
                             y -= 22;
                         });
@@ -3860,6 +3985,7 @@
 
                         // Per-spot capture: no consent here (collected once at final submit).
                         consentRow.style.display = 'none';
+                        syncCommentBox();
                         // Form fields are collected once at final submit, not per-spot.
                         hideFormFields();
                         showModalMsg(
@@ -4386,6 +4512,7 @@
                             var signatureReady = !!(nameVal || DrawPad.hasInk());
                             btn.disabled = legacyConsentStep ? !consentVal : !signatureReady;
                         }
+                        syncCommentBox();
                     }
 
                     // Sync guided spot signed-state from a server placement list.
