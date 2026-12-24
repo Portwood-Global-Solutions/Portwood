@@ -2839,6 +2839,14 @@ A clone starts **Inactive** and is not the object's Default. This keeps an unfin
 
 Open the template's **Versions** area and activate the earlier version. Canvas also has an active-version picker in its toolbar.
 
+1. Open **My Templates**, then the template's **Edit** action.
+2. Open **Document & History**.
+3. Under **Version History**, click **Activate** beside the version you want.
+
+A green **Version activated** message confirms the change, and a check mark moves to that version. For an HTML template, the designer also loads the activated version.
+
+**You are done when:** The check mark is beside the version you chose, and **Generate Sample** produces that version's document.
+
 Generate again after changing the active version. Reopen Edit Template Configuration and check the restored query, base object, output format, title format, page setup and header/footer. Each new legacy-designer HTML version stores its own body File. Switching versions reloads the selected body and uses additional Salesforce File storage.
 
 #### Remove versions you no longer need

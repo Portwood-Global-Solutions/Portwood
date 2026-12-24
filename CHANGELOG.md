@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Activating a version of a Word, Excel, PowerPoint or PDF template from **My Templates** now shows only **Version activated**. Before, a red **Could not load HTML body** message appeared beside it even though the activation had worked, which made it look as if it had failed. [Issue #803](https://github.com/Portwood-Global-Solutions/Portwood/issues/803)
+
+### Fixed
+
+- **Activating a non-HTML template version showed a false error on the Command Hub (#803).** After `activateVersion` succeeds, `handleRestoreVersion` calls `_refreshLegacyDesignerAfterActivation` to reload the legacy HTML designer (#489). The #596 guard skips that only on the record page, and the method itself returned early only for Canvas. On the Command Hub it therefore read the new active version through `getVersionBody`, which turns a `.docx`, `.xlsx`, `.pptx` or `.pdf` file into text and threw `BLOB is not a valid UTF-8 string`. `_loadBodyIntoEditor` showed that as **Could not load HTML body** beside the success toast. The refresh now stops after clearing the staged body state unless the template type is `HTML`, the only type with a designer body to reload. HTML templates still reload the activated body, and Canvas is unchanged.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
