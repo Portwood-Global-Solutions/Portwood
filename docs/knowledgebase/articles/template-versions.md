@@ -30,6 +30,15 @@ Use **Delete** beside a non-active version in **Versions**. Check that you no lo
 
 #### Change the template type
 
-Changing Word to HTML, for example, also requires a body file in the new format. Upload it and **Save as New Version**. Changing only the Type field cannot convert the old document for you.
+Changing Word to HTML, for example, also requires a body file in the new format. Changing only the Type field cannot convert the old document for you.
+
+1. Open the template's **Edit** and set the new **Type** on **Settings**.
+2. On **Document & History**, upload a file in the new format: `.docx` for Word, `.xlsx` for Excel, `.pptx` for PowerPoint, `.pdf` for a fillable PDF.
+3. Click **Save as New Version**.
+4. Click **Generate Sample**.
+
+If you save without uploading a file, and the earlier file is not in the new format, the new version is saved without a document. A warning says **Saved — the new version has no document body yet**, and generating says the template has no file of its type. Upload the right file and **Save as New Version** again. The earlier version and its file are unchanged.
+
+You are done when **Version History** shows the new active version with a file of the new type, and **Generate Sample** produces the document.
 
 In the legacy designer, **Back to Library** returns to the Designer (Beta) picker. When the unsaved-changes prompt appears, **OK** discards your edits. Cancel to keep editing.

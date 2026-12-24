@@ -184,6 +184,7 @@
         <members>DocGenTemplateRecordController</members>
         <members>DocGenTemplateRecordControllerTest</members>
         <members>DocGenTemplateSigQueueableCoverageTest</members>
+        <members>DocGenTemplateTypeChangeTest</members>
         <members>DocGenTests</members>
         <members>DocGenTimeFormatTest</members>
         <members>DocGenUploadedPdfFeatureTest</members>

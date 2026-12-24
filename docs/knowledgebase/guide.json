@@ -1065,8 +1065,8 @@
             "related": ["move-templates", "organize-templates"],
             "aliases": ["52-template-versions", "521-cloning-a-template-v329"],
             "review": {
-                "version": "3.64.0",
-                "date": "2026-11-20",
+                "version": "3.68.0",
+                "date": "2026-12-24",
                 "method": "source"
             }
         },
