@@ -3263,27 +3263,50 @@ export function htmlToCanvas(html, measure) {
         cursorIn = round3(box.y + box.h);
     };
 
-    for (const node of [...body.childNodes]) {
-        const groupable = isGroupableFlowNode(node);
-        if (groupable !== null) {
-            run.push(groupable);
-            continue;
+    const walk = (nodes) => {
+        for (const node of nodes) {
+            const groupable = isGroupableFlowNode(node);
+            if (groupable !== null) {
+                run.push(groupable);
+                continue;
+            }
+            flushRun();
+            // #495 — a wrapper around the whole document (<div class="invoice">…</div>)
+            // is ONE top-level node, so the document, table and all, became one box and
+            // the table could never be selected. Open the wrapper and import what is
+            // inside it the same way as an unwrapped document, then give each resulting
+            // box a copy of the wrapper so its inline styling still applies.
+            const wrapper = unwrappableWrapper(node);
+            if (wrapper === 'framed') {
+                notes.add(
+                    'A wrapper with its own border or background was kept as one box, so it still frames the whole document.'
+                );
+            } else if (wrapper) {
+                const first = board.boxes.length;
+                walk([...node.childNodes]);
+                flushRun();
+                rewrapBoxes(board.boxes.slice(first), node);
+                notes.add('A wrapper around the content was opened up so its table could be edited on its own.');
+                continue;
+            }
+            const box = blockToBox(node, geo, cursorIn, report, measure);
+            if (!box) {
+                continue;
+            }
+            board.boxes.push(box);
+            // A flowing block continues from where the last one ended — and a PLACED block
+            // counts too. Only flow boxes used to advance the cursor, so a document that
+            // pinned a title and then let a table flow put the table at y=0, printed on top
+            // of the title. Taking the max means flowing content lands below everything
+            // placed so far, which is the whole point of flowing it. For a pure-flow
+            // document box.y already equals the cursor, so this changes nothing there.
+            cursorIn = round3(Math.max(cursorIn, box.y + box.h));
         }
-        flushRun();
-        const box = blockToBox(node, geo, cursorIn, report, measure);
-        if (!box) {
-            continue;
-        }
-        board.boxes.push(box);
-        // A flowing block continues from where the last one ended — and a PLACED block
-        // counts too. Only flow boxes used to advance the cursor, so a document that
-        // pinned a title and then let a table flow put the table at y=0, printed on top
-        // of the title. Taking the max means flowing content lands below everything
-        // placed so far, which is the whole point of flowing it. For a pure-flow
-        // document box.y already equals the cursor, so this changes nothing there.
-        cursorIn = round3(Math.max(cursorIn, box.y + box.h));
-    }
+    };
+    const notes = new Set();
+    walk([...body.childNodes]);
     flushRun();
+    report.notes.push(...notes);
 
     if (!board.boxes.length) {
         report.notes.push('No block content found — starting from an empty page.');
@@ -3426,6 +3449,121 @@ function isGroupableFlowNode(node) {
     }
     // eslint-disable-next-line @lwc/lwc/no-inner-html
     return sanitizeInline(node.outerHTML);
+}
+
+/** Elements that only GROUP content, so opening one up loses nothing but itself. */
+const WRAPPER_TAGS = new Set([
+    'DIV',
+    'SECTION',
+    'ARTICLE',
+    'MAIN',
+    'HEADER',
+    'FOOTER',
+    'ASIDE',
+    'NAV',
+    'CENTER',
+    'FORM'
+]);
+
+/** An inline style as a property → value map; a later declaration wins, as in CSS. */
+function inlineDecls(style) {
+    const decls = new Map();
+    for (const part of String(style || '').split(';')) {
+        const colon = part.indexOf(':');
+        if (colon > 0) {
+            decls.set(part.slice(0, colon).trim().toLowerCase(), part.slice(colon + 1).trim());
+        }
+    }
+    return decls;
+}
+
+/**
+ * Whether a top-level element is a wrapper to open up during import (#495).
+ *
+ * Returns true for a plain grouping element that holds a table alongside other
+ * content: left closed, the table is buried in one box with everything else and can
+ * never be selected. Returns 'framed' when the wrapper draws a border or background
+ * of its own: split into parts, that frame would be drawn around every part, so it
+ * stays one box. Anything else returns false and imports exactly as before.
+ *
+ * Only inline style counts. The sanitizer strips classes from imported markup, so
+ * class-based styling on the wrapper never reached the canvas either way.
+ */
+function unwrappableWrapper(node) {
+    if (node.nodeType !== 1 || !WRAPPER_TAGS.has(node.tagName.toUpperCase()) || !node.querySelector('table')) {
+        return false;
+    }
+    const decls = inlineDecls(node.getAttribute('style'));
+    if (/^(absolute|fixed)$/i.test(decls.get('position') || '')) {
+        return false;
+    }
+    // A wrapper around nothing but its table gains nothing from being opened. One
+    // around a single INNER wrapper does (<div class="page"><div class="content">…):
+    // both open, or the document still lands in one box.
+    const parts = [...node.childNodes].filter((child) =>
+        child.nodeType === 1 ? isGroupableFlowNode(child) !== '' : (child.textContent || '').trim()
+    );
+    if (parts.length < 2 && !(parts.length === 1 && unwrappableWrapper(parts[0]) === true)) {
+        return false;
+    }
+    for (const [prop, value] of decls) {
+        const drawsBorder =
+            /^border(-(top|right|bottom|left))?(-(width|style|color))?$/.test(prop) &&
+            !/^(none|hidden|0(px|pt|in|em)?)$/i.test(value);
+        const drawsFill = /^background(-color)?$/.test(prop) && !/^(none|transparent|initial|inherit)$/i.test(value);
+        if (drawsBorder || drawsFill) {
+            return 'framed';
+        }
+    }
+    return true;
+}
+
+/**
+ * Re-applies an opened wrapper's inline style to each box made from its contents, so
+ * font, colour, alignment and width still reach them as they did inside the wrapper.
+ *
+ * The wrapper's vertical spacing belongs to the document as a whole: its top margin
+ * and padding stay on the first part and its bottom ones on the last, rather than
+ * being repeated between parts. A fixed height would clip every part, so it is reset.
+ */
+function rewrapBoxes(boxes, wrapper) {
+    const own = inlineDecls(wrapper.getAttribute('style'));
+    own.delete('height');
+    // A wrapper with nothing the sanitizer keeps (no safe style, or a tag it unwraps)
+    // carried nothing before either: add no markup at all.
+    if (!wrapperShell(wrapper, own)) {
+        return;
+    }
+    boxes.forEach((box, i) => {
+        const decls = new Map(own);
+        if (i > 0) {
+            decls.set('margin-top', '0');
+            decls.set('padding-top', '0');
+        }
+        if (i < boxes.length - 1) {
+            decls.set('margin-bottom', '0');
+            decls.set('padding-bottom', '0');
+        }
+        const shell = wrapperShell(wrapper, decls);
+        box.html = shell.open + box.html + shell.close;
+    });
+}
+
+/**
+ * The wrapper's tag with the given style, sanitized like the content it wraps, split
+ * into its opening and closing halves; null when nothing styled survives.
+ */
+function wrapperShell(wrapper, decls) {
+    // A shallow clone of a node in the DETACHED import parse tree, never the live canvas.
+    const shell = wrapper.cloneNode(false);
+    shell.setAttribute('style', [...decls].map(([prop, value]) => `${prop}: ${value}`).join('; '));
+    // eslint-disable-next-line @lwc/lwc/no-inner-html
+    const safe = sanitizeInline(shell.outerHTML);
+    const close = safe.lastIndexOf('</');
+    if (close <= 0 || !/\sstyle="/.test(safe.slice(0, close))) {
+        return null;
+    }
+    return { open: safe.slice(0, close), close: safe.slice(close) };
 }
 
 /**
