@@ -1172,6 +1172,7 @@ public without sharing class DocGenSignatureController {
             DocGen_Signer__c.sObjectType,
             new Set<String>{ 'Signature_Request__c', 'Secure_Token__c' }
         );
+        DocGenFlsGuard.guestAssertAccessible(DocGen_Signature_Request__c.sObjectType, new Set<String>{ 'Template__c' });
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signer__c> signers = [
             SELECT Id, Signature_Request__r.Template__r.Signer_Consent_Text__c
