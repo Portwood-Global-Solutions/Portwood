@@ -961,4 +961,79 @@ private class DocGenChartImageControllerTest {
             DocGenService.endChartContext();
         }
     }
+
+    // -------------------------------------------------------------------------
+    // #656 — rowsFiltered sends filtered relationships back to the Apex path.
+    // -------------------------------------------------------------------------
+
+    private static DocGenChartImageController.ChartTagInfo onlyTag(String tag, String queryConfig) {
+        DocGen_Template__c tpl = pptTemplateWithSlide(slideWithTag(tag));
+        tpl.Query_Config__c = queryConfig;
+        Database.update(tpl, AccessLevel.SYSTEM_MODE);
+        List<DocGenChartImageController.ChartTagInfo> tags = DocGenChartImageController.getChartTagsForTemplate(tpl.Id);
+        System.assertEquals(1, tags.size(), 'One tag expected.');
+        return tags[0];
+    }
+
+    @IsTest
+    static void getChartTagsForTemplate_filteredSubqueryMarksRowsFiltered() {
+        DocGenChartImageController.ChartTagInfo t = onlyTag(
+            '{Chart:Contacts:Department:bar}',
+            'Name, (SELECT LastName, Department FROM Contacts WHERE Title = \'Pilot\')'
+        );
+        System.assertEquals(true, t.rowsFiltered, 'A WHERE on the relationship must be reported.');
+    }
+
+    @IsTest
+    static void getChartTagsForTemplate_unfilteredSubqueryIsNotRowsFiltered() {
+        DocGenChartImageController.ChartTagInfo t = onlyTag(
+            '{Chart:Contacts:Department:bar}',
+            'Name, (SELECT LastName, Department FROM Contacts)'
+        );
+        System.assertEquals(false, t.rowsFiltered, 'An unfiltered relationship keeps the browser path.');
+    }
+
+    @IsTest
+    static void getChartTagsForTemplate_whereModifierMarksRowsFiltered() {
+        DocGenChartImageController.ChartTagInfo t = onlyTag(
+            '{Chart:Contacts:Department:bar:where=Title != null}',
+            'Name, (SELECT LastName, Department FROM Contacts)'
+        );
+        System.assertEquals(true, t.rowsFiltered, 'A where= modifier must be reported.');
+    }
+
+    @IsTest
+    static void filteredRelationships_readsEveryConfigShape() {
+        // V1: WHERE / LIMIT at the subquery's own level count; a filter on a nested
+        // grandchild or a keyword inside a quoted literal does not.
+        Set<String> v1 = DocGenChartImageController.filteredRelationships(
+            'Name, (SELECT Id FROM Contacts WHERE Title = \'Pilot\'), ' +
+                '(SELECT Id FROM Cases LIMIT 5), ' +
+                '(SELECT Id, (SELECT Id FROM OpportunityLineItems WHERE Quantity > 1) FROM Opportunities), ' +
+                '(SELECT Subject FROM Tasks ORDER BY Subject)'
+        );
+        System.assertEquals(new Set<String>{ 'contacts', 'cases' }, v1, 'V1 parse');
+
+        Set<String> v2 = DocGenChartImageController.filteredRelationships(
+            '{"children":[{"rel":"Contacts","where":"Title = \'Pilot\'"},{"rel":"Cases"}]}'
+        );
+        System.assertEquals(new Set<String>{ 'contacts' }, v2, 'V2 parse');
+
+        Set<String> v3 = DocGenChartImageController.filteredRelationships(
+            '{"v":3,"nodes":[{"id":"n0","object":"Account"},' +
+                '{"id":"n1","parentNode":"n0","relationshipName":"Contacts","alias":"Crew","where":"Title = \'Pilot\'"},' +
+                '{"id":"n2","parentNode":"n0","relationshipName":"Cases","limit":"10"},' +
+                '{"id":"n3","parentNode":"n0","relationshipName":"Opportunities"},' +
+                '{"id":"n4","parentNode":"n3","relationshipName":"OpportunityLineItems","where":"Quantity > 1"}]}'
+        );
+        System.assertEquals(new Set<String>{ 'crew', 'cases' }, v3, 'V3 parse (alias wins, root children only)');
+
+        System.assertEquals(
+            0,
+            DocGenChartImageController.filteredRelationships('{"v":4,"nodes":[]}').size(),
+            'V4 is left alone'
+        );
+        System.assertEquals(0, DocGenChartImageController.filteredRelationships('{not json').size(), 'Bad JSON');
+        System.assertEquals(0, DocGenChartImageController.filteredRelationships(null).size(), 'Blank');
+    }
 }

@@ -230,4 +230,51 @@ private class DocGenChartBucketCoverageTest {
         Test.stopTest();
         System.assertNotEquals(null, result, 'Returned');
     }
+
+    // ─── #656: a loaded-but-empty relationship is zero buckets ─────────────
+
+    private static Map<String, Object> filteredToNothing() {
+        // The record HAS contacts, but the template's subquery filter matched none,
+        // so the retriever stored an empty wrapper (ensureChildRelKeys). The chart
+        // must agree with that, not count every contact by SOQL.
+        Account acc = [SELECT Id FROM Account WHERE Name = 'CBCov Test Co' LIMIT 1];
+        insert new List<Contact>{
+            new Contact(LastName = 'Parts', Department = 'Parts', AccountId = acc.Id),
+            new Contact(LastName = 'Service', Department = 'Service', AccountId = acc.Id)
+        };
+        return new Map<String, Object>{
+            'Id' => acc.Id,
+            'Contacts' => new Map<String, Object>{ 'totalSize' => 0, 'records' => new List<Object>() }
+        };
+    }
+
+    @IsTest
+    static void preprocessInlineFilteredToNothingRendersElse() {
+        Map<String, Object> data = filteredToNothing();
+        Integer soqlBefore = Limits.getQueries();
+        String result = DocGenChartBucketResolver.preprocessInline(
+            '{#ChartBucket:Contacts:Department}[{key}:{count}]{:else}NONE{/ChartBucket}',
+            data
+        );
+        // The tag becomes a synthetic {#_cb_0} loop; processXml then renders {:else}
+        // when the list it was given is empty.
+        System.assert(result.startsWith('{#_cb_0}'), 'Rewritten to a synthetic loop: ' + result);
+        List<Object> buckets = (List<Object>) data.get('_cb_0');
+        System.assertEquals(0, buckets.size(), 'Zero matching rows must give zero buckets, got: ' + buckets);
+        System.assertEquals(soqlBefore, Limits.getQueries(), 'No unfiltered fallback aggregate may run.');
+    }
+
+    @IsTest
+    static void resolveBucketsForTagFilteredToNothingIsEmpty() {
+        Map<String, Object> data = filteredToNothing();
+        Integer soqlBefore = Limits.getQueries();
+        List<Map<String, Object>> buckets = DocGenChartBucketResolver.resolveBucketsForTag(
+            data,
+            'Contacts',
+            'Department',
+            ''
+        );
+        System.assertEquals(0, buckets.size(), 'The {Chart:} path must also see zero rows: ' + buckets);
+        System.assertEquals(soqlBefore, Limits.getQueries(), 'No unfiltered fallback aggregate may run.');
+    }
 }
