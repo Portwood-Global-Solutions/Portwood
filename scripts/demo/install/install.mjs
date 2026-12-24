@@ -138,29 +138,6 @@ async function main() {
     let templates = manifest.templates;
     if (ONLY) templates = templates.filter((t) => ONLY.includes(t.key));
 
-    const org = await orgInfo(ORG);
-    // DETECTED, not read from the manifest. The manifest hardcodes
-    // "portwoodglobal__" because it was written for a sandbox with the managed
-    // package installed. Pointed at a --no-namespace scratch org — where the
-    // objects are source-deployed under BARE names — every generated Apex
-    // statement then references portwoodglobal__DocGen_Template__c, which does
-    // not exist there. The installer reported "Creating template records ..." and
-    // created ZERO, with the per-template errors scrolling past in a log nobody
-    // reads. The org itself is the authority on its own namespace.
-    let ns;
-    if (process.env.DOCGEN_DEMO_NS !== undefined) {
-        ns = process.env.DOCGEN_DEMO_NS;
-    } else {
-        ns = await detectNamespace(org);
-        if (ns === null) {
-            console.error(
-                `\nERROR: ${ORG} has no DocGen_Template__c under either "portwoodglobal__" or the ` +
-                    `default namespace. Portwood is not installed (or not deployed) in this org. ` +
-                    `Install the package or deploy force-app first, then re-run.`
-            );
-            process.exit(1);
-        }
-    }
     // SKIP TEMPLATES WHOSE BODY IS NOT IN THIS CHECKOUT (#637).
     //
     // The 8 Word/PowerPoint entries point at docx/out/ and pptx/out/, which are
@@ -168,8 +145,9 @@ async function main() {
     // library is HTML only. One missing file used to throw out of uploadCv on
     // the second manifest entry, so a full install created 0 templates and
     // left the bodies already uploaded behind in the org. Check every path
-    // before uploading anything. A maintainer who does have the builders still
-    // gets the whole catalog.
+    // before contacting the org at all. A maintainer who does have the
+    // builders still gets the whole catalog. Covered offline by
+    // scripts/qa/demo-install-missing-body-check.mjs.
     const missing = [];
     const present = [];
     for (const t of templates) {
@@ -193,6 +171,30 @@ async function main() {
         }
     }
     templates = present;
+
+    const org = await orgInfo(ORG);
+    // DETECTED, not read from the manifest. The manifest hardcodes
+    // "portwoodglobal__" because it was written for a sandbox with the managed
+    // package installed. Pointed at a --no-namespace scratch org — where the
+    // objects are source-deployed under BARE names — every generated Apex
+    // statement then references portwoodglobal__DocGen_Template__c, which does
+    // not exist there. The installer reported "Creating template records ..." and
+    // created ZERO, with the per-template errors scrolling past in a log nobody
+    // reads. The org itself is the authority on its own namespace.
+    let ns;
+    if (process.env.DOCGEN_DEMO_NS !== undefined) {
+        ns = process.env.DOCGEN_DEMO_NS;
+    } else {
+        ns = await detectNamespace(org);
+        if (ns === null) {
+            console.error(
+                `\nERROR: ${ORG} has no DocGen_Template__c under either "portwoodglobal__" or the ` +
+                    `default namespace. Portwood is not installed (or not deployed) in this org. ` +
+                    `Install the package or deploy force-app first, then re-run.`
+            );
+            process.exit(1);
+        }
+    }
     console.log(`Installing ${templates.length} template(s) into ${ORG} (ns=${ns || '<none>'})`);
 
     // Upload bodies, collect specs with cvId
