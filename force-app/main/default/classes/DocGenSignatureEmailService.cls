@@ -332,12 +332,55 @@ public without sharing class DocGenSignatureEmailService {
         sendSenderNotification(
             requestId,
             DocGenEmailTemplateService.TYPE_SIGNER_COMPLETED,
-            new Map<String, String>{
-                'SignerName' => signer.Signer_Name__c,
-                'RoleName' => signer.Role_Name__c,
-                'RequestId' => String.valueOf(requestId)
-            }
+            signerCompletedTokens(requestId, signer)
         );
+    }
+
+    /**
+     * Tokens for the per-signer "has signed" sender email. #776: SignerComment carries
+     * the signer's optional comment as 'Comment: "..."' (blank when there is none);
+     * DocGenEmailTemplateService adds it to the message when the template does not
+     * place {SignerComment} itself.
+     */
+    @TestVisible
+    private static Map<String, String> signerCompletedTokens(Id requestId, DocGen_Signer__c signer) {
+        String comment = loadSignerComment(signer == null ? null : signer.Id);
+        return new Map<String, String>{
+            'SignerName' => signer.Signer_Name__c,
+            'RoleName' => signer.Role_Name__c,
+            'RequestId' => String.valueOf(requestId),
+            'SignerComment' => String.isBlank(comment) ? '' : 'Comment: "' + comment + '"'
+        };
+    }
+
+    // #776 — read here rather than trusting the caller's query, so every caller sends the
+    // comment. Braces become parentheses so typed text can never look like a {Token}.
+    // Advisory read (the field arrived in an upgrade); a failure just omits the line.
+    private static String loadSignerComment(Id signerId) {
+        if (signerId == null) {
+            return null;
+        }
+        try {
+            DocGenFlsGuard.advisoryAssertAccessible(
+                DocGen_Signer__c.sObjectType,
+                new Set<String>{ 'Signer_Comment__c' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            List<DocGen_Signer__c> rows = [
+                SELECT Signer_Comment__c
+                FROM DocGen_Signer__c
+                WHERE Id = :signerId
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ];
+            if (rows.isEmpty() || String.isBlank(rows[0].Signer_Comment__c)) {
+                return null;
+            }
+            return rows[0].Signer_Comment__c.trim().replace('{', '(').replace('}', ')');
+        } catch (Exception e) {
+            System.debug(LoggingLevel.WARN, 'Portwood: signer comment not added to the email: ' + e.getMessage());
+            return null;
+        }
     }
 
     /** Notifies the sender that all signers have completed. */

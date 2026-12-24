@@ -872,6 +872,11 @@
     </fieldPermissions>
     <fieldPermissions>
         <editable>true</editable>
+        <field>DocGen_Signer__c.Signer_Comment__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
         <field>DocGen_Signer__c.Signer_Email__c</field>
         <readable>true</readable>
     </fieldPermissions>
@@ -1113,6 +1118,11 @@
     <fieldPermissions>
         <editable>true</editable>
         <field>DocGen_Template__c.Required_Permission_Sets__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>DocGen_Template__c.Signer_Comment_Enabled__c</field>
         <readable>true</readable>
     </fieldPermissions>
     <fieldPermissions>

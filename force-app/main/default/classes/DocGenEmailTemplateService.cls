@@ -220,7 +220,11 @@ global with sharing class DocGenEmailTemplateService {
         // URLs BEFORE token expansion so nothing else consumes the tag. Emails
         // get the URL (authors write + size their own <img>); documents embed
         // the image bytes — the one documented difference in tag behavior.
-        String assetResolvedHtml = resolveAssetTags(def.bodyHtml);
+        // #776 — a signer comment always reaches the sender: when the template has no
+        // {SignerComment} placeholder (the seeded and most customised templates), the line
+        // is added at the end of the message. Locals only; the cached def is never changed.
+        String bodyHtmlSource = withSignerComment(def.bodyHtml, v, def.layoutMode == MODE_FULL_HTML, true);
+        String assetResolvedHtml = resolveAssetTags(bodyHtmlSource);
         String bodyInner = expandBody(assetResolvedHtml, v, brand, true);
         if (def.layoutMode == MODE_FULL_HTML) {
             // Full custom HTML: the body IS the whole document — send it as authored,
@@ -232,7 +236,7 @@ global with sharing class DocGenEmailTemplateService {
 
         // Plain part: explicit override if provided, else derive from the body.
         if (String.isNotBlank(def.bodyPlain)) {
-            out.plainBody = stripTags(expandBody(def.bodyPlain, v, brand, false));
+            out.plainBody = stripTags(expandBody(withSignerComment(def.bodyPlain, v, false, false), v, brand, false));
         } else {
             out.plainBody = stripTags(expandBody(assetResolvedHtml, v, brand, false));
         }
@@ -482,6 +486,28 @@ global with sharing class DocGenEmailTemplateService {
     }
 
     /** Replaces {Token} for every key in v with its escaped value; blanks leftover {...}. */
+    /**
+     * #776 — adds the {SignerComment} placeholder to a body that does not place it, but
+     * only when the caller passed a non-blank SignerComment token (the per-signer
+     * "has signed" sender email). Every other email is returned unchanged. In a full
+     * custom HTML body the line goes before </body> when there is one.
+     */
+    @TestVisible
+    private static String withSignerComment(String body, Map<String, String> v, Boolean fullHtml, Boolean isHtml) {
+        if (String.isBlank(body) || v == null || String.isBlank(v.get('SignerComment'))) {
+            return body;
+        }
+        if (body.contains('{SignerComment}')) {
+            return body;
+        }
+        if (!isHtml) {
+            return body + '\n\n{SignerComment}';
+        }
+        String line = '<p>{SignerComment}</p>';
+        Integer close = fullHtml ? body.toLowerCase().lastIndexOf('</body>') : -1;
+        return close >= 0 ? body.substring(0, close) + line + body.substring(close) : body + line;
+    }
+
     private static String resolveValueTokens(String input, Map<String, String> v, Boolean isHtml) {
         if (String.isBlank(input)) {
             return input == null ? '' : input;

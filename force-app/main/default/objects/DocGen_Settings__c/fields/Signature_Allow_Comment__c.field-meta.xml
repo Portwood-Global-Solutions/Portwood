@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Signature_Allow_Comment__c</fullName>
+    <defaultValue>false</defaultValue>
+    <description
+    >Org-wide "Signer Comment Box" master switch (#776). Unchecked (the default) - only templates that turned on their own Signer_Comment_Enabled__c show a comment box. Check it to show the optional comment box on every signing page, whatever the template setting. Source-document sends with no template follow this switch alone. Resolved live on every signing-page load (DocGenSignatureController.validateToken), not stamped at send time.</description>
+    <externalId>false</externalId>
+    <label>Allow Signer Comments</label>
+    <type>Checkbox</type>
+</CustomField>
