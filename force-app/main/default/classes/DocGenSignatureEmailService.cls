@@ -5,15 +5,16 @@
  * recipient/OWA/reply-to wiring, sequential-signing logic, delivery-status
  * write-back, and best-effort error logging.
  */
-// "without sharing" + guest FLS-guard variants are load-bearing: the guided
-// drawn-signature path finishes inside the GUEST signer's transaction
-// (saveCompositedSignedPdf), and every read here is an internal, requestId-scoped
-// config lookup — the guest has no sharing on DocGen_Signature_Request__c, so a
-// "with sharing" SYSTEM_MODE query returns no rows and the completion emails
-// silently fail (logged as "List has no rows" / "Insufficient FLS ...Template__c").
-// Same security model as DocGenSignatureController (also without sharing): the
-// capability is the validated signing token upstream, not record sharing.
-public without sharing class DocGenSignatureEmailService {
+// Security review (Checkmarx 566): the class follows its caller's sharing. Only the
+// private RequestStore below runs without sharing, for the request-scoped reads and
+// the Email_Status__c write that the guest signer (saveCompositedSignedPdf) and the
+// Automated Process user (DocGenSignaturePdfTrigger) need: neither can see
+// DocGen_Signature_Request__c through sharing, so a with sharing read returns no rows
+// and the emails silently fail. The capability there is the validated signing token
+// upstream, or the platform event, not record sharing.
+public inherited sharing class DocGenSignatureEmailService {
+    private static final RequestStore STORE = new RequestStore();
+
     /**
      * Data wrapper for each signer email to send.
      */
@@ -95,19 +96,7 @@ public without sharing class DocGenSignatureEmailService {
         if (requestId == null) {
             return null;
         }
-        DocGenFlsGuard.guestAssertAccessible(DocGen_Signature_Request__c.sObjectType, new Set<String>{ 'Template__c' });
-        DocGenFlsGuard.guestAssertAccessible(
-            DocGen_Template__c.sObjectType,
-            new Set<String>{ 'Default_Email_Message__c' }
-        );
-        /* code-analyzer-suppress ApexFlsViolation */
-        List<DocGen_Signature_Request__c> reqs = [
-            SELECT Template__c, Template__r.Default_Email_Message__c
-            FROM DocGen_Signature_Request__c
-            WHERE Id = :requestId
-            WITH SYSTEM_MODE
-            LIMIT 1
-        ];
+        List<DocGen_Signature_Request__c> reqs = STORE.templateDefaults(requestId);
         if (reqs.isEmpty() || reqs[0].Template__c == null) {
             return null;
         }
@@ -123,18 +112,7 @@ public without sharing class DocGenSignatureEmailService {
         if (requestId == null) {
             return null;
         }
-        DocGenFlsGuard.guestAssertAccessible(
-            DocGen_Signature_Request__c.sObjectType,
-            new Set<String>{ 'Expires_At__c' }
-        );
-        /* code-analyzer-suppress ApexFlsViolation */
-        List<DocGen_Signature_Request__c> reqs = [
-            SELECT Expires_At__c
-            FROM DocGen_Signature_Request__c
-            WHERE Id = :requestId
-            WITH SYSTEM_MODE
-            LIMIT 1
-        ];
+        List<DocGen_Signature_Request__c> reqs = STORE.expiry(requestId);
         return reqs.isEmpty() ? null : reqs[0].Expires_At__c;
     }
 
@@ -142,17 +120,7 @@ public without sharing class DocGenSignatureEmailService {
     private static Boolean isInternalPreview(Id requestId) {
         if (requestId == null)
             return false;
-        DocGenFlsGuard.guestAssertAccessible(
-            DocGen_Signature_Request__c.sObjectType,
-            new Set<String>{ 'PDF_Internal_Preview__c' }
-        );
-        List<DocGen_Signature_Request__c> rows = [
-            SELECT PDF_Internal_Preview__c
-            FROM DocGen_Signature_Request__c
-            WHERE Id = :requestId
-            WITH SYSTEM_MODE
-            LIMIT 1
-        ];
+        List<DocGen_Signature_Request__c> rows = STORE.previewFlag(requestId);
         return !rows.isEmpty() && rows[0].PDF_Internal_Preview__c == true;
     }
 
@@ -195,27 +163,7 @@ public without sharing class DocGenSignatureEmailService {
         String senderEmail = UserInfo.getUserEmail();
         if (requestId != null) {
             try {
-                DocGenFlsGuard.guestAssertAccessible(
-                    DocGen_Signature_Request__c.sObjectType,
-                    new Set<String>{ 'CreatedById' }
-                );
-                /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-                DocGen_Signature_Request__c creatorRow = [
-                    SELECT CreatedById
-                    FROM DocGen_Signature_Request__c
-                    WHERE Id = :requestId
-                    WITH SYSTEM_MODE
-                    LIMIT 1
-                ]; // NOPMD
-                DocGenFlsGuard.guestAssertAccessible(User.sObjectType, new Set<String>{ 'Name', 'Email' });
-                /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-                User creator = [
-                    SELECT Name, Email
-                    FROM User
-                    WHERE Id = :creatorRow.CreatedById
-                    WITH SYSTEM_MODE
-                    LIMIT 1
-                ]; // NOPMD
+                User creator = STORE.user(STORE.creatorOf(requestId).CreatedById);
                 if (String.isNotBlank(creator.Email)) {
                     senderName = creator.Name;
                     senderEmail = creator.Email;
@@ -294,6 +242,12 @@ public without sharing class DocGenSignatureEmailService {
         }
 
         if (!emails.isEmpty()) {
+            // Security review (Checkmarx 565): recipients are this request's own signers, set
+            // when the request was created; the body is the admin's email template with merge
+            // values escaped; mail goes only through a configured Org-Wide Email Address and
+            // never for internal previews. Internal senders are checked by the calling
+            // controllers; guest and Automated Process sends are authorised by the validated
+            // signing token or the platform event, not by a Portwood permission.
             List<Messaging.SendEmailResult> results = Messaging.sendEmail(emails, false);
             List<String> statusParts = new List<String>();
             Boolean anyFailed = false;
@@ -358,40 +312,38 @@ public without sharing class DocGenSignatureEmailService {
         );
     }
 
-    private static String getDocumentTitle(Id contentVersionId) {
-        if (contentVersionId == null)
+    // Revoke path only (internal sender): a file the sender cannot see, or a value that is
+    // not a ContentVersion Id, reads as "Document".
+    @TestVisible
+    private static String getDocumentTitle(String sourceDocumentId) {
+        Id contentVersionId;
+        try {
+            contentVersionId = String.isBlank(sourceDocumentId) ? null : Id.valueOf(sourceDocumentId);
+        } catch (StringException e) {
+            contentVersionId = null;
+        }
+        if (contentVersionId == null || contentVersionId.getSobjectType() != ContentVersion.sObjectType)
             return 'Document';
         List<ContentVersion> cvs = [
             SELECT Title
             FROM ContentVersion
             WHERE Id = :contentVersionId
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 1
         ];
         return !cvs.isEmpty() && String.isNotBlank(cvs[0].Title) ? cvs[0].Title : 'Document';
     }
-    /** Notifies every signer who had not signed when the request was revoked. */
+    /**
+     * Notifies every signer who had not signed when the request was revoked. Called only
+     * from the @AuraEnabled cancelSignatureRequest, so it runs as the internal sender and
+     * its reads use USER_MODE (Checkmarx 567-569).
+     */
     public static void sendSignerRevokedEmails(Id requestId) {
         if (isInternalPreview(requestId)) {
             return;
         }
         try {
-            DocGenFlsGuard.guestAssertAccessible(
-                DocGen_Signature_Request__c.sObjectType,
-                new Set<String>{ 'Template__c', 'Source_Document_Id__c', 'CreatedById' }
-            );
-            DocGenFlsGuard.guestAssertAccessible(
-                DocGen_Signer__c.sObjectType,
-                new Set<String>{
-                    'Signer_Name__c',
-                    'Signer_Email__c',
-                    'Role_Name__c',
-                    'Status__c',
-                    'Signature_Request__c'
-                }
-            );
-            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-            DocGen_Signature_Request__c req = [
+            List<DocGen_Signature_Request__c> reqs = [
                 SELECT
                     Id,
                     Template__r.Name,
@@ -404,12 +356,13 @@ public without sharing class DocGenSignatureEmailService {
                     )
                 FROM DocGen_Signature_Request__c
                 WHERE Id = :requestId
-                WITH SYSTEM_MODE
+                WITH USER_MODE
                 LIMIT 1
             ];
-            if (req.Signers__r == null || req.Signers__r.isEmpty()) {
+            if (reqs.isEmpty() || reqs[0].Signers__r == null || reqs[0].Signers__r.isEmpty()) {
                 return;
             }
+            DocGen_Signature_Request__c req = reqs[0];
 
             DocGen_Settings__c settings = DocGen_Settings__c.getOrgDefaults();
             Id brandId = DocGenBrandResolver.resolveBrandForRequest(requestId);
@@ -424,16 +377,15 @@ public without sharing class DocGenSignatureEmailService {
 
             String senderName = UserInfo.getName();
             String senderEmail = UserInfo.getUserEmail();
-            DocGenFlsGuard.guestAssertAccessible(User.sObjectType, new Set<String>{ 'Name', 'Email' });
-            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-            User creator = [SELECT Name, Email FROM User WHERE Id = :req.CreatedById WITH SYSTEM_MODE LIMIT 1];
-            if (String.isNotBlank(creator.Name))
-                senderName = creator.Name;
-            if (String.isNotBlank(creator.Email))
-                senderEmail = creator.Email;
+            List<User> creators = [SELECT Name, Email FROM User WHERE Id = :req.CreatedById WITH USER_MODE LIMIT 1];
+            if (!creators.isEmpty() && String.isNotBlank(creators[0].Name))
+                senderName = creators[0].Name;
+            if (!creators.isEmpty() && String.isNotBlank(creators[0].Email))
+                senderEmail = creators[0].Email;
 
-            String documentTitle = req.Template__r != null ? req.Template__r.Name : 'Document';
-            if (String.isBlank(documentTitle) && req.Source_Document_Id__c != null) {
+            // No template (an uploaded PDF request): use the source file's title.
+            String documentTitle = req.Template__r != null ? req.Template__r.Name : null;
+            if (String.isBlank(documentTitle)) {
                 documentTitle = getDocumentTitle(req.Source_Document_Id__c);
             }
 
@@ -505,22 +457,7 @@ public without sharing class DocGenSignatureEmailService {
         if (isInternalPreview(requestId))
             return;
         try {
-            DocGenFlsGuard.guestAssertAccessible(
-                DocGen_Signature_Request__c.sObjectType,
-                new Set<String>{ 'CreatedById' }
-            );
-            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-            DocGen_Signature_Request__c req = [
-                SELECT CreatedById
-                FROM DocGen_Signature_Request__c
-                WHERE Id = :requestId
-                WITH SYSTEM_MODE
-                LIMIT 1
-            ]; // NOPMD
-
-            DocGenFlsGuard.guestAssertAccessible(User.sObjectType, new Set<String>{ 'Email' });
-            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-            User sender = [SELECT Email FROM User WHERE Id = :req.CreatedById WITH SYSTEM_MODE LIMIT 1]; // NOPMD
+            User sender = STORE.user(STORE.creatorOf(requestId).CreatedById);
             if (String.isBlank(sender.Email)) {
                 return;
             }
@@ -588,24 +525,7 @@ public without sharing class DocGenSignatureEmailService {
             return;
         Messaging.EmailFileAttachment attachment = buildPdfAttachment(signedPdf, fileName);
         try {
-            DocGenFlsGuard.guestAssertAccessible(
-                DocGen_Signature_Request__c.sObjectType,
-                new Set<String>{ 'Template__c' }
-            );
-            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-            DocGen_Signature_Request__c req = [
-                SELECT
-                    Template__c,
-                    (
-                        SELECT Signer_Name__c, Signer_Email__c
-                        FROM Signers__r
-                        WHERE Status__c = 'Signed'
-                    )
-                FROM DocGen_Signature_Request__c
-                WHERE Id = :requestId
-                WITH SYSTEM_MODE
-                LIMIT 1
-            ]; // NOPMD
+            DocGen_Signature_Request__c req = STORE.completionRequest(requestId);
             if (req.Signers__r == null || req.Signers__r.isEmpty()) {
                 return;
             }
@@ -630,15 +550,7 @@ public without sharing class DocGenSignatureEmailService {
             // Resolve a friendly document name (best-effort, guarded).
             String docTitle = 'your document';
             if (req.Template__c != null) {
-                DocGenFlsGuard.guestAssertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Name' });
-                /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
-                List<DocGen_Template__c> tpls = [
-                    SELECT Name
-                    FROM DocGen_Template__c
-                    WHERE Id = :req.Template__c
-                    WITH SYSTEM_MODE
-                    LIMIT 1
-                ];
+                List<DocGen_Template__c> tpls = STORE.templateName(req.Template__c);
                 if (!tpls.isEmpty() && String.isNotBlank(tpls[0].Name)) {
                     docTitle = tpls[0].Name;
                 }
@@ -733,12 +645,128 @@ public without sharing class DocGenSignatureEmailService {
         try {
             DocGen_Signature_Request__c req = new DocGen_Signature_Request__c(Id = requestId);
             req.Email_Status__c = status.left(1000);
+            STORE.writeEmailStatus(req);
+        } catch (Exception e) {
+            System.debug(LoggingLevel.WARN, 'Portwood: Could not update email status: ' + e.getMessage());
+        }
+    }
+
+    // Security review (Checkmarx 566, 570, 571, 572, 573): the only without sharing code in
+    // this class. These emails are also sent in the guest signer's transaction and as the
+    // Automated Process user (platform-event trigger), who cannot see the request through
+    // sharing and hold no Portwood permission set. Each method reads or writes by one
+    // request, template or user Id that the caller already holds; nothing here takes a
+    // filter from user input. The status write sets only Email_Status__c on that request,
+    // once per Messaging.sendEmail call (at most 10 per transaction), after the signer loop.
+    private without sharing class RequestStore {
+        List<DocGen_Signature_Request__c> templateDefaults(Id requestId) {
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Signature_Request__c.sObjectType,
+                new Set<String>{ 'Template__c' }
+            );
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Template__c.sObjectType,
+                new Set<String>{ 'Default_Email_Message__c' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation */
+            return [
+                SELECT Template__c, Template__r.Default_Email_Message__c
+                FROM DocGen_Signature_Request__c
+                WHERE Id = :requestId
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ];
+        }
+
+        List<DocGen_Signature_Request__c> expiry(Id requestId) {
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Signature_Request__c.sObjectType,
+                new Set<String>{ 'Expires_At__c' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation */
+            return [
+                SELECT Expires_At__c
+                FROM DocGen_Signature_Request__c
+                WHERE Id = :requestId
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ];
+        }
+
+        List<DocGen_Signature_Request__c> previewFlag(Id requestId) {
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Signature_Request__c.sObjectType,
+                new Set<String>{ 'PDF_Internal_Preview__c' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation */
+            return [
+                SELECT PDF_Internal_Preview__c
+                FROM DocGen_Signature_Request__c
+                WHERE Id = :requestId
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ];
+        }
+
+        DocGen_Signature_Request__c creatorOf(Id requestId) {
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Signature_Request__c.sObjectType,
+                new Set<String>{ 'CreatedById' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation */
+            return [
+                SELECT CreatedById
+                FROM DocGen_Signature_Request__c
+                WHERE Id = :requestId
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ]; // NOPMD
+        }
+
+        User user(Id userId) {
+            DocGenFlsGuard.guestAssertAccessible(User.sObjectType, new Set<String>{ 'Name', 'Email' });
+            /* code-analyzer-suppress ApexFlsViolation */
+            return [SELECT Name, Email FROM User WHERE Id = :userId WITH SYSTEM_MODE LIMIT 1]; // NOPMD
+        }
+
+        DocGen_Signature_Request__c completionRequest(Id requestId) {
+            DocGenFlsGuard.guestAssertAccessible(
+                DocGen_Signature_Request__c.sObjectType,
+                new Set<String>{ 'Template__c' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation */
+            return [
+                SELECT
+                    Template__c,
+                    (
+                        SELECT Signer_Name__c, Signer_Email__c
+                        FROM Signers__r
+                        WHERE Status__c = 'Signed'
+                    )
+                FROM DocGen_Signature_Request__c
+                WHERE Id = :requestId
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ]; // NOPMD
+        }
+
+        List<DocGen_Template__c> templateName(Id templateId) {
+            DocGenFlsGuard.guestAssertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Name' });
+            /* code-analyzer-suppress ApexFlsViolation */
+            return [
+                SELECT Name
+                FROM DocGen_Template__c
+                WHERE Id = :templateId
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ];
+        }
+
+        void writeEmailStatus(DocGen_Signature_Request__c req) {
             // v2.0.1 — per-field FLS enforcement (Checkmarx "FLS Update").
             DocGenFlsGuard.guestAssertUpdateable(req, new Set<String>{ 'Email_Status__c' });
             /* code-analyzer-suppress ApexFlsViolation */
             Database.update(req, false, AccessLevel.SYSTEM_MODE);
-        } catch (Exception e) {
-            System.debug(LoggingLevel.WARN, 'Portwood: Could not update email status: ' + e.getMessage());
         }
     }
 }

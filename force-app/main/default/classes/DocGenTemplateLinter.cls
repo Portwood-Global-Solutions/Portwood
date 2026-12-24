@@ -290,6 +290,8 @@ public with sharing class DocGenTemplateLinter {
             Matcher styles = Pattern.compile('(?is)<style\\b[^>]*>(.*?)</style\\s*>').matcher(html);
             Integer n = 0;
             String example = null;
+            // Security review: false positive (Checkmarx tasks 579, 580, 581, SOQL injection). The three
+            // Matcher.find() calls below run fixed regexes over in-memory <style> text; no SOQL is built or run.
             while (styles.find()) {
                 Matcher rules = Pattern.compile('([^{}]+)\\{').matcher(styles.group(1));
                 while (rules.find()) {
@@ -362,6 +364,8 @@ public with sharing class DocGenTemplateLinter {
     private static List<MergeToken> tokenize(String stripped) {
         List<MergeToken> tokens = new List<MergeToken>();
         Matcher m = Pattern.compile('\\{([^{}]*)\\}').matcher(stripped);
+        // Security review: false positive (Checkmarx task 582, SOQL injection). Matcher.
+        // find() runs a fixed regex over in-memory template text; nothing here builds or runs SOQL.
         while (m.find()) {
             String content = m.group(1).trim();
             if (String.isBlank(content) || content == ':else') {
@@ -475,6 +479,8 @@ public with sharing class DocGenTemplateLinter {
         Matcher m = Pattern.compile('\\{[^{}]*<[^>]+>[^{}]*\\}').matcher(stripped);
         Integer n = 0;
         String example = null;
+        // Security review: false positive (Checkmarx task 583, SOQL injection). Matcher.
+        // find() runs a fixed regex over in-memory template text; nothing here builds or runs SOQL.
         while (m.find()) {
             n++;
             if (example == null) {

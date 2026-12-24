@@ -1399,6 +1399,13 @@ public with sharing class DocGenHtmlRenderer {
             return cachedGlyphResourcePrefix;
         }
         cachedGlyphResourcePrefix = '';
+        // Security review: this read stays in system mode on purpose. It returns only the
+        // package's own static resource namespace (already part of every Portwood URL), no
+        // user or record data. It must succeed for every user who generates a PDF, including
+        // guest signers and the Automated Process user that stamps signed documents. A refused
+        // query would fail the PDF, and an empty result would bring back the 3.59.0-1 bug where
+        // every glyph fallback rendered as a broken image. DocGenService.glyphResourcePrefix
+        // mirrors this query and must stay in step.
         for (StaticResource sr : [
             SELECT NamespacePrefix
             FROM StaticResource

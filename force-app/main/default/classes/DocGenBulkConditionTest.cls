@@ -251,7 +251,12 @@ private class DocGenBulkConditionTest {
             );
             Test.stopTest();
 
-            DocGen_Job__c job = [SELECT Status__c, Total_Records__c FROM DocGen_Job__c WHERE Id = :jobId];
+            DocGen_Job__c job = [
+                SELECT Status__c, Total_Records__c
+                FROM DocGen_Job__c
+                WHERE Id = :jobId
+                WITH USER_MODE
+            ];
             System.assertEquals(1, job.Total_Records__c, 'The batch must select exactly the matching household.');
         }
     }
@@ -320,7 +325,7 @@ private class DocGenBulkConditionTest {
             Test.stopTest();
 
             System.assertEquals(true, result.success, 'Flow submission failed: ' + result.errorMessage);
-            DocGen_Job__c job = [SELECT Total_Records__c FROM DocGen_Job__c WHERE Id = :result.jobId];
+            DocGen_Job__c job = [SELECT Total_Records__c FROM DocGen_Job__c WHERE Id = :result.jobId WITH USER_MODE];
             System.assertEquals(1, job.Total_Records__c, 'All three filters must restrict the selected Accounts.');
         }
     }

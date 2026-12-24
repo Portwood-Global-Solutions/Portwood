@@ -1,5 +1,12 @@
 @IsTest
 private class DocGenChartImageControllerTest {
+    // The controller reads templates and versions WITH USER_MODE. The package build's test user has no
+    // permission set, so give it DocGen_Admin here; the access applies in every test method.
+    @TestSetup
+    static void setup() {
+        TestDataFactory.assignAdminPermissionSet();
+    }
+
     // -------------------------------------------------------------------------
     // tagSignature — must be deterministic and order-independent so the LWC
     // and the merge-side expander hash the same tag to the same key.
@@ -68,6 +75,7 @@ private class DocGenChartImageControllerTest {
             SELECT Id, Title, PathOnClient, FirstPublishLocationId, ContentDocumentId
             FROM ContentVersion
             WHERE Id = :cvId
+            WITH USER_MODE
         ];
         System.assert(cv.Title.startsWith('docgen_chart_'), 'Title must use the reaper-friendly prefix.');
         System.assert(cv.Title.endsWith('_' + sig), 'Title must end with the signature.');
@@ -85,7 +93,7 @@ private class DocGenChartImageControllerTest {
 
         DocGenChartImageController.deleteChartImages(new List<Id>{ cvId });
 
-        List<ContentVersion> after = [SELECT Id FROM ContentVersion WHERE Id = :cvId];
+        List<ContentVersion> after = [SELECT Id FROM ContentVersion WHERE Id = :cvId WITH USER_MODE];
         System.assertEquals(0, after.size(), 'CV should be deleted after cleanup.');
     }
 
@@ -141,9 +149,12 @@ private class DocGenChartImageControllerTest {
     static void deleteChartImages_isIdempotent() {
         // Empty list and null list should return without throwing — the LWC's
         // `try/finally` cleanup must never surface errors.
+        Integer dmlBefore = Limits.getDmlStatements();
+        Integer queriesBefore = Limits.getQueries();
         DocGenChartImageController.deleteChartImages(null);
         DocGenChartImageController.deleteChartImages(new List<Id>());
-        // No assertion — the contract is "no exception thrown."
+        System.assertEquals(dmlBefore, Limits.getDmlStatements(), 'Empty input must not delete anything.');
+        System.assertEquals(queriesBefore, Limits.getQueries(), 'Empty input must return before any query.');
     }
 
     // -------------------------------------------------------------------------
@@ -590,7 +601,7 @@ private class DocGenChartImageControllerTest {
         System.assert(parts[1].contains('x'), 'Dimensions must be in WxH form.');
         Id cvId = parts[0];
         // Verify the uploaded CV exists and looks like a chart CV.
-        List<ContentVersion> cvs = [SELECT Id, Title, VersionData FROM ContentVersion WHERE Id = :cvId];
+        List<ContentVersion> cvs = [SELECT Id, Title, VersionData FROM ContentVersion WHERE Id = :cvId WITH USER_MODE];
         System.assertEquals(1, cvs.size(), 'CV must be created.');
         System.assert(cvs[0].Title.startsWith('docgen_chart_'), 'CV title must use the reaper-friendly prefix.');
         // PNG signature: 89 50 4E 47 0D 0A 1A 0A
@@ -687,9 +698,61 @@ private class DocGenChartImageControllerTest {
         Map<String, String> out = DocGenChartImageController.prepareChartImagesServerSide(tpl.Id, acc.Id);
         System.assertEquals(1, out.size());
         Id cvId = out.values()[0].split('\\|')[0];
-        ContentVersion cv = [SELECT VersionData FROM ContentVersion WHERE Id = :cvId LIMIT 1];
+        ContentVersion cv = [SELECT VersionData FROM ContentVersion WHERE Id = :cvId WITH USER_MODE LIMIT 1];
         String hex = EncodingUtil.convertToHex(cv.VersionData).substring(0, 16).toLowerCase();
         System.assertEquals('89504e470d0a1a0a', hex, 'Column-style CV must also be a valid PNG.');
+    }
+
+    // Checkmarx 501: every chart of a record is saved with one insert, not one per chart. A repeated
+    // tag draws the same image and maps to the same file, so it adds no second file.
+    @IsTest
+    static void prepareChartImagesServerSide_savesAllChartsWithOneInsert() {
+        Account acc = new Account(Name = 'Chart Pipeline SS One Insert');
+        Database.insert(acc, AccessLevel.USER_MODE);
+        DocGen_Template__c tpl = new DocGen_Template__c(
+            Name = 'Chart Pipeline SS One Insert Tpl',
+            Base_Object_API__c = 'Account',
+            Type__c = 'Word',
+            Query_Config__c = 'Name'
+        );
+        Database.insert(tpl, AccessLevel.USER_MODE);
+        DocGen_Template_Version__c ver = new DocGen_Template_Version__c(Template__c = tpl.Id, Is_Active__c = true);
+        Database.insert(ver, AccessLevel.USER_MODE);
+        Database.insert(
+            new ContentVersion(
+                Title = 'docgen_tmpl_xml_' + ver.Id + '_word__document.xml',
+                PathOnClient = 'document.xml',
+                VersionData = Blob.valueOf(
+                    '<w:document><w:body>' +
+                        '<w:p>{Chart:R__r:F__c:bar}</w:p>' +
+                        '<w:p>{Chart:R__r:G__c:column}</w:p>' +
+                        '<w:p>{Chart:R__r:F__c:bar}</w:p>' +
+                        '</w:body></w:document>'
+                )
+            ),
+            AccessLevel.USER_MODE
+        );
+
+        Test.startTest();
+        Integer dmlBefore = Limits.getDmlStatements();
+        Map<String, String> out = DocGenChartImageController.prepareChartImagesServerSide(tpl.Id, acc.Id);
+        Integer dmlUsed = Limits.getDmlStatements() - dmlBefore;
+        Test.stopTest();
+
+        System.assertEquals(2, out.size(), 'Two distinct chart tags give two map entries.');
+        System.assertEquals(1, dmlUsed, 'All of the record\'s chart files are saved with one insert.');
+        Set<Id> cvIds = new Set<Id>(DocGenChartImageController.chartCvIdsFrom(out));
+        System.assertEquals(2, cvIds.size(), 'Each distinct chart has its own file.');
+        for (ContentVersion cv : [
+            SELECT Title, VersionData
+            FROM ContentVersion
+            WHERE Id IN :cvIds
+            WITH USER_MODE
+        ]) {
+            System.assert(cv.Title.startsWith('docgen_chart_'), 'Chart files use the reaper-friendly prefix.');
+            String hex = EncodingUtil.convertToHex(cv.VersionData).substring(0, 16).toLowerCase();
+            System.assertEquals('89504e470d0a1a0a', hex, 'Each chart file is a valid PNG.');
+        }
     }
 
     @IsTest

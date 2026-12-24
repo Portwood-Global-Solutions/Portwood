@@ -450,6 +450,72 @@ private class DocGenSignaturePdfTests {
     }
 
     @isTest
+    static void testPdfFlowAction_portwoodUserGetsRequestIdInUserMode() {
+        // The request-Id lookup runs in user mode, so a user whose only Portwood access is
+        // DocGen_User must still get the Id of the request they just sent.
+        Profile standard = [SELECT Id FROM Profile WHERE Name = 'Standard User' LIMIT 1];
+        User sender = new User(
+            Alias = 'dgpdfflo',
+            Email = 'docgen-pdf-flow-test@example.com',
+            EmailEncodingKey = 'UTF-8',
+            LastName = 'DocGen PDF Flow Test',
+            LanguageLocaleKey = 'en_US',
+            LocaleSidKey = 'en_US',
+            ProfileId = standard.Id,
+            TimeZoneSidKey = 'America/Los_Angeles',
+            Username = 'docgen-pdf-flow-test.' +
+                UserInfo.getOrganizationId() +
+                '.' +
+                System.currentTimeMillis() +
+                '@example.com'
+        );
+        PermissionSet userPermissions = [
+            SELECT Id
+            FROM PermissionSet
+            WHERE Name IN ('DocGen_User', 'portwoodglobal__DocGen_User')
+            LIMIT 1
+        ];
+        // Setup-object DML runs in its own runAs block to avoid MIXED_DML_OPERATION.
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            insert sender;
+            insert new PermissionSetAssignment(AssigneeId = sender.Id, PermissionSetId = userPermissions.Id);
+        }
+        Id tmplId = createHtmlSignatureTemplate(
+            '<html><body><p>{Name}</p><p>Sign: {@Signature_Signer:1:Full}</p></body></html>'
+        );
+        // Templates are Private; an admin shares a template with the users who send from it.
+        insert new DocGen_Template__Share(ParentId = tmplId, UserOrGroupId = sender.Id, AccessLevel = 'Read');
+
+        DocGenSigner s = new DocGenSigner();
+        s.name = 'Flow Signer';
+        s.email = 'flow@test.com';
+        s.role = 'Signer';
+
+        List<DocGenSignaturePdfFlowAction.Result> results;
+        Test.startTest();
+        System.runAs(sender) {
+            Account acc = new Account(Name = 'PDF Flow User Mode Co');
+            insert acc;
+            DocGenSignaturePdfFlowAction.Request req = new DocGenSignaturePdfFlowAction.Request();
+            req.templateId = tmplId;
+            req.relatedRecordId = acc.Id;
+            req.signerRecords = new List<DocGenSigner>{ s };
+            results = DocGenSignaturePdfFlowAction.send(new List<DocGenSignaturePdfFlowAction.Request>{ req });
+        }
+        Test.stopTest();
+
+        DocGenSignaturePdfFlowAction.Result r = results[0];
+        System.assertEquals(true, r.success, 'Expected success; error=' + r.errorMessage);
+        System.assertNotEquals(null, r.signatureRequestId, 'The user-mode lookup returns the new request Id');
+        System.assertEquals(
+            r.signatureRequestId,
+            [SELECT Signature_Request__c FROM DocGen_Signer__c WHERE Signer_Email__c = 'flow@test.com' LIMIT 1]
+            .Signature_Request__c,
+            'The returned Id is the request the signer belongs to'
+        );
+    }
+
+    @isTest
     static void testPdfFlowAction_contentVersionRejected() {
         // The pre-generated-PDF path is removed: passing only a Content Version Id (no
         // Template Id) must be rejected.

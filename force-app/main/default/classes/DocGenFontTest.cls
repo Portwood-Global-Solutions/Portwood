@@ -340,12 +340,16 @@ private class DocGenFontTest {
             DocGen_Font_Face__c face = DocGenFontController.load(key);
             face.Metadata_JSON__c = '{}';
             try {
+                // Security review: false positive (Checkmarx task 546, DML in loop). Not in a loop: one direct
+                // update that the DocGenFontFaceGuard trigger must reject. The reported loops are in the font parser.
                 update face;
                 System.assert(false);
             } catch (DmlException e) {
                 System.assert(e.getMessage().contains('Assets'));
             }
             try {
+                // Security review: false positive (Checkmarx task 547, DML in loop). Not in a loop: one direct
+                // delete that the DocGenFontFaceGuard trigger must reject.
                 delete face;
                 System.assert(false);
             } catch (DmlException e) {
@@ -361,6 +365,8 @@ private class DocGenFontTest {
             try {
                 face = DocGenFontController.load(key);
                 face.Source_CV_Id__c = '068000000000001';
+                // Security review: false positive (Checkmarx task 548, DML in loop). Not in a loop: one direct
+                // update that the trigger must reject because the source File is immutable.
                 update face;
                 System.assert(false);
             } catch (DmlException e) {
@@ -403,6 +409,8 @@ private class DocGenFontTest {
             DocGenFontController.authorizedMutation = true;
             try {
                 face.Source_Checksum__c = 'changed';
+                // Security review: false positive (Checkmarx task 549, DML in loop). Not in a loop: one direct
+                // update that the trigger must reject because the pinned checksum is immutable.
                 update face;
                 System.assert(false, 'An inspected File checksum must be immutable');
             } catch (DmlException e) {
@@ -977,6 +985,137 @@ private class DocGenFontTest {
             } catch (DocGenException e) {
                 System.assert(e.getMessage().contains('permission'));
             }
+        }
+    }
+    @IsTest
+    static void bulkApproveRetireAndDeleteRunInUserMode() {
+        System.runAs(fontAdmin()) {
+            String regular = published();
+            String bold = DocGenFontController.stageFont(
+                'PWTestSans-Bold.ttf',
+                EncodingUtil.base64Encode(DocGenFontTestData.bold()),
+                'barlow',
+                'SIL OFL 1.1 - test fixture',
+                true
+            );
+            DocGenFontController.createFontProof(bold);
+            List<String> keys = new List<String>{ regular, bold };
+            Test.startTest();
+            DocGenFontController.verifyFonts(keys, true);
+            Integer approved = [SELECT COUNT() FROM DocGen_Font_Face__c WHERE Status__c = 'Verified' WITH USER_MODE];
+            System.assertEquals(2, approved, 'Both reviewed specimens are approved in one action');
+            DocGenFontController.retireFonts(keys);
+            Integer retired = [SELECT COUNT() FROM DocGen_Font_Face__c WHERE Status__c = 'Retired' WITH USER_MODE];
+            System.assertEquals(2, retired, 'Both approved fonts are retired in one action');
+            DocGenFontController.deleteRetiredFonts(keys);
+            Test.stopTest();
+            System.assertEquals(0, [SELECT COUNT() FROM DocGen_Font_Face__c WITH USER_MODE]);
+        }
+    }
+    @IsTest
+    static void onlyRetiredFontsCanBeDeleted() {
+        System.runAs(fontAdmin()) {
+            String key = verified();
+            try {
+                DocGenFontController.deleteRetiredFont(key);
+                System.assert(false, 'An approved font must not be deletable');
+            } catch (DocGenException e) {
+                System.assert(e.getMessage().contains('Only a retired font'), e.getMessage());
+            }
+            try {
+                DocGenFontController.deleteRetiredFonts(new List<String>{ key });
+                System.assert(false, 'Bulk delete must also refuse an approved font');
+            } catch (DocGenException e) {
+                System.assert(e.getMessage().contains('Only retired fonts'), e.getMessage());
+            }
+            DocGenFontController.retireFont(key);
+            DocGenFontController.deleteRetiredFont(key);
+            System.assertEquals(0, [SELECT COUNT() FROM DocGen_Font_Face__c WITH USER_MODE]);
+        }
+    }
+    @IsTest
+    static void bulkActionsRejectInvalidSelections() {
+        System.runAs(fontAdmin()) {
+            String staged = stage();
+            List<String> tooMany = new List<String>();
+            for (Integer i = 0; i < 26; i++)
+                tooMany.add('font-' + i);
+            try {
+                DocGenFontController.verifyFonts(new List<String>{ staged }, false);
+                System.assert(false, 'Approval needs the review confirmation');
+            } catch (DocGenException e) {
+                System.assert(e.getMessage().contains('confirm you reviewed'), e.getMessage());
+            }
+            try {
+                DocGenFontController.verifyFonts(new List<String>{ staged }, true);
+                System.assert(false, 'A staged font has no specimen to approve');
+            } catch (DocGenException e) {
+                System.assert(e.getMessage().contains('current native PDF specimen'), e.getMessage());
+            }
+            try {
+                DocGenFontController.verifyFonts(tooMany, true);
+                System.assert(false, 'One action approves at most 25 fonts');
+            } catch (DocGenException e) {
+                System.assert(e.getMessage().contains('no more than 25'), e.getMessage());
+            }
+            try {
+                DocGenFontController.retireFonts(new List<String>{ staged });
+                System.assert(false, 'Only approved fonts can be retired');
+            } catch (DocGenException e) {
+                System.assert(e.getMessage().contains('Only approved fonts'), e.getMessage());
+            }
+            try {
+                DocGenFontController.retireFonts(new List<String>{ staged, 'missing-revision' });
+                System.assert(false, 'A missing revision stops the whole action');
+            } catch (DocGenException e) {
+                System.assert(e.getMessage().contains('no longer exists'), e.getMessage());
+            }
+            try {
+                DocGenFontController.deleteRetiredFonts(new List<String>());
+                System.assert(false, 'Bulk delete needs a selection');
+            } catch (DocGenException e) {
+                System.assert(e.getMessage().contains('Select at least one retired font'), e.getMessage());
+            }
+            Integer unchanged = [SELECT COUNT() FROM DocGen_Font_Face__c WHERE Status__c = 'Staged' WITH USER_MODE];
+            System.assertEquals(1, unchanged, 'Rejected actions leave the staged font untouched');
+        }
+    }
+    @IsTest
+    static void zipImportRegistersEachFontInUserMode() {
+        System.runAs(fontAdmin()) {
+            String license = 'SIL OFL 1.1 - test fixture';
+            Compression.ZipWriter writer = new Compression.ZipWriter();
+            writer.addEntry('fonts/PWTestScript-Regular.ttf', DocGenFontTestData.regular());
+            writer.addEntry('fonts/PWTestSans-Bold.ttf', DocGenFontTestData.bold());
+            writer.addEntry('__MACOSX/fonts/._PWTestScript-Regular.ttf', Blob.valueOf('resource fork'));
+            writer.addEntry('fonts/OFL.txt', Blob.valueOf(license));
+            ContentVersion zip = new ContentVersion(
+                Title = 'Portwood test fonts',
+                PathOnClient = 'fonts.zip',
+                VersionData = writer.getArchive()
+            );
+            Database.insert(zip, AccessLevel.USER_MODE);
+            zip = [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :zip.Id WITH USER_MODE];
+            Test.startTest();
+            String job = DocGenFontController.importUploadedFontArchive(zip.ContentDocumentId, license, true);
+            Test.stopTest();
+            System.assertEquals('Completed', DocGenFontController.getFontJobStatus(job).get('status'));
+            List<DocGen_Font_Face__c> faces = [
+                SELECT API_Name__c, Status__c, Asset__r.Asset_Key__c
+                FROM DocGen_Font_Face__c
+                WITH USER_MODE
+                ORDER BY API_Name__c
+            ];
+            System.assertEquals(2, faces.size(), 'Each TTF becomes one font revision; other entries are skipped');
+            System.assertEquals('pwtestsans-bold', faces[0].API_Name__c);
+            System.assertEquals('pwtestsans-bold', faces[0].Asset__r.Asset_Key__c);
+            System.assertEquals('pwtestscript-regular', faces[1].API_Name__c);
+            System.assertEquals('Staged', faces[1].Status__c);
+            System.assertEquals(
+                2,
+                [SELECT COUNT() FROM ContentDistribution WHERE Name LIKE 'Portwood font preview %' WITH USER_MODE],
+                'Each font gets its own browser preview link'
+            );
         }
     }
 }

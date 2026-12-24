@@ -71,10 +71,13 @@ public with sharing class DocGenCurrency {
         }
         try {
             // Dynamic SOQL: CurrencyType is not queryable in single-currency orgs, and a
-            // static query would fail to compile the package there.
+            // static query would fail to compile the package there. User mode: exchange
+            // rates are org-wide settings internal users can read; if a user cannot, the
+            // catch below leaves no rates and :convert reports its actionable error.
             for (
                 SObject ct : Database.query(
-                    'SELECT IsoCode, ConversionRate FROM CurrencyType WHERE IsActive = true WITH SYSTEM_MODE'
+                    'SELECT IsoCode, ConversionRate FROM CurrencyType WHERE IsActive = true',
+                    AccessLevel.USER_MODE
                 )
             ) {
                 Object iso = ct.get('IsoCode');

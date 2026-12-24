@@ -269,9 +269,8 @@ public with sharing class DocGenAiTemplateController {
             // Long Text Area caps at 131,072; a real body is 5-70KB, so this is
             // headroom rather than a limit, but truncate rather than throw.
             t.Draft_Body__c = raw.length() > 131072 ? raw.substring(0, 131072) : raw;
-            DocGenFlsGuard.assertUpdateable(t, new Set<String>{ 'Draft_Body__c' });
-            /* code-analyzer-suppress ApexFlsViolation */
-            Database.update(t, AccessLevel.SYSTEM_MODE);
+            // User mode: only DocGen_Admin can call this class, and it grants edit on Draft_Body__c.
+            Database.update(t, AccessLevel.USER_MODE);
         } catch (Exception e) {
             // Staging is a convenience. Losing it must not lose the generation.
             System.debug(LoggingLevel.WARN, 'Portwood: could not stage Draft_Body__c: ' + e.getMessage());

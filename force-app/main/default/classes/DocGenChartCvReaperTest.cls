@@ -110,6 +110,92 @@ private class DocGenChartCvReaperTest {
         );
     }
 
+    /** A Standard User, with the Portwood permission set named, or none when blank. */
+    private static User standardUser(String alias, String permissionSetName) {
+        User u;
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            Profile std = [SELECT Id FROM Profile WHERE Name = 'Standard User' WITH USER_MODE LIMIT 1];
+            String uniq = alias + String.valueOf(Datetime.now().getTime());
+            u = new User(
+                Alias = alias,
+                Email = uniq + '@example.com',
+                EmailEncodingKey = 'UTF-8',
+                LastName = 'ReaperTest',
+                LanguageLocaleKey = 'en_US',
+                LocaleSidKey = 'en_US',
+                ProfileId = std.Id,
+                TimeZoneSidKey = 'America/Los_Angeles',
+                Username = uniq + '@example.com.portwood'
+            );
+            Database.insert(u, AccessLevel.SYSTEM_MODE);
+            if (String.isNotBlank(permissionSetName)) {
+                List<String> names = new List<String>{ permissionSetName, 'portwoodglobal__' + permissionSetName };
+                PermissionSet ps = [SELECT Id FROM PermissionSet WHERE Name IN :names WITH USER_MODE LIMIT 1];
+                Database.insert(
+                    new PermissionSetAssignment(AssigneeId = u.Id, PermissionSetId = ps.Id),
+                    AccessLevel.SYSTEM_MODE
+                );
+            }
+        }
+        return u;
+    }
+
+    private static DocGen_Job__c jobWithStatus(String status) {
+        DocGen_Job__c job = TestDataFactory.createTestJob();
+        job.Status__c = status;
+        Database.update(job, AccessLevel.SYSTEM_MODE);
+        return job;
+    }
+
+    // Checkmarx task 493: the running-job check is WITH USER_MODE. A Portwood admin who
+    // schedules the reaper (not a system administrator) still gets the job protection:
+    // a finished job's old part is reaped and a running job's old part is kept.
+    @IsTest
+    static void portwoodAdminSchedulerProtectsRunningJobParts() {
+        DocGen_Job__c finished = jobWithStatus('Completed');
+        DocGen_Job__c running = jobWithStatus('Processing');
+        User scheduler = standardUser('dgreapa', 'DocGen_Admin');
+
+        Integer reaped;
+        Integer partsLeft;
+        System.runAs(scheduler) {
+            makeAgedCv('docgen_pdfpart_' + finished.Id + '_00000');
+            makeAgedCv('docgen_pdfpart_' + running.Id + '_00000');
+            Test.startTest();
+            reaped = DocGenChartCvReaper.reap();
+            Test.stopTest();
+            partsLeft = [SELECT COUNT() FROM ContentVersion WHERE Title LIKE 'docgen_pdfpart_%' WITH USER_MODE];
+        }
+
+        System.assertEquals(1, reaped, 'only the finished job part is reaped');
+        System.assertEquals(1, partsLeft, 'the running job part is kept');
+    }
+
+    // Checkmarx task 493: if the job check cannot run (a scheduler with no Portwood access),
+    // every part is kept, even one whose job has finished. Chart files are still reaped by age.
+    @IsTest
+    static void schedulerWithoutJobAccessKeepsPartsButReapsCharts() {
+        DocGen_Job__c finished = jobWithStatus('Completed');
+        User scheduler = standardUser('dgreapo', null);
+
+        Integer reaped;
+        Integer partsLeft;
+        Integer chartsLeft;
+        System.runAs(scheduler) {
+            makeAgedCv('docgen_pdfpart_' + finished.Id + '_00000');
+            makeAgedCv('docgen_chart_stale');
+            Test.startTest();
+            reaped = DocGenChartCvReaper.reap();
+            Test.stopTest();
+            partsLeft = [SELECT COUNT() FROM ContentVersion WHERE Title LIKE 'docgen_pdfpart_%' WITH USER_MODE];
+            chartsLeft = [SELECT COUNT() FROM ContentVersion WHERE Title LIKE 'docgen_chart_%' WITH USER_MODE];
+        }
+
+        System.assertEquals(1, reaped, 'only the chart file is reaped');
+        System.assertEquals(1, partsLeft, 'the part is kept when job state cannot be read');
+        System.assertEquals(0, chartsLeft, 'the stale chart file is still reaped');
+    }
+
     @IsTest
     static void parseJobIdRejectsNonPartTitles() {
         System.assertEquals(null, DocGenChartCvReaper.parseJobId('docgen_chart_001abc_deadbeef'));

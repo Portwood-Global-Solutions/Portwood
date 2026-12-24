@@ -243,6 +243,38 @@ private class DocGenBrandResolverTest {
         System.assertEquals('#654321', resolvedBrand.Brand_Color__c);
     }
 
+    // Checkmarx tasks 425, 426: the reads moved into the without-sharing BrandStore inner class.
+    // In the guest signer's transaction an inactive brand must still resolve by Id but load as
+    // null, so the email falls back to the org default exactly as before.
+    @IsTest
+    static void inactiveBrandFallsBackToDefaultInGuestContext() {
+        Account acc = new Account(Name = 'Brand Resolver Inactive Guest Acct');
+        Database.insert(acc, AccessLevel.SYSTEM_MODE);
+        DocGen_Brand__c brand = new DocGen_Brand__c(Name = 'Retired Guest Brand', Is_Active__c = false);
+        Database.insert(brand, AccessLevel.SYSTEM_MODE);
+        DocGen_Template__c tmpl = new DocGen_Template__c(
+            Name = 'Retired Guest Brand Template',
+            Base_Object_API__c = 'Account',
+            Brand__c = brand.Id
+        );
+        Database.insert(tmpl, AccessLevel.SYSTEM_MODE);
+        DocGen_Signature_Request__c req = newRequest(tmpl.Id, acc.Id);
+
+        User guest = getGuestUser();
+        Id resolvedBrandId;
+        DocGen_Brand__c resolvedBrand;
+        Test.startTest();
+        System.runAs(guest != null ? guest : new User(Id = UserInfo.getUserId())) {
+            DocGenBrandResolver.clearCache();
+            resolvedBrandId = DocGenBrandResolver.resolveBrandForRequest(req.Id);
+            resolvedBrand = DocGenBrandResolver.getBrand(resolvedBrandId);
+        }
+        Test.stopTest();
+
+        System.assertEquals(brand.Id, resolvedBrandId, 'the request still points at its template brand');
+        System.assertEquals(null, resolvedBrand, 'an inactive brand loads as null, so the org default is used');
+    }
+
     /**
      * An active Site Guest user for true guest-context assertions, or null when
      * the org has no Site (some package-build orgs) — the caller then falls back

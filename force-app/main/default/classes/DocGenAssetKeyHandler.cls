@@ -55,38 +55,52 @@ public with sharing class DocGenAssetKeyHandler {
             return;
         }
 
+        // Pass 1: the base key of every incoming row. A caller-chosen key is
+        // canonicalized (createAsset already enforced uniqueness for the UI path);
+        // a blank or unusable key is derived from the name, falling back to random
+        // hex if the name has no alphanumerics.
+        List<String> bases = new List<String>();
+        List<String> suffixPatterns = new List<String>();
+        for (DocGen_Asset__c asset : assets) {
+            String base = normalizeKey(asset.Asset_Key__c);
+            if (String.isBlank(base)) {
+                base = normalizeKey(asset.Name);
+            }
+            if (String.isBlank(base)) {
+                base = randomSlug();
+            }
+            bases.add(base);
+            // Keys contain only a-z, 0-9 and '-', so they hold no LIKE wildcards.
+            suffixPatterns.add(base + '-%');
+        }
+
         // Reserve keys already taken by existing records + earlier rows in this
-        // batch so a derived/duplicate key gets a numeric suffix instead of
-        // failing the unique index. The asset catalog is small (per-org config),
-        // so reading existing keys here is cheap.
+        // batch so a duplicate key gets a numeric suffix instead of failing the
+        // unique index. uniquify() only ever tries base, base-2, base-3, ..., so
+        // only existing keys equal to a base or starting with "base-" can collide;
+        // the filter reads just those, through the field's unique index.
         // SYSTEM_MODE: the unique-index guard must see EVERY existing key, not just
         // the ones the running user has FLS to read — otherwise a hidden key would
         // collide on insert. The asset catalog is package-internal config.
         Set<String> taken = new Set<String>();
         // NOPMD ApexCRUDViolation — package-internal config read in SYSTEM_MODE; must see all keys to protect the unique index
-        List<DocGen_Asset__c> existingAssets = [SELECT Asset_Key__c FROM DocGen_Asset__c WITH SYSTEM_MODE];
+        List<DocGen_Asset__c> existingAssets = [
+            SELECT Asset_Key__c
+            FROM DocGen_Asset__c
+            WHERE Asset_Key__c IN :bases OR Asset_Key__c LIKE :suffixPatterns
+            WITH SYSTEM_MODE
+        ];
         for (DocGen_Asset__c existing : existingAssets) {
             if (String.isNotBlank(existing.Asset_Key__c)) {
                 taken.add(existing.Asset_Key__c.toLowerCase());
             }
         }
 
-        for (DocGen_Asset__c asset : assets) {
-            String supplied = normalizeKey(asset.Asset_Key__c);
-            if (String.isNotBlank(supplied)) {
-                // Caller chose a key (createAsset already enforced uniqueness for
-                // the UI path); canonicalize it and only suffix on a genuine batch/
-                // catalog collision so two inserts can't share a key.
-                asset.Asset_Key__c = uniquify(supplied, taken);
-            } else {
-                // Blank (or unusable) key: derive a slug from the name, falling back
-                // to random hex if the name has no alphanumerics.
-                String base = normalizeKey(asset.Name);
-                if (String.isBlank(base)) {
-                    base = randomSlug();
-                }
-                asset.Asset_Key__c = uniquify(base, taken);
-            }
+        // Pass 2: suffix only on a genuine batch/catalog collision, so two inserts
+        // can't share a key.
+        for (Integer i = 0; i < assets.size(); i++) {
+            DocGen_Asset__c asset = assets[i];
+            asset.Asset_Key__c = uniquify(bases[i], taken);
             taken.add(asset.Asset_Key__c.toLowerCase());
         }
     }

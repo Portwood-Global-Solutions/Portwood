@@ -290,6 +290,14 @@ global with sharing class DocGenEmailTemplateService {
      * fix: defCache stayed empty and getTemplate() fell back to builtInDef(),
      * exactly as if no record existed. The logo vanished the same way (#390).
      */
+    // Security review (Checkmarx tasks 509, 510): without sharing and system mode on purpose,
+    // narrowed to these three read-only queries. Emails are sent inside the guest signer's
+    // transaction (PIN, next-signer, completion) and by the Automated Process user (platform-event
+    // and async sends). Email templates and assets have Private external sharing, the guest
+    // permission set has no DocGen_Asset__c access, and Automated Process has no permission set:
+    // with sharing or USER_MODE the email silently falls back to the built-in design and loses
+    // its logo. The reads return email design only: active templates, one Image asset by key
+    // (its Id and latest file version Id), and that file's public download URL.
     private without sharing class TemplateReader {
         private List<DocGen_Email_Template__c> readActiveTemplates() {
             /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */

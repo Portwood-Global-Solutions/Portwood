@@ -32,7 +32,7 @@ private class DocGenBrowserPdfTest {
 
     private static DocGen_Job__c makeJob(String status, Integer count, Integer success) {
         DocGen_Job__c job = new DocGen_Job__c(
-            Template__c = [SELECT Id FROM DocGen_Template__c LIMIT 1]
+            Template__c = [SELECT Id FROM DocGen_Template__c WITH USER_MODE LIMIT 1]
             .Id,
             Label__c = 'Statements & receipts',
             Status__c = status,
@@ -379,6 +379,7 @@ private class DocGenBrowserPdfTest {
             SELECT Browser_Merge__c, Duplex_Padding__c
             FROM DocGen_Job__c
             WHERE Id = :jobId
+            WITH USER_MODE
         ];
         System.assertEquals(true, job.Browser_Merge__c);
         System.assertEquals(false, job.Duplex_Padding__c, 'Duplex padding only applies to PDF browser merge.');
@@ -593,11 +594,13 @@ private class DocGenBrowserPdfTest {
         Test.stopTest();
         System.assertEquals(
             true,
-            [SELECT Keep_Individual_Files__c FROM DocGen_Job__c WHERE Id = :withFiles].Keep_Individual_Files__c
+            [SELECT Keep_Individual_Files__c FROM DocGen_Job__c WHERE Id = :withFiles WITH USER_MODE]
+            .Keep_Individual_Files__c
         );
         System.assertEquals(
             false,
-            [SELECT Keep_Individual_Files__c FROM DocGen_Job__c WHERE Id = :withoutFiles].Keep_Individual_Files__c,
+            [SELECT Keep_Individual_Files__c FROM DocGen_Job__c WHERE Id = :withoutFiles WITH USER_MODE]
+            .Keep_Individual_Files__c,
             'The existing browser merge entry point is unchanged.'
         );
     }

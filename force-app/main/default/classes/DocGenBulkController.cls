@@ -9,9 +9,7 @@ public with sharing class DocGenBulkController {
         // USER_MODE Missing" finding category). DocGenFlsGuard.assertAccessible
         // calls Schema.SObjectField.getDescribe().isAccessible() on every field
         // the SELECT lists; throws DocGenException with the offending field name
-        // before any query runs. SYSTEM_MODE on the SOQL sidesteps the
-        // package-build @TestSetup FLS-propagation issue documented in
-        // DocGenFlsGuard.cls.
+        // before any query runs.
         DocGenFlsGuard.assertAccessible(
             DocGen_Template__c.sObjectType,
             new Set<String>{
@@ -40,7 +38,6 @@ public with sharing class DocGenBulkController {
         // every row and filtered nothing. It looked right, deployed clean, and the
         // test kept failing until the predicate itself was checked against a
         // known-inactive record.
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template__c> all = [
             SELECT
                 Id,
@@ -58,7 +55,7 @@ public with sharing class DocGenBulkController {
                 Record_Filter__c
             FROM DocGen_Template__c
             WHERE Is_Active__c != FALSE
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             ORDER BY Sort_Order__c ASC NULLS LAST, Name ASC
             LIMIT 2000
         ];
@@ -219,12 +216,11 @@ public with sharing class DocGenBulkController {
                 DocGen_Template__c.sObjectType,
                 new Set<String>{ 'Base_Object_API__c', 'Record_Filter__c' }
             );
-            /* code-analyzer-suppress ApexFlsViolation */
             List<DocGen_Template__c> templates = [
                 SELECT Base_Object_API__c, Record_Filter__c
                 FROM DocGen_Template__c
                 WHERE Id = :templateId
-                WITH SYSTEM_MODE
+                WITH USER_MODE
                 LIMIT 1
             ];
             if (templates.isEmpty()) {
@@ -257,6 +253,9 @@ public with sharing class DocGenBulkController {
             if (String.isNotBlank(whereClause)) {
                 query += ' WHERE ' + whereClause;
             }
+            // Security review: false positive (Checkmarx task 439, SOQL injection). The object name is the Schema
+            // describe's; the filters passed the keyword blocklist and field allowlist above (sub-selects: the #600
+            // parser). The count runs in user mode and returns only a number.
             return Database.countQuery(query, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection - Schema object name, parsed filter, user-mode query
         } catch (QueryException e) {
             throw DocGenService.ahe(e, 'The filter condition could not be run');
@@ -659,12 +658,11 @@ public with sharing class DocGenBulkController {
                 DocGen_Template__c.sObjectType,
                 new Set<String>{ 'Query_Config__c', 'Test_Record_Id__c', 'Output_Format__c', 'Type__c' }
             );
-            /* code-analyzer-suppress ApexFlsViolation */
             List<DocGen_Template__c> tempList = [
                 SELECT Query_Config__c, Test_Record_Id__c, Output_Format__c, Type__c
                 FROM DocGen_Template__c
                 WHERE Id = :templateId
-                WITH SYSTEM_MODE
+                WITH USER_MODE
                 LIMIT 1
             ];
             DocGen_Template__c temp = tempList[0];
@@ -1798,9 +1796,7 @@ public with sharing class DocGenBulkController {
             // from the v1.56 Checkmarx review). DocGenFlsGuard.assertCreateable
             // calls Schema.SObjectField.getDescribe().isCreateable() on every
             // field the DML writes; throws DocGenException with the offending
-            // field name before any DML is attempted. SYSTEM_MODE on the DML
-            // sidesteps the package-build @TestSetup FLS-propagation issue
-            // documented in DocGenFlsGuard.cls.
+            // field name before any DML is attempted.
             DocGenFlsGuard.assertCreateable(
                 job,
                 new Set<String>{
@@ -1813,8 +1809,10 @@ public with sharing class DocGenBulkController {
                     'Duplex_Padding__c'
                 }
             );
-            /* code-analyzer-suppress ApexFlsViolation */
-            Database.insert(job, AccessLevel.SYSTEM_MODE);
+            // Security review (Checkmarx 453, DML in loop): one insert per submit. The loop Checkmarx reports is
+            // DocGenBulkFlowAction's, one job per Flow request: each job needs its own Id before executeBatch, and
+            // each request costs 3 to 5 SOQL, so the 100-SOQL limit stops a transaction at 33 inserts at most.
+            Database.insert(job, AccessLevel.USER_MODE);
 
             // 2. Run Batch — user-configurable batch size (default 1, max 200)
             Integer size = (batchSize != null && batchSize >= 1 && batchSize <= 200) ? batchSize : 1;
@@ -1843,12 +1841,11 @@ public with sharing class DocGenBulkController {
             DocGen_Template__c.sObjectType,
             new Set<String>{ 'Base_Object_API__c', 'Record_Filter__c' }
         );
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template__c> templates = [
             SELECT Base_Object_API__c, Record_Filter__c
             FROM DocGen_Template__c
             WHERE Id = :templateId
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 1
         ];
         if (!templates.isEmpty()) {
@@ -1865,12 +1862,11 @@ public with sharing class DocGenBulkController {
             return null;
         }
         DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Base_Object_API__c' });
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template__c> templates = [
             SELECT Base_Object_API__c
             FROM DocGen_Template__c
             WHERE Id = :templateId
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 1
         ];
         if (templates.isEmpty()) {
@@ -1884,12 +1880,11 @@ public with sharing class DocGenBulkController {
             return false;
         }
         DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Type__c' });
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template__c> templates = [
             SELECT Type__c
             FROM DocGen_Template__c
             WHERE Id = :templateId
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 1
         ];
         return !templates.isEmpty() && templates[0].Type__c == 'PDF';
@@ -1910,12 +1905,11 @@ public with sharing class DocGenBulkController {
             return null;
         }
         DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Type__c' });
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template__c> templates = [
             SELECT Type__c
             FROM DocGen_Template__c
             WHERE Id = :templateId
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 1
         ];
         if (templates.isEmpty()) {
@@ -1947,7 +1941,6 @@ public with sharing class DocGenBulkController {
                 'Parent_Record_Id__c'
             }
         );
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Job__c> jsRecords = [
             SELECT
                 Id,
@@ -1965,7 +1958,7 @@ public with sharing class DocGenBulkController {
                 Template__r.Output_Format__c
             FROM DocGen_Job__c
             WHERE Id = :jobId
-            WITH SYSTEM_MODE
+            WITH USER_MODE
         ];
         return jsRecords[0];
     }
@@ -1993,7 +1986,6 @@ public with sharing class DocGenBulkController {
                 'Parent_Record_Id__c'
             }
         );
-        /* code-analyzer-suppress ApexFlsViolation */
         return [
             SELECT
                 Id,
@@ -2012,7 +2004,7 @@ public with sharing class DocGenBulkController {
                 Template__r.Type__c,
                 Template__r.Output_Format__c
             FROM DocGen_Job__c
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             ORDER BY CreatedDate DESC
             LIMIT 20
         ];
@@ -2030,12 +2022,11 @@ public with sharing class DocGenBulkController {
             DocGen_Job__c.sObjectType,
             new Set<String>{ 'Template__c', 'Query_Condition__c', 'CreatedDate' }
         );
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Job__c> gpRecords = [
             SELECT Template__c, Template__r.Base_Object_API__c, Template__r.Name, Query_Condition__c, CreatedDate
             FROM DocGen_Job__c
             WHERE Id = :jobId
-            WITH SYSTEM_MODE
+            WITH USER_MODE
         ];
         DocGen_Job__c job = gpRecords[0];
 
@@ -2103,12 +2094,11 @@ public with sharing class DocGenBulkController {
             DocGen_Saved_Query__c.sObjectType,
             new Set<String>{ 'Name', 'Description__c', 'Query_Condition__c', 'DocGen_Template__c' }
         );
-        /* code-analyzer-suppress ApexFlsViolation */
         return [
             SELECT Id, Name, Description__c, Query_Condition__c
             FROM DocGen_Saved_Query__c
             WHERE DocGen_Template__c = :templateId
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             ORDER BY CreatedDate DESC
         ];
     }
@@ -2133,8 +2123,7 @@ public with sharing class DocGenBulkController {
                 sq,
                 new Set<String>{ 'DocGen_Template__c', 'Name', 'Description__c', 'Query_Condition__c' }
             );
-            /* code-analyzer-suppress ApexFlsViolation */
-            Database.insert(sq, AccessLevel.SYSTEM_MODE);
+            Database.insert(sq, AccessLevel.USER_MODE);
         } catch (Exception e) {
             throw DocGenService.ahe(e, 'Error saving query.');
         }

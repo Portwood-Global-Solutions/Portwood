@@ -11,36 +11,49 @@ private class DocGenBulkTests {
     // produced empty HTML, and shipped a PDF of blank pages reporting success.
 
     private static DocGen_Template__c makeTypedTemplate(String type) {
-        DocGen_Template__c t = new DocGen_Template__c(
-            Name = 'Bulk ' + type + ' Template',
-            Base_Object_API__c = 'Account',
-            Type__c = type,
-            Query_Config__c = 'Name'
-        );
-        Database.insert(t, AccessLevel.SYSTEM_MODE);
-        return t;
+        return makeTypedTemplates(new List<String>{ type })[0];
+    }
+
+    // One insert for all the templates a test needs (Checkmarx task 481: no DML inside a loop).
+    private static List<DocGen_Template__c> makeTypedTemplates(List<String> types) {
+        List<DocGen_Template__c> templates = new List<DocGen_Template__c>();
+        for (String type : types) {
+            DocGen_Template__c t = new DocGen_Template__c(
+                Name = 'Bulk ' + type + ' Template',
+                Base_Object_API__c = 'Account',
+                Type__c = type,
+                Query_Config__c = 'Name'
+            );
+            templates.add(t);
+        }
+        Database.insert(templates, AccessLevel.USER_MODE);
+        return templates;
     }
 
     @IsTest
     static void combinedPdfIsRejectedForPowerPointAndExcel() {
         User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
         System.runAs(u) {
-            for (String type : new List<String>{ 'PowerPoint', 'Excel' }) {
-                DocGen_Template__c t = makeTypedTemplate(type);
-                String message = null;
-                try {
-                    DocGenBulkController.submitJobInternal(t.Id, null, 'Merge ' + type, true, 1, true);
-                } catch (Exception e) {
-                    message = e.getMessage();
-                }
-                System.assertNotEquals(null, message, type + ' must not be accepted for a combined-PDF job');
-                System.assertEquals(
-                    true,
-                    message.contains(type),
-                    'Error should name the offending template type: ' + message
-                );
-            }
+            List<DocGen_Template__c> templates = makeTypedTemplates(new List<String>{ 'PowerPoint', 'Excel' });
+            assertCombinedPdfRejected(templates[0]);
+            assertCombinedPdfRejected(templates[1]);
         }
+    }
+
+    // Submits one Combined PDF job for the template and checks it is refused, naming the template type.
+    private static void assertCombinedPdfRejected(DocGen_Template__c t) {
+        String message = null;
+        try {
+            DocGenBulkController.submitJobInternal(t.Id, null, 'Merge ' + t.Type__c, true, 1, true);
+        } catch (Exception e) {
+            message = e.getMessage();
+        }
+        System.assertNotEquals(null, message, t.Type__c + ' must not be accepted for a combined-PDF job');
+        System.assertEquals(
+            true,
+            message.contains(t.Type__c),
+            'Error should name the offending template type: ' + message
+        );
     }
 
     @IsTest
@@ -385,7 +398,7 @@ private class DocGenBulkTests {
             );
             Test.stopTest();
 
-            DocGen_Job__c job = [SELECT Id, Status__c FROM DocGen_Job__c WHERE Id = :jobId];
+            DocGen_Job__c job = [SELECT Id, Status__c FROM DocGen_Job__c WHERE Id = :jobId WITH USER_MODE];
             System.assertNotEquals(null, job.Id, 'Job should be created');
             System.assertNotEquals('Queued', job.Status__c, 'Job should have progressed from Queued');
         }
@@ -415,6 +428,7 @@ private class DocGenBulkTests {
                 SELECT Status__c, Success_Count__c, Error_Count__c
                 FROM DocGen_Job__c
                 WHERE Id = :jobId
+                WITH USER_MODE
             ];
             System.assertEquals('Completed', job.Status__c, 'Individual-file AcroForm bulk jobs should complete.');
             System.assertEquals(1, job.Success_Count__c, 'The matching account should generate one filled PDF.');
@@ -1009,6 +1023,141 @@ private class DocGenBulkTests {
         }
     }
 
+    // Checkmarx task 411: job file links are collected during the record loop and inserted
+    // once after it. Every record in a multi-record chunk must still get its link.
+    @IsTest
+    static void individualBulkLinksEveryFileInAChunk() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            DocGen_Template__c t = new DocGen_Template__c(
+                Name = 'Chunk Job Link Template',
+                Base_Object_API__c = 'Account',
+                Query_Config__c = 'Name',
+                Type__c = 'Word',
+                Output_Format__c = 'Native'
+            );
+            insert t;
+            createValidDocxForTemplate(t.Id, buildSimpleDocXml());
+
+            List<String> names = new List<String>{ 'Chunk Link One', 'Chunk Link Two', 'Chunk Link Three' };
+            List<Account> accounts = new List<Account>();
+            for (String name : names) {
+                accounts.add(new Account(Name = name));
+            }
+            insert accounts;
+
+            DocGen_Job__c job = new DocGen_Job__c(
+                Template__c = t.Id,
+                Query_Condition__c = 'Name LIKE \'Chunk Link %\'',
+                Status__c = 'Queued'
+            );
+            Database.insert(job, AccessLevel.SYSTEM_MODE);
+
+            Test.startTest();
+            Database.executeBatch(new DocGenBatch(job.Id), 3);
+            Test.stopTest();
+
+            DocGen_Job__c done = [SELECT Success_Count__c, Error_Count__c FROM DocGen_Job__c WHERE Id = :job.Id];
+            System.assertEquals(3, done.Success_Count__c, 'all three records generate in one chunk');
+            for (String name : names) {
+                System.assertEquals(1, countJobLinksForTitle(job.Id, name), name + ' must be linked to the job');
+            }
+        }
+    }
+
+    // Checkmarx task 411: a link that fails is logged against its record, and the record
+    // still counts as a success because its document was generated and saved.
+    @IsTest
+    static void failedJobLinkIsLoggedWithoutFailingTheRecord() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            DocGen_Template__c t = TestDataFactory.getTestTemplate();
+            Account a = new Account(Name = 'Failed Link Account');
+            insert a;
+            DocGen_Job__c job = new DocGen_Job__c(Template__c = t.Id, Status__c = 'Queued');
+            Database.insert(job, AccessLevel.SYSTEM_MODE);
+            // Already linked to the job, so a second link to the same file is refused.
+            ContentVersion cv = new ContentVersion(
+                Title = 'Already Linked',
+                PathOnClient = 'already-linked.pdf',
+                VersionData = Blob.valueOf('pdf'),
+                FirstPublishLocationId = job.Id
+            );
+            insert cv;
+            Id docId = [SELECT ContentDocumentId FROM ContentVersion WHERE Id = :cv.Id].ContentDocumentId;
+
+            DocGenBatch batch = new DocGenBatch(job.Id);
+            batch.pendingJobLinks = new List<ContentDocumentLink>{
+                new ContentDocumentLink(ContentDocumentId = docId, LinkedEntityId = job.Id, ShareType = 'V')
+            };
+            batch.pendingJobLinkRecordIds = new List<Id>{ a.Id };
+
+            Test.startTest();
+            batch.flushJobLinks();
+            Test.stopTest();
+
+            System.assertEquals(1, batch.errorLog.size(), 'the failed link is logged: ' + batch.errorLog);
+            System.assert(batch.errorLog[0].startsWith(String.valueOf(a.Id)), batch.errorLog[0]);
+            System.assert(batch.errorLog[0].contains('not linked to the job'), batch.errorLog[0]);
+            System.assertEquals(0, batch.failCount, 'the record is not counted as failed');
+            System.assertEquals(null, batch.pendingJobLinks, 'the chunk list is cleared after the insert');
+        }
+    }
+
+    // Checkmarx task 410: the template Record_Filter__c read is WITH USER_MODE. A DocGen_User
+    // (not an admin) with the template shared to them must still get the template's filter.
+    @IsTest
+    static void docGenUserGetsTemplateRecordFilterInUserMode() {
+        DocGen_Template__c t = new DocGen_Template__c(
+            Name = 'User Mode Filter Template',
+            Base_Object_API__c = 'Account',
+            Query_Config__c = 'Name',
+            Type__c = 'Word',
+            Output_Format__c = 'Native',
+            Record_Filter__c = 'Industry = \'Technology\''
+        );
+        Database.insert(t, AccessLevel.SYSTEM_MODE);
+        User portwoodUser;
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            Profile std = [SELECT Id FROM Profile WHERE Name = 'Standard User' LIMIT 1];
+            String uniq = String.valueOf(Datetime.now().getTime());
+            portwoodUser = new User(
+                Alias = 'dgfilt',
+                Email = 'dgfilt' + uniq + '@example.com',
+                EmailEncodingKey = 'UTF-8',
+                LastName = 'FilterUser',
+                LanguageLocaleKey = 'en_US',
+                LocaleSidKey = 'en_US',
+                ProfileId = std.Id,
+                TimeZoneSidKey = 'America/Los_Angeles',
+                Username = 'dgfilt' + uniq + '@example.com.portwood'
+            );
+            insert portwoodUser;
+            PermissionSet ps = [
+                SELECT Id
+                FROM PermissionSet
+                WHERE Name IN ('DocGen_User', 'portwoodglobal__DocGen_User')
+                LIMIT 1
+            ];
+            insert new PermissionSetAssignment(AssigneeId = portwoodUser.Id, PermissionSetId = ps.Id);
+        }
+        // Templates are Private; an admin shares a template with the users who generate from it.
+        insert new DocGen_Template__Share(ParentId = t.Id, UserOrGroupId = portwoodUser.Id, AccessLevel = 'Read');
+
+        String combined;
+        Test.startTest();
+        System.runAs(portwoodUser) {
+            combined = DocGenBatch.andTemplateFilter(t.Id, 'Account', 'Name != null');
+        }
+        Test.stopTest();
+
+        System.assertEquals(
+            '(Name != null) AND (Industry = \'Technology\')',
+            combined,
+            'the template filter is read and applied for a DocGen_User'
+        );
+    }
+
     // =========================================================================
     // DocGenBatch — merge mode (mergePdf=true)
     // =========================================================================
@@ -1367,7 +1516,7 @@ private class DocGenBulkTests {
             );
             Test.stopTest();
 
-            DocGen_Job__c updated = [SELECT Status__c FROM DocGen_Job__c WHERE Id = :jobId];
+            DocGen_Job__c updated = [SELECT Status__c FROM DocGen_Job__c WHERE Id = :jobId WITH USER_MODE];
             // If generation succeeded, status should be 'Merging' (or 'Completed' if DocGenMergeJob
             // also ran within stopTest). If generation failed, status reflects that.
             System.assertNotEquals('Queued', updated.Status__c, 'Job should have progressed');
@@ -1513,6 +1662,7 @@ private class DocGenBulkTests {
                 SELECT Id, Status__c, Label__c, Merge_Only__c
                 FROM DocGen_Job__c
                 WHERE Id = :jobId
+                WITH USER_MODE
             ];
             System.assertNotEquals(null, job.Id, 'Job should be created');
             System.assertEquals('Merge PDF Job', job.Label__c, 'Label should be set');
@@ -1556,6 +1706,7 @@ private class DocGenBulkTests {
                 SELECT Id, Status__c, Merge_Only__c
                 FROM DocGen_Job__c
                 WHERE Id = :jobId
+                WITH USER_MODE
             ];
             System.assertNotEquals(null, job.Id, 'Job should be created');
             System.assertEquals(true, job.Merge_Only__c, 'Merge_Only should be true');
@@ -1585,7 +1736,7 @@ private class DocGenBulkTests {
             );
             Test.stopTest();
 
-            DocGen_Job__c job = [SELECT Id, Status__c, Label__c FROM DocGen_Job__c WHERE Id = :jobId];
+            DocGen_Job__c job = [SELECT Id, Status__c, Label__c FROM DocGen_Job__c WHERE Id = :jobId WITH USER_MODE];
             System.assertNotEquals(null, job.Id, 'Job should be created');
             // Null label should result in null (not blank)
             System.assertEquals(null, job.Label__c, 'Label should be null when not provided');
@@ -1607,7 +1758,7 @@ private class DocGenBulkTests {
             Id jobId = DocGenBulkController.submitJob(t.Id, null, null, false, null, false, null, null);
             Test.stopTest();
 
-            DocGen_Job__c job = [SELECT Id, Status__c FROM DocGen_Job__c WHERE Id = :jobId];
+            DocGen_Job__c job = [SELECT Id, Status__c FROM DocGen_Job__c WHERE Id = :jobId WITH USER_MODE];
             System.assertNotEquals(null, job.Id, 'Job should be created with null batch size');
         }
     }
@@ -1870,7 +2021,12 @@ private class DocGenBulkTests {
             );
             Test.stopTest();
 
-            DocGen_Job__c job = [SELECT Id, Merge_Only__c, Status__c FROM DocGen_Job__c WHERE Id = :jobId];
+            DocGen_Job__c job = [
+                SELECT Id, Merge_Only__c, Status__c
+                FROM DocGen_Job__c
+                WHERE Id = :jobId
+                WITH USER_MODE
+            ];
             System.assertNotEquals(null, job.Id, 'Job should be created');
             System.assertEquals(true, job.Merge_Only__c, 'Merge_Only__c should be true');
         }
@@ -1890,7 +2046,7 @@ private class DocGenBulkTests {
             Id jobId = DocGenBulkController.submitJob(t.Id, null, null, false, null, false, null, null);
             Test.stopTest();
 
-            DocGen_Job__c job = [SELECT Id, Status__c FROM DocGen_Job__c WHERE Id = :jobId];
+            DocGen_Job__c job = [SELECT Id, Status__c FROM DocGen_Job__c WHERE Id = :jobId WITH USER_MODE];
             System.assertNotEquals(null, job.Id, 'Job should be created with default batch size');
         }
     }
@@ -2319,14 +2475,17 @@ private class DocGenBulkTests {
             );
             Test.stopTest();
 
-            System.assertEquals(
-                true,
-                [SELECT Duplex_Padding__c FROM DocGen_Job__c WHERE Id = :mergeJob].Duplex_Padding__c,
-                'A Combined-PDF job keeps the duplex flag'
-            );
+            DocGen_Job__c merged = [SELECT Duplex_Padding__c FROM DocGen_Job__c WHERE Id = :mergeJob WITH USER_MODE];
+            DocGen_Job__c individual = [
+                SELECT Duplex_Padding__c
+                FROM DocGen_Job__c
+                WHERE Id = :individualJob
+                WITH USER_MODE
+            ];
+            System.assertEquals(true, merged.Duplex_Padding__c, 'A Combined-PDF job keeps the duplex flag');
             System.assertNotEquals(
                 true,
-                [SELECT Duplex_Padding__c FROM DocGen_Job__c WHERE Id = :individualJob].Duplex_Padding__c,
+                individual.Duplex_Padding__c,
                 'An Individual Files job forces the duplex flag off — there is nothing to pad'
             );
         }
@@ -2403,7 +2562,7 @@ private class DocGenBulkTests {
             Id jobId = DocGenBulkController.submitJob(t.Id, null, 'My Custom Label', false, 5, false, null, null);
             Test.stopTest();
 
-            DocGen_Job__c job = [SELECT Label__c FROM DocGen_Job__c WHERE Id = :jobId];
+            DocGen_Job__c job = [SELECT Label__c FROM DocGen_Job__c WHERE Id = :jobId WITH USER_MODE];
             System.assertEquals('My Custom Label', job.Label__c, 'Label should be set');
         }
     }
@@ -2422,7 +2581,7 @@ private class DocGenBulkTests {
             Id jobId = DocGenBulkController.submitJob(t.Id, null, '', false, 1, false, null, null);
             Test.stopTest();
 
-            DocGen_Job__c job = [SELECT Label__c FROM DocGen_Job__c WHERE Id = :jobId];
+            DocGen_Job__c job = [SELECT Label__c FROM DocGen_Job__c WHERE Id = :jobId WITH USER_MODE];
             System.assertEquals(null, job.Label__c, 'Blank label should be stored as null');
         }
     }
@@ -2638,7 +2797,7 @@ private class DocGenBulkTests {
             Id jobId = DocGenBulkController.submitJob(t.Id, null, 'Sorted Job', false, 1, false, 'name desc', null);
             Test.stopTest();
 
-            DocGen_Job__c job = [SELECT Sort_Order__c, Status__c FROM DocGen_Job__c WHERE Id = :jobId];
+            DocGen_Job__c job = [SELECT Sort_Order__c, Status__c FROM DocGen_Job__c WHERE Id = :jobId WITH USER_MODE];
             System.assertEquals(
                 'Name DESC NULLS LAST',
                 job.Sort_Order__c,
@@ -2680,7 +2839,7 @@ private class DocGenBulkTests {
             Id jobId = DocGenBulkController.submitJob(t.Id, null, 'Unsorted Job', false, 1, false, null, null);
             Test.stopTest();
 
-            DocGen_Job__c job = [SELECT Sort_Order__c FROM DocGen_Job__c WHERE Id = :jobId];
+            DocGen_Job__c job = [SELECT Sort_Order__c FROM DocGen_Job__c WHERE Id = :jobId WITH USER_MODE];
             System.assertEquals(null, job.Sort_Order__c, 'Omitting a sort order must remain the default behaviour.');
         }
     }

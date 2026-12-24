@@ -847,6 +847,9 @@ public with sharing class DocGenChartBucketResolver {
 
         List<AggregateResult> rows;
         try {
+            // Security review: false positive (Checkmarx task 485, SOQL injection). The child object and
+            // lookup field come from the parent's Schema describe; the field must exactly match a groupable
+            // describe field (checked above); the parent Id is a bind variable; the query runs in USER_MODE.
             rows = Database.query(soql, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection — identifier-only interpolation; child/field/lookup validated against Schema; parentId bound via :variable
             chartSoqlBudget--;
         } catch (Exception qErr) {
@@ -1101,6 +1104,10 @@ public with sharing class DocGenChartBucketResolver {
 
         List<AggregateResult> rows;
         try {
+            // Security review: false positive (Checkmarx task 486, SOQL injection). As in task 485, plus:
+            // groupBy= must exactly match a groupable describe field, and where= passes the shared sanitizer
+            // and is wrapped as AND ( ... ). A crafted ") OR (" is rejected by SOQL (mixed AND/OR without
+            // grouping), so the filter cannot widen the query beyond the parent record.
             rows = Database.query(soql, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection — identifier-only interpolation; lookup, group, and field validated against Schema; whereClause sanitized; parentId bound via :variable
             chartSoqlBudget--;
         } catch (Exception qErr) {

@@ -44,7 +44,7 @@ public with sharing class DocGenSignatureManagementController {
                 )
             FROM DocGen_Signature_Request__c
             WHERE Related_Record_Id__c = :relatedId AND Status__c != 'Draft'
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             ORDER BY CreatedDate DESC, Id DESC
             LIMIT 100
         ]) {
@@ -161,8 +161,12 @@ public with sharing class DocGenSignatureManagementController {
             Previous_Email__c = selected.Signer_Email__c,
             Corrected_Email__c = email
         );
-        // Audit creation and token invalidation commit together. Use system DML behind the
-        // explicit admin and record gates because audit create access is reserved to this action.
+        // Security review: audit creation and token invalidation commit together. This insert
+        // stays in system mode on purpose. DocGen_Signer_Email_Change__c is an audit trail:
+        // DocGen_Admin can read it but has no create access, so only this action can write it,
+        // and USER_MODE would block every correction. It runs only after assertAdmin (Portwood
+        // admin, not a guest, access to the record), the UserRecordAccess edit check on the
+        // request, and the check that the request belongs to this record (lockRequest).
         /* code-analyzer-suppress ApexCRUDViolation */
         insert audit;
         selected.Signer_Email__c = email;
@@ -174,7 +178,7 @@ public with sharing class DocGenSignatureManagementController {
             selected,
             signerResetFields(new Set<String>{ 'Signer_Email__c', 'Contact__c' })
         );
-        Database.update(selected, AccessLevel.SYSTEM_MODE);
+        Database.update(selected, AccessLevel.USER_MODE);
         if (sendNow)
             send(request, new List<DocGen_Signer__c>{ selected });
         return sendNow;

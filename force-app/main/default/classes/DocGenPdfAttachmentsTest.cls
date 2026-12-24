@@ -43,7 +43,7 @@ private class DocGenPdfAttachmentsTest {
     private static ContentVersion source(String name, Blob bytes) {
         ContentVersion file = new ContentVersion(Title = name, PathOnClient = name + '.pdf', VersionData = bytes);
         insert file;
-        return [SELECT Id, ContentDocumentId FROM ContentVersion WHERE Id = :file.Id];
+        return [SELECT Id, ContentDocumentId FROM ContentVersion WHERE Id = :file.Id WITH USER_MODE];
     }
 
     private static Map<String, Object> entry(Id versionId, String placement) {
@@ -105,5 +105,94 @@ private class DocGenPdfAttachmentsTest {
                 System.assert(e.getMessage().contains('missing or inaccessible'), e.getMessage());
             }
         }
+    }
+
+    /**
+     * A Standard User whose only Portwood access is a customer-made permission set: read and
+     * View All on DocGen_Template__c, but no access to Pdf_Attachments__c (the #555 upgrade case).
+     */
+    private static User userWithoutAttachmentField() {
+        User u;
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            Profile std = [SELECT Id FROM Profile WHERE Name = 'Standard User' WITH USER_MODE LIMIT 1];
+            String uniq = 'dgpdfup' + System.currentTimeMillis();
+            u = new User(
+                Alias = 'dgpdfup',
+                Email = uniq + '@example.com',
+                EmailEncodingKey = 'UTF-8',
+                LastName = 'PdfAttachmentsUpgrade',
+                LanguageLocaleKey = 'en_US',
+                LocaleSidKey = 'en_US',
+                ProfileId = std.Id,
+                TimeZoneSidKey = 'America/Los_Angeles',
+                UserName = uniq + '@example.com.docgen'
+            );
+            Database.insert(u, AccessLevel.SYSTEM_MODE);
+            PermissionSet custom = new PermissionSet(Name = 'Pdf_Attachment_Upgrade_Test', Label = 'Upgrade Test');
+            Database.insert(custom, AccessLevel.SYSTEM_MODE);
+            Database.insert(
+                new ObjectPermissions(
+                    ParentId = custom.Id,
+                    SobjectType = DocGen_Template__c.SObjectType.getDescribe().getName(),
+                    PermissionsRead = true,
+                    PermissionsViewAllRecords = true
+                ),
+                AccessLevel.SYSTEM_MODE
+            );
+            Database.insert(
+                new PermissionSetAssignment(AssigneeId = u.Id, PermissionSetId = custom.Id),
+                AccessLevel.SYSTEM_MODE
+            );
+        }
+        return u;
+    }
+
+    // Checkmarx task 563 (#555): generation reads the attachment setting in system mode, so a
+    // user without access to Pdf_Attachments__c still gets the attached pages. The editor read
+    // is USER_MODE, so the same user cannot read the setting there.
+    @IsTest
+    static void generationIncludesAttachmentsWithoutFieldAccessButEditorRefuses() {
+        User upgradeUser = userWithoutAttachmentField();
+        Id templateId;
+        System.runAs(adminUser()) {
+            templateId = template().Id;
+            ContentVersion cover = source('Upgrade Cover', DocGenPdfMergeFixtures.classic());
+            DocGenPdfAttachments.save(
+                templateId,
+                JSON.serialize(new List<Map<String, Object>>{ entry(cover.Id, 'before') })
+            );
+            // The user generating still needs access to each attached file.
+            Database.insert(
+                new ContentDocumentLink(
+                    ContentDocumentId = cover.ContentDocumentId,
+                    LinkedEntityId = upgradeUser.Id,
+                    ShareType = 'V'
+                ),
+                AccessLevel.USER_MODE
+            );
+        }
+
+        Boolean configured;
+        Blob combined;
+        String editorError;
+        System.runAs(upgradeUser) {
+            configured = DocGenPdfAttachments.isConfigured(templateId);
+            Test.startTest();
+            combined = DocGenPdfAttachments.includeInPdf(templateId, DocGenPdfMergeFixtures.generation());
+            Test.stopTest();
+            try {
+                DocGenPdfAttachments.read(templateId);
+            } catch (Exception e) {
+                editorError = e.getMessage();
+            }
+        }
+
+        System.assertEquals(true, configured, 'generation sees the attachment setting');
+        System.assertEquals(
+            3,
+            new DocGenPdfDocument(combined).pageList.size(),
+            'two-page cover before the one-page generated PDF'
+        );
+        System.assertNotEquals(null, editorError, 'the USER_MODE editor read is refused without field access');
     }
 }

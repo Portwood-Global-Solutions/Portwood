@@ -1,8 +1,15 @@
 @IsTest
 private class DocGenBrowserPdfPlannerTest {
+    // DocGen_Admin is assigned here, in its own transaction: the bulk filter checks read templates in user mode,
+    // and in the package build a permission set assigned in the same transaction does not grant field access yet
+    // (see DocGenFlsGuard).
+    @TestSetup
+    static void setup() {
+        TestDataFactory.assignAdminPermissionSet();
+    }
+
     @IsTest
     static void freezesOrdinalOrderBeforeRendering() {
-        TestDataFactory.assignAdminPermissionSet();
         insert new List<Account>{
             new Account(Name = 'Planning Z'),
             new Account(Name = 'Planning A'),
@@ -40,7 +47,6 @@ private class DocGenBrowserPdfPlannerTest {
 
     @IsTest
     static void freezesContactSemiJoinWithTemplateAudienceAndLiteralIds() {
-        TestDataFactory.assignAdminPermissionSet();
         List<Account> accounts = new List<Account>{
             new Account(Name = 'Browser Eligible Alpha'),
             new Account(Name = 'Supported Donor Beta'),

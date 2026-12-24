@@ -48,11 +48,17 @@ public with sharing class DocGenBulkControllerTest {
             FirstPublishLocationId = ver.Id
         );
         insert xmlCv;
+
+        // A Standard User with only DocGen_User, for saveQueryNeedsEditAccessToTheTemplate. Setup-object DML runs
+        // in its own runAs block so it does not mix with the records above.
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            createPortwoodUser();
+        }
     }
 
     @IsTest
     static void testEstimateHeapUsageSafe() {
-        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c WITH USER_MODE LIMIT 1];
 
         Test.startTest();
         DocGenBulkController.HeapEstimate estimate = DocGenBulkController.estimateHeapUsage(temp.Id, 10);
@@ -68,7 +74,7 @@ public with sharing class DocGenBulkControllerTest {
 
     @IsTest
     static void testEstimateHeapUsageRisk() {
-        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c WITH USER_MODE LIMIT 1];
 
         Test.startTest();
         // 500,000 records with 2-byte chars and 25% buffer will definitely trigger 10MB+ risk
@@ -85,7 +91,7 @@ public with sharing class DocGenBulkControllerTest {
 
     @IsTest
     static void testEstimateHeapUsageNoTestId() {
-        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c WITH USER_MODE LIMIT 1];
         temp.Test_Record_Id__c = null;
         Database.update(temp, AccessLevel.SYSTEM_MODE);
         Test.startTest();
@@ -187,7 +193,7 @@ public with sharing class DocGenBulkControllerTest {
 
     @IsTest
     static void testAnalyzeJobSafe() {
-        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c WITH USER_MODE LIMIT 1];
 
         Test.startTest();
         DocGenBulkController.JobAnalysis analysis = DocGenBulkController.analyzeJob(temp.Id, 10, 1, false, false);
@@ -209,7 +215,7 @@ public with sharing class DocGenBulkControllerTest {
 
     @IsTest
     static void testAnalyzeJobWithMerge() {
-        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c WITH USER_MODE LIMIT 1];
 
         Test.startTest();
         DocGenBulkController.JobAnalysis analysis = DocGenBulkController.analyzeJob(temp.Id, 10, 1, true, false);
@@ -228,7 +234,7 @@ public with sharing class DocGenBulkControllerTest {
 
     @IsTest
     static void testAnalyzeJobHighBatch() {
-        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c WITH USER_MODE LIMIT 1];
 
         Test.startTest();
         DocGenBulkController.JobAnalysis analysis = DocGenBulkController.analyzeJob(temp.Id, 100, 200, false, false);
@@ -258,7 +264,7 @@ public with sharing class DocGenBulkControllerTest {
 
     @IsTest
     static void testAnalyzeJobLargeCount() {
-        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c WITH USER_MODE LIMIT 1];
 
         Test.startTest();
         DocGenBulkController.JobAnalysis analysis = DocGenBulkController.analyzeJob(temp.Id, 60000, 1, false, false);
@@ -275,7 +281,7 @@ public with sharing class DocGenBulkControllerTest {
 
     @IsTest
     static void analyzeJobDuplexSmallPacketIsOk() {
-        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c WITH USER_MODE LIMIT 1];
         Test.startTest();
         DocGenBulkController.JobAnalysis a = DocGenBulkController.analyzeJob(temp.Id, 50, 1, true, true);
         Test.stopTest();
@@ -285,7 +291,7 @@ public with sharing class DocGenBulkControllerTest {
 
     @IsTest
     static void analyzeJobDuplexLargePacketWarns() {
-        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c WITH USER_MODE LIMIT 1];
         Test.startTest();
         DocGenBulkController.JobAnalysis a = DocGenBulkController.analyzeJob(temp.Id, 300, 1, true, true);
         Test.stopTest();
@@ -295,7 +301,7 @@ public with sharing class DocGenBulkControllerTest {
 
     @IsTest
     static void analyzeJobDuplexOversizePacketBlocks() {
-        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c WITH USER_MODE LIMIT 1];
         Test.startTest();
         DocGenBulkController.JobAnalysis a = DocGenBulkController.analyzeJob(temp.Id, 5000, 1, true, true);
         Test.stopTest();
@@ -326,7 +332,7 @@ public with sharing class DocGenBulkControllerTest {
 
     @IsTest
     static void analyzeJobNonDuplexMergeHasNoDuplexItem() {
-        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c WITH USER_MODE LIMIT 1];
         Test.startTest();
         DocGenBulkController.JobAnalysis a = DocGenBulkController.analyzeJob(temp.Id, 300, 1, true, false);
         Test.stopTest();
@@ -377,7 +383,7 @@ public with sharing class DocGenBulkControllerTest {
         Test.stopTest();
 
         System.assertNotEquals(null, jobId, 'Job ID should be returned');
-        DocGen_Job__c job = [SELECT Status__c, Label__c FROM DocGen_Job__c WHERE Id = :jobId];
+        DocGen_Job__c job = [SELECT Status__c, Label__c FROM DocGen_Job__c WHERE Id = :jobId WITH USER_MODE];
         // In tests, the job might transition to Processing/Failed immediately
         System.assertNotEquals(null, job.Status__c, 'Job status should be populated');
         System.assertEquals('Test Job', job.Label__c, 'Job label should match');
@@ -492,5 +498,58 @@ public with sharing class DocGenBulkControllerTest {
         Test.stopTest();
 
         System.assertEquals(1, ids.size(), 'DocGenController WHERE validator shares the #535 allowlist');
+    }
+
+    // Task 452: saveQuery inserts in user mode. A saved filter is a detail record of its template, so saving one
+    // needs edit access to the template. DocGen_User can only read templates, so the save is refused, exactly as
+    // it was in system mode, and nothing is written. DocGenBulkTests.testSavedQueries covers an admin saving,
+    // listing and deleting a filter.
+    @IsTest
+    static void saveQueryNeedsEditAccessToTheTemplate() {
+        DocGen_Template__c temp = [SELECT Id FROM DocGen_Template__c WITH USER_MODE LIMIT 1];
+        User portwoodUser = [SELECT Id FROM User WHERE Alias = 'bulkusr' WITH USER_MODE LIMIT 1];
+        String error;
+        Test.startTest();
+        System.runAs(portwoodUser) {
+            try {
+                DocGenBulkController.saveQuery(temp.Id, 'User filter', 'Saved by a DocGen_User', 'Name != null');
+            } catch (AuraHandledException e) {
+                error = e.getMessage();
+            }
+        }
+        Test.stopTest();
+
+        Assert.isTrue(
+            error != null && error.contains('INSUFFICIENT_ACCESS_ON_CROSS_REFERENCE_ENTITY'),
+            'A DocGen_User cannot attach a filter to a template they can only read: ' + error
+        );
+        Assert.areEqual(0, [SELECT COUNT() FROM DocGen_Saved_Query__c WITH USER_MODE], 'No filter is saved');
+    }
+
+    private static void createPortwoodUser() {
+        Profile standard = [SELECT Id FROM Profile WHERE Name = 'Standard User' WITH USER_MODE LIMIT 1];
+        User portwoodUser = new User(
+            Alias = 'bulkusr',
+            Email = 'bulk-user@example.invalid',
+            EmailEncodingKey = 'UTF-8',
+            LastName = 'Portwood Bulk User QA',
+            LanguageLocaleKey = 'en_US',
+            LocaleSidKey = 'en_US',
+            TimeZoneSidKey = 'America/New_York',
+            ProfileId = standard.Id,
+            Username = 'bulkuser' + UserInfo.getOrganizationId() + System.now().getTime() + '@example.invalid'
+        );
+        Database.insert(portwoodUser, AccessLevel.USER_MODE);
+        PermissionSet userSet = [
+            SELECT Id
+            FROM PermissionSet
+            WHERE Name IN ('DocGen_User', 'portwoodglobal__DocGen_User')
+            WITH USER_MODE
+            LIMIT 1
+        ];
+        Database.insert(
+            new PermissionSetAssignment(AssigneeId = portwoodUser.Id, PermissionSetId = userSet.Id),
+            AccessLevel.USER_MODE
+        );
     }
 }

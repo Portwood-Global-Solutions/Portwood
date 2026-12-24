@@ -194,6 +194,88 @@ private class DocGenAcroFormServiceTest {
     }
 
     @IsTest
+    static void portwoodUserFillsFromSavedSnapshotInUserMode() {
+        // The active-version lookup runs in user mode, so a user whose only Portwood access is
+        // DocGen_User must still find the active version of a template shared with them. Only
+        // the snapshot path can fill this XFA sample, so a failed lookup fails the test.
+        Profile standard = [SELECT Id FROM Profile WHERE Name = 'Standard User' LIMIT 1];
+        User portwoodUser = new User(
+            Alias = 'dgacrou',
+            Email = 'docgen-acroform-user-test@example.com',
+            EmailEncodingKey = 'UTF-8',
+            LastName = 'DocGen AcroForm User Test',
+            LanguageLocaleKey = 'en_US',
+            LocaleSidKey = 'en_US',
+            ProfileId = standard.Id,
+            TimeZoneSidKey = 'America/Los_Angeles',
+            Username = 'docgen-acroform-user-test.' +
+                UserInfo.getOrganizationId() +
+                '.' +
+                System.currentTimeMillis() +
+                '@example.com'
+        );
+        PermissionSet userPermissions = [
+            SELECT Id
+            FROM PermissionSet
+            WHERE Name IN ('DocGen_User', 'portwoodglobal__DocGen_User')
+            LIMIT 1
+        ];
+        // Setup-object DML runs in its own runAs block to avoid MIXED_DML_OPERATION.
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            insert portwoodUser;
+            insert new PermissionSetAssignment(AssigneeId = portwoodUser.Id, PermissionSetId = userPermissions.Id);
+        }
+
+        DocGen_Template__c template = new DocGen_Template__c(
+            Name = 'PDF Snapshot User Mode Test',
+            Type__c = 'PDF',
+            Base_Object_API__c = 'Account',
+            Output_Format__c = 'PDF',
+            Query_Config__c = 'Name'
+        );
+        insert template;
+        DocGen_Template_Version__c version = new DocGen_Template_Version__c(
+            Template__c = template.Id,
+            Type__c = 'PDF',
+            Output_Format__c = 'PDF',
+            Is_Active__c = true
+        );
+        insert version;
+        // Templates are Private; an admin shares a template with the users who generate from it.
+        insert new DocGen_Template__Share(
+            ParentId = template.Id,
+            UserOrGroupId = portwoodUser.Id,
+            AccessLevel = 'Read'
+        );
+
+        Blob pdf = Blob.valueOf(snapshotBackedXfaPdf());
+        Blob filled;
+        System.runAs(portwoodUser) {
+            // The snapshot file is saved as this user so the test isolates the user-mode version
+            // lookup: the file query by title is unchanged and does not depend on query mode.
+            insert new ContentVersion(
+                Title = 'docgen_tmpl_pdf_' + String.valueOf(version.Id) + '_acroform',
+                PathOnClient = 'snapshot.json',
+                VersionData = Blob.valueOf(simpleSnapshotJson()),
+                IsMajorVersion = true
+            );
+            filled = DocGenAcroFormService.fillPdfTemplate(
+                pdf,
+                new Map<String, Object>{ 'Name' => 'Acme' },
+                template.Id
+            );
+        }
+
+        System.assert(filled.size() > pdf.size(), 'The saved snapshot drives an incremental PDF update');
+        System.assert(
+            EncodingUtil.convertToHex(filled)
+                .toLowerCase()
+                .contains(EncodingUtil.convertToHex(Blob.valueOf('<f1_01>Acme</f1_01>')).toLowerCase()),
+            'Only the snapshot path updates the XFA datasets packet'
+        );
+    }
+
+    @IsTest
     static void fillsSnapshotWithSeparateWidgetsAndButtonAppearances() {
         DocGen_Template__c template = new DocGen_Template__c(
             Name = 'PDF Widget Snapshot Render Test',

@@ -53,10 +53,13 @@ global with sharing class DocGenChartCvReaper implements Schedulable { // NOPMD 
         // Signed-PDF upload slices a signer's browser never finalized (#576). Age only.
         String signUploadLike = 'docgen_sigupload_%';
 
-        // SYSTEM_MODE: these are package-internal render artifacts whose
-        // ContentDocumentLinks default to Visibility=InternalUsers, which USER_MODE
-        // reads silently drop (the #114 quirk) — a USER_MODE query here would report
-        // "nothing to clean up" while orphans piled up.
+        // Security review (Checkmarx task 492): system mode on purpose. These are package-internal
+        // render files created by other users (bulk runners, guest signers' upload slices) whose
+        // ContentDocumentLinks default to Visibility=InternalUsers, which USER_MODE reads silently
+        // drop (the #114 quirk, as in the v2.5.0 snapshot regression): a USER_MODE query here would
+        // report "nothing to clean up" while orphans piled up. The read is narrow: three fixed
+        // docgen_ title prefixes, older than ORPHAN_AGE_MINUTES, latest version only, Title and
+        // ContentDocumentId only, at most MAX_PER_RUN rows. A customer's own files never match.
         DocGenFlsGuard.assertAccessible(ContentVersion.sObjectType, new Set<String>{ 'Title', 'ContentDocumentId' });
         /* code-analyzer-suppress ApexFlsViolation */
         List<ContentVersion> orphans = [
@@ -89,17 +92,23 @@ global with sharing class DocGenChartCvReaper implements Schedulable { // NOPMD 
         }
         Set<Id> liveJobIds = new Set<Id>();
         if (!partJobIds.isEmpty()) {
-            DocGenFlsGuard.assertAccessible(DocGen_Job__c.sObjectType, new Set<String>{ 'Status__c' });
-            /* code-analyzer-suppress ApexFlsViolation */
-            for (DocGen_Job__c j : [
-                SELECT Id
-                FROM DocGen_Job__c
-                WHERE
-                    Id IN :partJobIds
-                    AND Status__c NOT IN ('Completed', 'Completed with Errors', 'Failed', 'Cancelled')
-                WITH SYSTEM_MODE
-            ]) {
-                liveJobIds.add(j.Id);
+            // USER_MODE: the scheduling Portwood admin can read DocGen_Job__c.Status__c. If the
+            // check cannot run (a scheduler without Portwood access), every part is treated as
+            // live and kept: a permission problem may only delete less, never a running merge's
+            // parts. Chart and upload-slice files are still reaped by age.
+            try {
+                for (DocGen_Job__c j : [
+                    SELECT Id
+                    FROM DocGen_Job__c
+                    WHERE
+                        Id IN :partJobIds
+                        AND Status__c NOT IN ('Completed', 'Completed with Errors', 'Failed', 'Cancelled')
+                    WITH USER_MODE
+                ]) {
+                    liveJobIds.add(j.Id);
+                }
+            } catch (Exception e) {
+                liveJobIds.addAll(partJobIds);
             }
         }
 

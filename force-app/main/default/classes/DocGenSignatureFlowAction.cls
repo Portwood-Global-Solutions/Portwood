@@ -285,13 +285,14 @@ global with sharing class DocGenSignatureFlowAction { // NOPMD AvoidGlobalModifi
             // INSIDE the try on purpose: template-not-found is a RUNTIME error,
             // which this contract returns to the Flow. The block further up is for
             // INPUT validation, which deliberately stops the Flow instead.
+            // USER_MODE: the Flow runner must be able to read the template it sends.
             List<DocGen_Template__c> tmplCheck = [
                 SELECT Id
                 FROM DocGen_Template__c
                 WHERE Id = :req.templateId
-                WITH SYSTEM_MODE
+                WITH USER_MODE
                 LIMIT 1
-            ]; // NOPMD ApexCRUDViolation - package-internal existence probe
+            ];
             if (tmplCheck.isEmpty()) {
                 throw new DocGenException(
                     'Template not found: ' +
@@ -331,18 +332,7 @@ global with sharing class DocGenSignatureFlowAction { // NOPMD AvoidGlobalModifi
             // Find the request ID
             if (!signerResults.isEmpty()) {
                 String firstEmail = (String) signerInputs[0].get('signerEmail');
-                // v2.0.1 — per-field FLS enforcement on SOQL reads (the "Apex SOQL
-                // USER_MODE Missing" finding category). DocGenFlsGuard.assertAccessible
-                // calls Schema.SObjectField.getDescribe().isAccessible() on every field
-                // the SELECT lists; throws DocGenException with the offending field name
-                // before any query runs. SYSTEM_MODE on the SOQL sidesteps the
-                // package-build @TestSetup FLS-propagation issue documented in
-                // DocGenFlsGuard.cls.
-                DocGenFlsGuard.assertAccessible(
-                    DocGen_Signer__c.sObjectType,
-                    new Set<String>{ 'Signature_Request__c', 'Signer_Email__c' }
-                );
-                /* code-analyzer-suppress ApexFlsViolation */
+                // USER_MODE: DocGen_User and DocGen_Admin can read every field used here.
                 List<DocGen_Signer__c> createdSigners = [
                     SELECT Signature_Request__c
                     FROM DocGen_Signer__c
@@ -350,10 +340,10 @@ global with sharing class DocGenSignatureFlowAction { // NOPMD AvoidGlobalModifi
                         Signer_Email__c = :firstEmail
                         AND Signature_Request__r.Template__c = :req.templateId
                         AND Signature_Request__r.Related_Record_Id__c = :req.relatedRecordId
-                    WITH SYSTEM_MODE
+                    WITH USER_MODE
                     ORDER BY CreatedDate DESC
                     LIMIT 1
-                ]; // NOPMD ApexCRUDViolation - package-internal
+                ];
                 if (!createdSigners.isEmpty()) {
                     r.signatureRequestId = createdSigners[0].Signature_Request__c;
                 }
@@ -369,18 +359,14 @@ global with sharing class DocGenSignatureFlowAction { // NOPMD AvoidGlobalModifi
 
             // Read email status
             if (r.signatureRequestId != null) {
-                DocGenFlsGuard.assertAccessible(
-                    DocGen_Signature_Request__c.sObjectType,
-                    new Set<String>{ 'Email_Status__c' }
-                );
-                /* code-analyzer-suppress ApexFlsViolation */
+                // USER_MODE: DocGen_User and DocGen_Admin can read Email_Status__c.
                 DocGen_Signature_Request__c reqRecord = [
                     SELECT Email_Status__c
                     FROM DocGen_Signature_Request__c
                     WHERE Id = :r.signatureRequestId
-                    WITH SYSTEM_MODE
+                    WITH USER_MODE
                     LIMIT 1
-                ]; // NOPMD
+                ];
                 r.emailStatus = reqRecord.Email_Status__c;
             }
 

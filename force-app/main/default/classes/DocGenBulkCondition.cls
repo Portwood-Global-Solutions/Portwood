@@ -86,6 +86,8 @@ public with sharing class DocGenBulkCondition {
             return false;
         }
         String unquoted = QUOTED_LITERAL.matcher(condition).replaceAll('\'\'');
+        // Security review: false positive (Checkmarx task 436, SOQL injection). The regex only detects a
+        // sub-select so the filter takes the stricter validate()/combine() path; no SOQL is built here.
         return SUB_SELECT.matcher(unquoted).find();
     }
 
@@ -158,7 +160,9 @@ public with sharing class DocGenBulkCondition {
         }
     }
 
-    private class Parser {
+    // Inherited sharing: inner classes do not take the outer class's sharing keyword. The
+    // parser runs no SOQL or DML (only Schema describes), so it follows the caller.
+    private inherited sharing class Parser {
         private final Map<String, SObjectType> objects;
         private final String source;
         private Integer position = 0;

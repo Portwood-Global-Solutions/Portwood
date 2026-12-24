@@ -3524,6 +3524,182 @@ private class DocGenSignatureTests {
         System.assertEquals(null, unsignedSigner.Secure_Token__c);
     }
 
+    // Checkmarx 567-569: revocation emails run only as the internal sender, so their reads use
+    // USER_MODE. A Portwood user revoking their own request still finds the unsigned signers:
+    // with no Org-Wide Email Address the send stops at the address check and records why. The
+    // document title comes from a file the sender can see; another user's file reads "Document".
+    @isTest
+    static void revokeEmailsReadInUserModeAsPortwoodUser() {
+        setSignatureOwa(null);
+        User sender = portwoodUser('dgsrvk', 'DocGen_User');
+        ContentVersion adminFile = new ContentVersion(
+            Title = 'Admin Only Contract',
+            PathOnClient = 'admin.pdf',
+            VersionData = Blob.valueOf('%PDF-1.4 admin')
+        );
+        Database.insert(adminFile, AccessLevel.USER_MODE);
+
+        Id requestId;
+        String ownTitle;
+        String hiddenTitle;
+        String junkTitle;
+        Test.startTest();
+        System.runAs(sender) {
+            ContentVersion ownFile = new ContentVersion(
+                Title = 'Revoked Contract',
+                PathOnClient = 'contract.pdf',
+                VersionData = Blob.valueOf('%PDF-1.4 sender')
+            );
+            Database.insert(ownFile, AccessLevel.USER_MODE);
+            DocGen_Signature_Request__c req = new DocGen_Signature_Request__c(
+                Status__c = 'Sent',
+                Source_Document_Id__c = ownFile.Id
+            );
+            Database.insert(req, AccessLevel.USER_MODE);
+            requestId = req.Id;
+            Database.insert(
+                new List<DocGen_Signer__c>{
+                    revokeSigner(requestId, 'Pending Signer', 'Pending'),
+                    revokeSigner(requestId, 'Signed Signer', 'Signed')
+                },
+                AccessLevel.USER_MODE
+            );
+
+            DocGenSignatureEmailService.sendSignerRevokedEmails(requestId);
+            ownTitle = DocGenSignatureEmailService.getDocumentTitle(ownFile.Id);
+            hiddenTitle = DocGenSignatureEmailService.getDocumentTitle(adminFile.Id);
+            junkTitle = DocGenSignatureEmailService.getDocumentTitle('not-an-id');
+        }
+        Test.stopTest();
+
+        DocGen_Signature_Request__c after = [
+            SELECT Email_Status__c
+            FROM DocGen_Signature_Request__c
+            WHERE Id = :requestId
+            WITH USER_MODE
+        ];
+        System.assert(
+            after.Email_Status__c != null && after.Email_Status__c.startsWith('Revocation emails not sent'),
+            'the USER_MODE read found the unsigned signer: ' + after.Email_Status__c
+        );
+        System.assertEquals('Revoked Contract', ownTitle, 'the sender sees their own file');
+        System.assertEquals('Document', hiddenTitle, 'a file the sender cannot see reads as Document');
+        System.assertEquals('Document', junkTitle, 'a value that is not an Id reads as Document');
+    }
+
+    // Checkmarx 566, 570-572: signer completion emails run in the guest signer's transaction.
+    // Called through a with sharing class (the strictest caller), the guest still finds the
+    // signed signers, records the outcome and sends, because RequestStore reads past sharing;
+    // the guest's own USER_MODE read of the request finds nothing. Orgs without a Site have no
+    // guest user, so the test then runs as the test user; orgs without an Org-Wide Email
+    // Address check only the recorded outcome.
+    @isTest
+    static void guestCompletionEmailsReadRequestThroughRequestStore() {
+        setSignatureOwa(null);
+        DocGen_Signer__c signer = getTestSigner();
+        Database.update(new DocGen_Signer__c(Id = signer.Id, Status__c = 'Signed'), AccessLevel.USER_MODE);
+        Id requestId = signer.Signature_Request__c;
+        DocGen_Template__c tmpl = [SELECT Id FROM DocGen_Template__c WITH USER_MODE LIMIT 1];
+        Database.update(new DocGen_Signature_Request__c(Id = requestId, Template__c = tmpl.Id), AccessLevel.USER_MODE);
+        List<User> guests = [SELECT Id FROM User WHERE UserType = 'Guest' AND IsActive = TRUE WITH USER_MODE LIMIT 1];
+        User runner = guests.isEmpty() ? new User(Id = UserInfo.getUserId()) : guests[0];
+        List<OrgWideEmailAddress> owas = [SELECT Id FROM OrgWideEmailAddress WITH USER_MODE LIMIT 1];
+
+        Integer visibleToRunner;
+        Integer emailsSent = 0;
+        Test.startTest();
+        System.runAs(runner) {
+            new WithSharingCaller().completeSigning(requestId);
+            visibleToRunner = requestsVisibleInUserMode(requestId);
+        }
+        DocGen_Signature_Request__c afterNoOwa = [
+            SELECT Email_Status__c
+            FROM DocGen_Signature_Request__c
+            WHERE Id = :requestId
+            WITH USER_MODE
+        ];
+        if (!owas.isEmpty()) {
+            setSignatureOwa(owas[0].Id);
+            System.runAs(runner) {
+                Integer before = Limits.getEmailInvocations();
+                new WithSharingCaller().completeSigning(requestId);
+                emailsSent = Limits.getEmailInvocations() - before;
+            }
+        }
+        Test.stopTest();
+
+        System.assert(
+            afterNoOwa.Email_Status__c != null &&
+            afterNoOwa.Email_Status__c.startsWith('Signer completion emails not sent'),
+            'the guest found the signed signer and recorded the outcome: ' + afterNoOwa.Email_Status__c
+        );
+        if (!owas.isEmpty()) {
+            System.assertEquals(1, emailsSent, 'the guest sends the completion email');
+        }
+        if (!guests.isEmpty()) {
+            System.assertEquals(0, visibleToRunner, 'the guest cannot see the request in USER_MODE');
+        }
+    }
+
+    private with sharing class WithSharingCaller {
+        void completeSigning(Id requestId) {
+            DocGenSignatureEmailService.sendSignerCompletionEmails(requestId);
+        }
+    }
+
+    private static Integer requestsVisibleInUserMode(Id requestId) {
+        try {
+            return [SELECT COUNT() FROM DocGen_Signature_Request__c WHERE Id = :requestId WITH USER_MODE];
+        } catch (QueryException e) {
+            return 0; // no field or object access: nothing visible
+        } catch (System.SecurityException e) {
+            return 0;
+        }
+    }
+
+    private static void setSignatureOwa(Id owaId) {
+        DocGen_Settings__c settings = DocGen_Settings__c.getOrgDefaults();
+        settings.Signature_OWA_Id__c = owaId;
+        Database.upsert(settings, true, AccessLevel.USER_MODE);
+    }
+
+    private static DocGen_Signer__c revokeSigner(Id requestId, String name, String status) {
+        return new DocGen_Signer__c(
+            Signature_Request__c = requestId,
+            Signer_Name__c = name,
+            Signer_Email__c = name.deleteWhitespace().toLowerCase() + '@example.com',
+            Role_Name__c = 'Buyer',
+            Status__c = status
+        );
+    }
+
+    private static User portwoodUser(String alias, String permissionSetName) {
+        User u;
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            Profile std = [SELECT Id FROM Profile WHERE Name = 'Standard User' WITH USER_MODE LIMIT 1];
+            String uniq = alias + String.valueOf(Datetime.now().getTime());
+            u = new User(
+                Alias = alias,
+                Email = uniq + '@example.com',
+                EmailEncodingKey = 'UTF-8',
+                LastName = 'SignatureEmailUser',
+                LanguageLocaleKey = 'en_US',
+                LocaleSidKey = 'en_US',
+                ProfileId = std.Id,
+                TimeZoneSidKey = 'America/Los_Angeles',
+                Username = uniq + '@example.com.portwood'
+            );
+            Database.insert(u, AccessLevel.SYSTEM_MODE);
+            List<String> names = new List<String>{ permissionSetName, 'portwoodglobal__' + permissionSetName };
+            PermissionSet ps = [SELECT Id FROM PermissionSet WHERE Name IN :names WITH USER_MODE LIMIT 1];
+            Database.insert(
+                new PermissionSetAssignment(AssigneeId = u.Id, PermissionSetId = ps.Id),
+                AccessLevel.SYSTEM_MODE
+            );
+        }
+        return u;
+    }
+
     @isTest
     static void testGetTemplateSignatureRoles_noActiveVersion() {
         DocGen_Template__c tmpl = new DocGen_Template__c(Name = 'NoVersion Tmpl', Base_Object_API__c = 'Account');

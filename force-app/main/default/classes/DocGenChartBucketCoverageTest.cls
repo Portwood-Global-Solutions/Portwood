@@ -38,7 +38,7 @@ private class DocGenChartBucketCoverageTest {
 
     @IsTest
     static void tryCountFallbackReturnsMinusOneWhenBudgetExhausted() {
-        Account acct = [SELECT Id FROM Account LIMIT 1];
+        Account acct = [SELECT Id FROM Account WITH USER_MODE LIMIT 1];
         Map<String, Object> data = new Map<String, Object>{ 'Id' => acct.Id };
         Integer saved = DocGenChartBucketResolver.chartSoqlBudget;
         try {
@@ -51,14 +51,14 @@ private class DocGenChartBucketCoverageTest {
 
     @IsTest
     static void tryCountFallbackReturnsMinusOneOnUnknownRelationship() {
-        Account acct = [SELECT Id FROM Account LIMIT 1];
+        Account acct = [SELECT Id FROM Account WITH USER_MODE LIMIT 1];
         Map<String, Object> data = new Map<String, Object>{ 'Id' => acct.Id };
         System.assertEquals(-1, DocGenChartBucketResolver.tryCountFallback(data, 'NonExistent__r'));
     }
 
     @IsTest
     static void tryCountFallbackSucceedsForRealRelationship() {
-        Account acct = [SELECT Id FROM Account LIMIT 1];
+        Account acct = [SELECT Id FROM Account WITH USER_MODE LIMIT 1];
         insert new Contact(LastName = 'CBCov1', AccountId = acct.Id);
         insert new Contact(LastName = 'CBCov2', AccountId = acct.Id);
         Map<String, Object> data = new Map<String, Object>{ 'Id' => acct.Id };
@@ -190,7 +190,7 @@ private class DocGenChartBucketCoverageTest {
         // Force SOQL fallback by NOT pre-loading the Contacts relationship,
         // and use split=; modifier. Contacts have a multi-select-like value
         // composed in Department to exercise splitMultiSelect on aggregate rows.
-        Account acct = [SELECT Id FROM Account LIMIT 1];
+        Account acct = [SELECT Id FROM Account WITH USER_MODE LIMIT 1];
         insert new List<Contact>{
             new Contact(LastName = 'A', AccountId = acct.Id, Department = 'Sales;Eng'),
             new Contact(LastName = 'B', AccountId = acct.Id, Department = 'Sales'),
@@ -212,7 +212,7 @@ private class DocGenChartBucketCoverageTest {
 
     @IsTest
     static void pivotColSortPlacesNamedValuesFirst() {
-        Account acct = [SELECT Id FROM Account LIMIT 1];
+        Account acct = [SELECT Id FROM Account WITH USER_MODE LIMIT 1];
         insert new List<Contact>{
             new Contact(LastName = 'A', AccountId = acct.Id, Department = 'Sales', Title = 'Mgr'),
             new Contact(LastName = 'B', AccountId = acct.Id, Department = 'Eng', Title = 'Mgr'),

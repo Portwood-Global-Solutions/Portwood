@@ -288,9 +288,10 @@ public with sharing class DocGenGiantQueryStitchJob implements Database.Batchabl
         } catch (Exception e) {
             try {
                 DocGen_Job__c failJob = new DocGen_Job__c(Id = jobId, Status__c = 'Failed');
-                // CxSAST: FLS enforced by Portwood permission sets; package-internal custom objects
                 failJob.Label__c = ('Stitch finish error: ' + e.getMessage()).left(255);
-                update failJob; // NOPMD ApexCRUDViolation — package-internal; CRUD controlled by permission sets
+                // USER_MODE: the batch runs as the user who started the job, and DocGen_Admin and
+                // DocGen_User can edit Status__c and Label__c. A refused update is caught below.
+                Database.update(failJob, AccessLevel.USER_MODE);
             } catch (Exception updateErr) {
                 String noop = updateErr.getMessage(); // NOPMD UnusedLocalVariable
             }
@@ -321,6 +322,8 @@ public with sharing class DocGenGiantQueryStitchJob implements Database.Batchabl
             }
             if (!cdls.isEmpty()) {
                 SObjectAccessDecision cdlDec = Security.stripInaccessible(AccessType.CREATABLE, cdls);
+                // Security review: false positive (Checkmarx task 561, DML in loop). This one insert runs
+                // once per job, after the loops in finish(); the loop above only builds the list.
                 insert cdlDec.getRecords();
             }
         } catch (Exception e) {

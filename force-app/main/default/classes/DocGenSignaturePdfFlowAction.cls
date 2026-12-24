@@ -169,20 +169,16 @@ global with sharing class DocGenSignaturePdfFlowAction { // NOPMD AvoidGlobalMod
 
             // Resolve the created request Id from the first signer (works for both paths).
             if (!signerResults.isEmpty() && signerResults[0].signerId != null) {
-                // v2.0.1 — per-field FLS enforcement on SOQL reads. SYSTEM_MODE sidesteps
-                // the package-build @TestSetup FLS-propagation issue (see DocGenFlsGuard.cls).
-                DocGenFlsGuard.assertAccessible(
-                    DocGen_Signer__c.sObjectType,
-                    new Set<String>{ 'Signature_Request__c' }
-                );
-                /* code-analyzer-suppress ApexFlsViolation */
+                // User mode: DocGen_User and DocGen_Admin grant read on DocGen_Signer__c
+                // (Signature_Request__c is master-detail), and the sender owns the request
+                // it just created, so its signers are visible.
                 List<DocGen_Signer__c> createdSigners = [
                     SELECT Signature_Request__c
                     FROM DocGen_Signer__c
                     WHERE Id = :signerResults[0].signerId
-                    WITH SYSTEM_MODE
+                    WITH USER_MODE
                     LIMIT 1
-                ]; // NOPMD ApexCRUDViolation - package-internal
+                ];
                 if (!createdSigners.isEmpty()) {
                     r.signatureRequestId = createdSigners[0].Signature_Request__c;
                 }

@@ -1,6 +1,20 @@
-public without sharing class DocGenErrorLogger { // NOPMD AvoidPublicWithoutSharing — logging must survive caller sharing/FLS failures
+// Inherited sharing: the logger only inserts its own rows and never queries, updates or deletes,
+// so sharing does not change what it can do. It takes the caller's mode.
+public inherited sharing class DocGenErrorLogger {
     @TestVisible
     private static Boolean forceFailureForTest = false;
+
+    /**
+     * log() writes one row per call. A loop that logs on every pass could reach the
+     * 150-DML limit, and a LimitException cannot be caught here, so logging would break
+     * the operation it records. After MAX_IMMEDIATE rows in a transaction, or when fewer
+     * than dmlHeadroom DML statements are left, log() adds the entry to the warn() buffer
+     * instead; the next flush() writes it with an occurrence count.
+     */
+    private static final Integer MAX_IMMEDIATE = 20;
+    @TestVisible
+    private static Integer dmlHeadroom = 10;
+    private static Integer immediateCount = 0;
 
     public class Entry {
         public String severity = 'Error';
@@ -44,14 +58,6 @@ public without sharing class DocGenErrorLogger { // NOPMD AvoidPublicWithoutShar
      */
     public static void warn(String context, String operation, String message, Id templateId, String recordId) {
         try {
-            String key = context + '|' + operation + '|' + message;
-            if (bufferedCounts.containsKey(key)) {
-                bufferedCounts.put(key, bufferedCounts.get(key) + 1);
-                return;
-            }
-            if (buffered.size() >= MAX_BUFFERED) {
-                return; // a pathological template must not turn into unbounded logging
-            }
             Entry e = new Entry();
             e.severity = 'Warning';
             e.context = context;
@@ -59,12 +65,25 @@ public without sharing class DocGenErrorLogger { // NOPMD AvoidPublicWithoutShar
             e.message = message;
             e.templateId = templateId;
             e.recordId = recordId;
-            buffered.put(key, e);
-            bufferedCounts.put(key, 1);
+            buffer(e);
         } catch (Exception ignored) {
             // Diagnostics must never be able to break the thing they observe.
             String noop = ignored.getMessage(); // NOPMD UnusedLocalVariable
         }
+    }
+
+    /** Add an entry to the buffer, de-duplicated by severity, context, operation and message. */
+    private static void buffer(Entry e) {
+        String key = e.severity + '|' + e.context + '|' + e.operation + '|' + messageOf(e);
+        if (bufferedCounts.containsKey(key)) {
+            bufferedCounts.put(key, bufferedCounts.get(key) + 1);
+            return;
+        }
+        if (buffered.size() >= MAX_BUFFERED) {
+            return; // a pathological template must not turn into unbounded logging
+        }
+        buffered.put(key, e);
+        bufferedCounts.put(key, 1);
     }
 
     public static void warn(String context, String operation, String message) {
@@ -84,14 +103,20 @@ public without sharing class DocGenErrorLogger { // NOPMD AvoidPublicWithoutShar
                 if (n != null && n > 1) {
                     // The count is the useful part: "1 image failed" and "every
                     // image failed" are different problems with the same message.
-                    e.additionalInfo = 'occurrences=' + n;
+                    String counted = 'occurrences=' + n;
+                    e.additionalInfo = String.isBlank(e.additionalInfo) ? counted : e.additionalInfo + '\n' + counted;
                 }
                 rows.add(buildRow(e));
             }
             buffered = new Map<String, Entry>();
             bufferedCounts = new Map<String, Integer>();
+            // Security review (Checkmarx tasks 515, 516): system-mode insert on purpose. Log rows are
+            // written for users who cannot create DocGen_Error_Log__c (DocGen_User, guest signers, Flows,
+            // jobs), and its fields are read-only for everyone, so USER_MODE would silently drop every
+            // log. buildRow sets a fixed field list from truncated values. Not DML in a loop: the whole
+            // buffer goes in this one insert after the loop, and the buffer is then empty.
             /* code-analyzer-suppress ApexFlsViolation */
-            Database.insert(rows, false); // internal diagnostics; partial success is fine
+            Database.insert(rows, false, AccessLevel.SYSTEM_MODE); // partial success is fine
         } catch (Exception ignored) {
             String noop = ignored.getMessage(); // NOPMD UnusedLocalVariable
         }
@@ -141,9 +166,20 @@ public without sharing class DocGenErrorLogger { // NOPMD AvoidPublicWithoutShar
             if (entry == null) {
                 return;
             }
-
+            if (
+                immediateCount >= MAX_IMMEDIATE ||
+                Limits.getLimitDmlStatements() - Limits.getDmlStatements() <= dmlHeadroom
+            ) {
+                buffer(entry);
+                return;
+            }
+            immediateCount++;
+            // Security review (Checkmarx tasks 515, 517): system-mode insert on purpose, for the same
+            // reason as flush(): most callers cannot create log rows, so USER_MODE would lose them.
+            // One row per error is by design, but the cap above means a loop that logs can never
+            // use more than MAX_IMMEDIATE DML statements or reach the DML limit.
             /* code-analyzer-suppress ApexFlsViolation */
-            Database.insert(buildRow(entry), false); // internal diagnostics; never require caller create-FLS on log fields
+            Database.insert(buildRow(entry), false, AccessLevel.SYSTEM_MODE);
         } catch (Exception ignored) {
             String noop = ignored.getMessage(); // NOPMD UnusedLocalVariable
         }
@@ -152,7 +188,7 @@ public without sharing class DocGenErrorLogger { // NOPMD AvoidPublicWithoutShar
     /** One place that maps an Entry onto the object, shared by log() and flush(). */
     private static DocGen_Error_Log__c buildRow(Entry entry) {
         Exception cause = entry.cause;
-        String message = String.isNotBlank(entry.message) ? entry.message : cause == null ? null : cause.getMessage();
+        String message = messageOf(entry);
         return new DocGen_Error_Log__c(
             Severity__c = normalizeSeverity(entry.severity),
             Context__c = truncate(entry.context, 255),
@@ -167,6 +203,13 @@ public without sharing class DocGenErrorLogger { // NOPMD AvoidPublicWithoutShar
             Job_Id__c = truncate(idToString(entry.jobId), 18),
             Flow_Interview_Guid__c = truncate(entry.flowInterviewGuid, 255)
         );
+    }
+
+    private static String messageOf(Entry entry) {
+        if (String.isNotBlank(entry.message)) {
+            return entry.message;
+        }
+        return entry.cause == null ? null : entry.cause.getMessage();
     }
 
     private static String normalizeSeverity(String value) {

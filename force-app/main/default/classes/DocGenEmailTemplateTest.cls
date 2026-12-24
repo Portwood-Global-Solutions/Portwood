@@ -123,11 +123,15 @@ private class DocGenEmailTemplateTest {
         Id recId = DocGenEmailTemplateController.saveTemplate(data);
         Test.stopTest();
 
-        DocGen_Email_Template__c saved = [
-            SELECT Logo_Url__c, Logo_Url_Extended__c
-            FROM DocGen_Email_Template__c
-            WHERE Id = :recId
-        ];
+        DocGen_Email_Template__c saved;
+        System.runAs(portwoodAdmin('dgetlng')) {
+            saved = [
+                SELECT Logo_Url__c, Logo_Url_Extended__c
+                FROM DocGen_Email_Template__c
+                WHERE Id = :recId
+                WITH USER_MODE
+            ];
+        }
         System.assertEquals(longUrl, saved.Logo_Url_Extended__c, 'Long URL stored in the extended field');
         System.assertEquals(null, saved.Logo_Url__c, 'Over-255 URL must not touch the capped legacy field');
 
@@ -154,11 +158,15 @@ private class DocGenEmailTemplateTest {
             'logoUrl' => 'https://example.com/logo.png'
         };
         Id recId = DocGenEmailTemplateController.saveTemplate(data);
-        DocGen_Email_Template__c saved = [
-            SELECT Logo_Url__c, Logo_Url_Extended__c
-            FROM DocGen_Email_Template__c
-            WHERE Id = :recId
-        ];
+        DocGen_Email_Template__c saved;
+        System.runAs(portwoodAdmin('dgetsht')) {
+            saved = [
+                SELECT Logo_Url__c, Logo_Url_Extended__c
+                FROM DocGen_Email_Template__c
+                WHERE Id = :recId
+                WITH USER_MODE
+            ];
+        }
         System.assertEquals('https://example.com/logo.png', saved.Logo_Url_Extended__c);
         System.assertEquals(
             'https://example.com/logo.png',
@@ -475,7 +483,10 @@ private class DocGenEmailTemplateTest {
         Id sameId = DocGenEmailTemplateController.saveTemplate(data);
         Test.stopTest();
         System.assertEquals(newId, sameId, 'upsert keeps the same record');
-        DocGen_Email_Template__c rec = [SELECT Subject__c FROM DocGen_Email_Template__c WHERE Id = :newId];
+        DocGen_Email_Template__c rec;
+        System.runAs(portwoodAdmin('dgetrld')) {
+            rec = [SELECT Subject__c FROM DocGen_Email_Template__c WHERE Id = :newId WITH USER_MODE];
+        }
         System.assertEquals('Updated subject', rec.Subject__c);
     }
 
@@ -818,6 +829,102 @@ private class DocGenEmailTemplateTest {
     private static User getGuestUser() {
         List<User> guests = [SELECT Id FROM User WHERE UserType = 'Guest' AND IsActive = TRUE LIMIT 1];
         return guests.isEmpty() ? null : guests[0];
+    }
+
+    /**
+     * A Standard User holding DocGen_Admin. In the namespaced package build the default test
+     * user has no access to newer fields (Logo_Url_Extended__c), so USER_MODE re-reads run as this user.
+     */
+    private static User portwoodAdmin(String alias) {
+        User u;
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            Profile std = [SELECT Id FROM Profile WHERE Name = 'Standard User' WITH USER_MODE LIMIT 1];
+            String uniq = alias + System.currentTimeMillis();
+            u = new User(
+                Alias = alias,
+                Email = uniq + '@example.com',
+                EmailEncodingKey = 'UTF-8',
+                LastName = 'EmailTemplateAdmin',
+                LanguageLocaleKey = 'en_US',
+                LocaleSidKey = 'en_US',
+                ProfileId = std.Id,
+                TimeZoneSidKey = 'America/Los_Angeles',
+                Username = uniq + '@example.com.portwood'
+            );
+            Database.insert(u, AccessLevel.SYSTEM_MODE);
+            List<String> names = new List<String>{ 'DocGen_Admin', 'portwoodglobal__DocGen_Admin' };
+            PermissionSet ps = [SELECT Id FROM PermissionSet WHERE Name IN :names WITH USER_MODE LIMIT 1];
+            Database.insert(
+                new PermissionSetAssignment(AssigneeId = u.Id, PermissionSetId = ps.Id),
+                AccessLevel.SYSTEM_MODE
+            );
+        }
+        return u;
+    }
+
+    // Checkmarx task 510: the logo asset read stays system mode. The guest signer has no
+    // DocGen_Asset__c access at all, yet a PIN email sent in the guest's transaction still
+    // carries the logo from its asset key. Orgs without a Site render as the test user.
+    @IsTest
+    static void logoAssetKey_resolvesInGuestContext() {
+        DocGen_Asset__c asset = new DocGen_Asset__c(Name = 'Guest Brand Logo', Asset_Key__c = 'guest-logo');
+        Database.insert(asset, AccessLevel.SYSTEM_MODE);
+        Database.insert(
+            new ContentVersion(
+                Title = 'guest-logo',
+                PathOnClient = 'guest-logo.png',
+                VersionData = Blob.valueOf('logo bytes'),
+                FirstPublishLocationId = asset.Id
+            ),
+            AccessLevel.SYSTEM_MODE
+        );
+        String publicUrl;
+        try {
+            publicUrl = DocGenEmailTemplateController.resolveAssetPublicUrl(asset.Id);
+        } catch (AuraHandledException e) {
+            System.assert(true, 'org without Content Deliveries: resolution covered elsewhere');
+            return;
+        }
+        Database.insert(
+            new DocGen_Email_Template__c(
+                Name = 'Guest PIN with asset logo',
+                Type__c = DocGenEmailTemplateService.TYPE_PIN,
+                Subject__c = 'Your code',
+                Body_Html__c = '<p>{VerificationCode}</p>',
+                Logo_Asset_Key__c = 'guest-logo',
+                Is_Active__c = true
+            ),
+            AccessLevel.SYSTEM_MODE
+        );
+
+        User guest = getGuestUser();
+        User runner = guest == null ? new User(Id = UserInfo.getUserId()) : guest;
+        DocGenEmailTemplateService.RenderedEmail r;
+        Integer assetsVisibleInUserMode;
+        Test.startTest();
+        System.runAs(runner) {
+            DocGenEmailTemplateService.clearCache();
+            r = DocGenEmailTemplateService.render(
+                DocGenEmailTemplateService.TYPE_PIN,
+                sampleTokens(DocGenEmailTemplateService.TYPE_PIN)
+            );
+            try {
+                assetsVisibleInUserMode = [SELECT COUNT() FROM DocGen_Asset__c WHERE Id = :asset.Id WITH USER_MODE];
+            } catch (System.SecurityException e) {
+                assetsVisibleInUserMode = 0; // "Access to entity denied": no object access at all
+            } catch (QueryException e) {
+                assetsVisibleInUserMode = 0; // inaccessible field: nothing readable either
+            }
+        }
+        Test.stopTest();
+
+        System.assert(
+            r.htmlBody.contains(publicUrl.escapeHtml4()) || r.htmlBody.contains(publicUrl),
+            'the email carries the asset logo: ' + r.htmlBody.left(600)
+        );
+        if (guest != null) {
+            System.assertEquals(0, assetsVisibleInUserMode, 'the guest cannot read the asset in USER_MODE');
+        }
     }
 
     private static Map<String, String> sampleTokens(String type) {

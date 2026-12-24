@@ -40,6 +40,12 @@ public with sharing class DocGenJobCancel {
             DocGen_Job__c.SObjectType,
             new Set<String>{ 'OwnerId', 'CreatedById', 'Status__c' }
         );
+        // Security review: this read stays in system mode on purpose. Browser_Batch_Id__c is an
+        // internal field that no Portwood permission set grants: it holds the Apex batch id so
+        // a cancel can abort it. USER_MODE would fail the query for every user, owner and admin
+        // alike. The read loads only the job named by its id, and the result is used first to
+        // check the right to cancel (canCancelAsCurrentUser: the owner, the creator or an
+        // administrator); nothing from it reaches the caller before that check.
         /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Job__c> jobs = [
             SELECT OwnerId, CreatedById, Status__c, Parent_Record_Id__c, Browser_Batch_Id__c
@@ -68,8 +74,8 @@ public with sharing class DocGenJobCancel {
         DocGen_Job__c cancelled = new DocGen_Job__c(Id = jobId, Status__c = CANCELLED);
         DocGenFlsGuard.assertUpdateable(cancelled, new Set<String>{ 'Status__c' });
         // The caller's right to cancel was checked above: the job's owner, its creator, or an administrator.
-        /* code-analyzer-suppress ApexFlsViolation */
-        Database.update(cancelled, AccessLevel.SYSTEM_MODE);
+        // The update runs in user mode: DocGen_Admin and DocGen_User both grant edit on Status__c.
+        Database.update(cancelled, AccessLevel.USER_MODE);
 
         abortQuietly(job.Browser_Batch_Id__c);
         DocGenJobCleanup.start(jobId);

@@ -61,27 +61,19 @@ public with sharing class DocGenChartImageController {
             throw DocGenService.ahe('Template and record IDs are required.');
         }
 
-        // Template-metadata lookup in SYSTEM_MODE matches the rest of
-        // DocGenController (managed-package metadata; the FLS gate on the
-        // chart's TARGET object data lives downstream in
-        // DocGenDataRetriever.getRecordData and the bucket-resolver SOQL).
-        // v2.0.1 — per-field FLS enforcement on SOQL reads (the "Apex SOQL
-        // USER_MODE Missing" finding category). DocGenFlsGuard.assertAccessible
-        // calls Schema.SObjectField.getDescribe().isAccessible() on every field
-        // the SELECT lists; throws DocGenException with the offending field name
-        // before any query runs. SYSTEM_MODE on the SOQL sidesteps the
-        // package-build @TestSetup FLS-propagation issue documented in
-        // DocGenFlsGuard.cls.
+        // Template read in USER_MODE (Checkmarx 494): every caller is an internal Portwood user, who can
+        // read these fields. The guard gives a clear error naming the missing field. The FLS gate on the
+        // chart's TARGET object data lives downstream in DocGenDataRetriever.getRecordData and the
+        // bucket-resolver SOQL.
         DocGenFlsGuard.assertAccessible(
             DocGen_Template__c.sObjectType,
             new Set<String>{ 'Type__c', 'Base_Object_API__c', 'Query_Config__c' }
         );
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template__c> templates = [
             SELECT Id, Type__c, Base_Object_API__c, Query_Config__c
             FROM DocGen_Template__c
             WHERE Id = :templateId
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 1
         ];
         if (templates.isEmpty()) {
@@ -160,12 +152,11 @@ public with sharing class DocGenChartImageController {
             return false;
         }
         DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Type__c' });
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template__c> templates = [
             SELECT Id, Type__c
             FROM DocGen_Template__c
             WHERE Id = :templateId
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 1
         ];
         if (templates.isEmpty()) {
@@ -209,20 +200,18 @@ public with sharing class DocGenChartImageController {
             throw DocGenService.ahe('Template and record IDs are required.');
         }
 
-        // SYSTEM_MODE template-metadata lookup — matches prepareChartImages
-        // and the rest of DocGenController. The actual FLS gate on the
-        // chart's TARGET-object data lives downstream in
+        // USER_MODE template read, as in prepareChartImages: this runs as the user who started the batch.
+        // The FLS gate on the chart's TARGET-object data lives downstream in
         // DocGenDataRetriever.getRecordData and the bucket-resolver SOQL.
         DocGenFlsGuard.assertAccessible(
             DocGen_Template__c.sObjectType,
             new Set<String>{ 'Type__c', 'Base_Object_API__c', 'Query_Config__c' }
         );
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template__c> templates = [
             SELECT Id, Type__c, Base_Object_API__c, Query_Config__c
             FROM DocGen_Template__c
             WHERE Id = :templateId
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 1
         ];
         if (templates.isEmpty()) {
@@ -252,6 +241,10 @@ public with sharing class DocGenChartImageController {
             template.Query_Config__c
         );
 
+        // Every chart's file is built in the loop and saved with one insert after it (Checkmarx 501).
+        List<ContentVersion> files = new List<ContentVersion>();
+        List<String> signatures = new List<String>();
+        List<String> dimensions = new List<String>();
         for (ParsedChartTag tag : findTopLevelChartTags(body)) {
             // Mirror renderChartAsRequest's style normalization so cross-tab
             // styles still produce a Word-embeddable PNG (degrades to `bar`
@@ -289,9 +282,24 @@ public with sharing class DocGenChartImageController {
             }
 
             String signature = tagSignature(tag.relName, tag.fieldApi, tag.style, tag.options);
-            String base64Png = EncodingUtil.base64Encode(png);
-            Id cvId = uploadChartImage(recordId, signature, base64Png);
-            chartCvMap.put(signature, String.valueOf(cvId) + '|' + logicalW + 'x' + logicalH);
+            if (signatures.contains(signature)) {
+                // An identical tag (same relationship, field, style and options) draws the
+                // same image; the merge maps both tags to one file, so don't save a second.
+                continue;
+            }
+            files.add(chartImageFile(recordId, signature, png));
+            signatures.add(signature);
+            dimensions.add(logicalW + 'x' + logicalH);
+        }
+        if (files.isEmpty()) {
+            return chartCvMap;
+        }
+        // Security review (Checkmarx 501): one insert for all of this record's charts. The batches call
+        // this once per record by design: each record's charts are drawn from its own data and deleted in
+        // that record's finally (see deleteChartImages).
+        Database.insert(files, AccessLevel.USER_MODE);
+        for (Integer i = 0; i < files.size(); i++) {
+            chartCvMap.put(signatures[i], String.valueOf(files[i].Id) + '|' + dimensions[i]);
         }
         return chartCvMap;
     }
@@ -313,6 +321,15 @@ public with sharing class DocGenChartImageController {
         if (recordId == null || String.isBlank(signature) || String.isBlank(base64Png)) {
             throw DocGenService.ahe('Record ID, signature, and PNG data are required.');
         }
+        ContentVersion cv = chartImageFile(recordId, signature, EncodingUtil.base64Decode(base64Png));
+        // Package-internal transient chart CV — USER_MODE enforces calling user's
+        // ContentVersion insert access (standard object users can typically create).
+        Database.insert(cv, AccessLevel.USER_MODE);
+        return cv.Id;
+    }
+
+    // The unsaved transient chart file for one chart of one record.
+    private static ContentVersion chartImageFile(Id recordId, String signature, Blob png) {
         if (signature.length() > 24 || !signature.replaceAll('[^A-Za-z0-9]', '').equalsIgnoreCase(signature)) {
             // Defense in depth: signature is concatenated into the CV title, so
             // restrict it to alphanumerics to prevent SOQL LIKE pattern abuse
@@ -320,15 +337,11 @@ public with sharing class DocGenChartImageController {
             throw DocGenService.ahe('Invalid chart signature.');
         }
         String recordKey = String.valueOf(recordId).substring(0, 15);
-        ContentVersion cv = new ContentVersion(
+        return new ContentVersion(
             Title = CV_TITLE_PREFIX + recordKey + '_' + signature,
             PathOnClient = 'chart.png',
-            VersionData = EncodingUtil.base64Decode(base64Png)
+            VersionData = png
         );
-        // Package-internal transient chart CV — USER_MODE enforces calling user's
-        // ContentVersion insert access (standard object users can typically create).
-        Database.insert(cv, AccessLevel.USER_MODE);
-        return cv.Id;
     }
 
     /**
@@ -368,6 +381,9 @@ public with sharing class DocGenChartImageController {
             if (!docs.isEmpty()) {
                 // Cleanup of transient chart CVs the same caller just created —
                 // USER_MODE delete enforces calling user's ContentDocument access.
+                // Security review (Checkmarx 502): one delete for all the files passed in. The batches
+                // call this once per record, in that record's finally, on purpose: a failed record still
+                // cleans up and a long job never piles up chart files. DocGenChartCvReaper is the backstop.
                 Database.delete(docs, true, AccessLevel.USER_MODE);
             }
         }
@@ -431,12 +447,11 @@ public with sharing class DocGenChartImageController {
             DocGen_Template_Version__c.sObjectType,
             new Set<String>{ 'Template__c', 'Is_Active__c' }
         );
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template_Version__c> vs = [
             SELECT Id
             FROM DocGen_Template_Version__c
             WHERE Template__c = :templateId AND Is_Active__c = TRUE
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 1
         ];
         if (vs.isEmpty()) {
@@ -469,21 +484,18 @@ public with sharing class DocGenChartImageController {
             DocGen_Template_Version__c.sObjectType,
             new Set<String>{ 'Template__c', 'Is_Active__c' }
         );
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template_Version__c> vs = [
             SELECT Id
             FROM DocGen_Template_Version__c
             WHERE Template__c = :templateId AND Is_Active__c = TRUE
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 1
         ];
         if (vs.isEmpty()) {
             return null;
         }
         String xmlTitle = 'docgen_tmpl_xml_' + vs[0].Id + '_word__document.xml';
-        // SYSTEM_MODE on the pre-decomposed XML CV mirrors DocGenService:1306-1311:
-        // it's a package-internal artifact, and the user-mode template access
-        // check above is the gate that matters.
+        // The pre-decomposed XML file is read in USER_MODE: the user only scans template files they can see.
         /* code-analyzer-suppress ApexFlsViolation */
         List<ContentVersion> cvs = [
             SELECT VersionData
@@ -509,12 +521,11 @@ public with sharing class DocGenChartImageController {
             DocGen_Template_Version__c.sObjectType,
             new Set<String>{ 'Template__c', 'Is_Active__c', 'Content_Version_Id__c' }
         );
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template_Version__c> vs = [
             SELECT Id, Content_Version_Id__c
             FROM DocGen_Template_Version__c
             WHERE Template__c = :templateId AND Is_Active__c = TRUE
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 1
         ];
         if (vs.isEmpty() || String.isBlank(vs[0].Content_Version_Id__c)) {
@@ -813,12 +824,11 @@ public with sharing class DocGenChartImageController {
             DocGen_Template__c.sObjectType,
             new Set<String>{ 'Type__c', 'Base_Object_API__c' }
         );
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template__c> templates = [
             SELECT Id, Type__c, Base_Object_API__c
             FROM DocGen_Template__c
             WHERE Id = :templateId
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 1
         ];
         if (templates.isEmpty()) {

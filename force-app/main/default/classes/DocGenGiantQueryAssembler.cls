@@ -226,6 +226,7 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
      *     then wrap with @page margin boxes + header/footer/page counters via
      *     DocGenService.wrapHtmlForPdf.
      */
+    @TestVisible
     private String buildHtmlTemplate() {
         // Route HTML-type templates to their own path — simpler, no DOCX-specific
         // column-CSS extraction or <w:tblGrid> parsing.
@@ -276,16 +277,13 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
             return buildHtmlTemplateForHtmlType(headerHtml, footerHtml);
         }
 
-        DocGenFlsGuard.assertAccessible(
-            DocGen_Template_Version__c.sObjectType,
-            new Set<String>{ 'Template__c', 'Is_Active__c' }
-        );
-        /* code-analyzer-suppress ApexFlsViolation */
+        // USER_MODE: the job runs as the user who generated the document, and DocGen_User and
+        // DocGen_Admin can read template versions. The snapshot file below stays system mode.
         List<DocGen_Template_Version__c> vers = [
             SELECT Id
             FROM DocGen_Template_Version__c
             WHERE Template__c = :templateId AND Is_Active__c = TRUE
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 1
         ];
         String html = null;
@@ -646,14 +644,12 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
      */
     private String buildHeaderRowFromConfig() {
         try {
-            // CxSAST: USER_MODE not viable in managed package (namespace resolution breaks unqualified field names); CRUD/FLS enforced by permission sets
-            DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Query_Config__c' });
-            /* code-analyzer-suppress ApexFlsViolation */
+            // USER_MODE: DocGen_User and DocGen_Admin can read Query_Config__c.
             List<DocGen_Template__c> tpls = [
                 SELECT Query_Config__c
                 FROM DocGen_Template__c
                 WHERE Id = :templateId
-                WITH SYSTEM_MODE
+                WITH USER_MODE
                 LIMIT 1
             ];
             if (tpls.isEmpty() || String.isBlank(tpls[0].Query_Config__c)) {
@@ -741,13 +737,12 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
         // Expand before the guarded field resolver; missing legal content must fail loudly.
         html = DocGenSnippetService.expand(html);
         try {
-            DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Base_Object_API__c' });
-            /* code-analyzer-suppress ApexFlsViolation */
+            // USER_MODE: Base_Object_API__c is a required field, readable by anyone who can read templates.
             List<DocGen_Template__c> tpls = [
                 SELECT Base_Object_API__c
                 FROM DocGen_Template__c
                 WHERE Id = :templateId
-                WITH SYSTEM_MODE
+                WITH USER_MODE
                 LIMIT 1
             ];
             if (tpls.isEmpty()) {
@@ -1252,13 +1247,12 @@ public with sharing class DocGenGiantQueryAssembler implements Queueable {
 
         if (String.isBlank(childObj) || String.isBlank(lookupFld)) {
             try {
-                DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Query_Config__c' });
-                /* code-analyzer-suppress ApexFlsViolation */
+                // USER_MODE: DocGen_User and DocGen_Admin can read Query_Config__c.
                 List<DocGen_Template__c> tpls = [
                     SELECT Query_Config__c
                     FROM DocGen_Template__c
                     WHERE Id = :templateId
-                    WITH SYSTEM_MODE
+                    WITH USER_MODE
                     LIMIT 1
                 ];
                 if (tpls.isEmpty() || String.isBlank(tpls[0].Query_Config__c)) {

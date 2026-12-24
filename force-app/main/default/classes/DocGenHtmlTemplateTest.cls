@@ -2,6 +2,7 @@
 private class DocGenHtmlTemplateTest {
     @TestSetup
     static void setup() {
+        TestDataFactory.assignAdminPermissionSet();
         insert new Account(Name = 'HTMLTpl Test Co', Industry = 'Technology');
     }
 
@@ -925,12 +926,13 @@ private class DocGenHtmlTemplateTest {
             SELECT Id, VersionData
             FROM ContentVersion
             WHERE Title = :('docgen_giant_' + jobId + '_final')
+            WITH USER_MODE
             LIMIT 1
         ];
         System.assertEquals(1, finalPdf.size(), 'Final giant-query PDF CV should exist');
         System.assert(finalPdf[0].VersionData.size() > 100, 'Final PDF should be non-trivial');
 
-        DocGen_Job__c job = [SELECT Status__c, Success_Count__c FROM DocGen_Job__c WHERE Id = :jobId];
+        DocGen_Job__c job = [SELECT Status__c, Success_Count__c FROM DocGen_Job__c WHERE Id = :jobId WITH USER_MODE];
         System.assertEquals('Completed', job.Status__c, 'Job should be Completed; got ' + job.Status__c);
     }
 
@@ -1250,7 +1252,7 @@ private class DocGenHtmlTemplateTest {
     // merge, renders through the real pipeline, and never touches versions.
     @IsTest
     static void previewDraftPdfRendersDraftHtmlNotSavedBody() {
-        Account acct = [SELECT Id FROM Account LIMIT 1];
+        Account acct = [SELECT Id FROM Account WITH USER_MODE LIMIT 1];
         Id tmplId = createHtmlTemplate(null, null, '<html><body><p>SAVED BODY {Name}</p></body></html>');
 
         Test.startTest();
@@ -1282,7 +1284,7 @@ private class DocGenHtmlTemplateTest {
 
     @IsTest
     static void previewDraftPdfDataReturnsBase64WithoutPersisting() {
-        Account acct = [SELECT Id FROM Account LIMIT 1];
+        Account acct = [SELECT Id FROM Account WITH USER_MODE LIMIT 1];
         Id tmplId = createHtmlTemplate(null, null, '<html><body><p>{Name}</p></body></html>');
         Map<String, Object> res = DocGenController.previewDraftPdfData(
             tmplId,

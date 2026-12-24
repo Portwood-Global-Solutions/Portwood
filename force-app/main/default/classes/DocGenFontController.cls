@@ -57,14 +57,14 @@ public with sharing class DocGenFontController {
         try {
             if (face.Id == null) {
                 DocGenFlsGuard.assertCreateable(face, FIELDS);
-                // Explicit per-field create guard above covers every registry field, including Name.
-                /* code-analyzer-suppress ApexFlsViolation */
-                Database.insert(face, AccessLevel.SYSTEM_MODE);
+                // Security review (Checkmarx 540): one font row per font. The only loop that repeats this is
+                // the ZIP import (see the note above the loop in inspectUploadedFontArchive).
+                Database.insert(face, AccessLevel.USER_MODE);
             } else {
                 DocGenFlsGuard.assertUpdateable(face, FIELDS);
-                // Explicit per-field update guard above covers the loaded record and changes.
-                /* code-analyzer-suppress ApexFlsViolation */
-                Database.update(face, AccessLevel.SYSTEM_MODE);
+                // Security review (Checkmarx 541): updates one font row. The ZIP import loop reaches this only
+                // for a font that is already registered (see inspectUploadedFontArchive).
+                Database.update(face, AccessLevel.USER_MODE);
             }
         } finally {
             authorizedMutation = false;
@@ -75,7 +75,6 @@ public with sharing class DocGenFontController {
         DocGenFlsGuard.assertAccessible(DocGen_Font_Face__c.sObjectType, FIELDS);
         DocGenFlsGuard.assertAccessible(DocGen_Asset__c.sObjectType, new Set<String>{ 'Is_Active__c', 'Asset_Key__c' });
         List<Map<String, Object>> out = new List<Map<String, Object>>();
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Font_Face__c> faces = [
             SELECT
                 Id,
@@ -89,7 +88,7 @@ public with sharing class DocGenFontController {
                 Asset__r.Is_Active__c,
                 Asset__r.Asset_Key__c
             FROM DocGen_Font_Face__c
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             ORDER BY Name, CreatedDate DESC
             LIMIT 200
         ];
@@ -110,7 +109,6 @@ public with sharing class DocGenFontController {
                 'PreferencesAllowOriginalDownload'
             }
         );
-        /* code-analyzer-suppress ApexFlsViolation */
         for (ContentDistribution delivery : [
             SELECT Name, ContentVersionId, ContentDownloadUrl
             FROM ContentDistribution
@@ -119,7 +117,7 @@ public with sharing class DocGenFontController {
                 AND Name IN :names
                 AND PreferencesLinkLatestVersion = FALSE
                 AND PreferencesAllowOriginalDownload = TRUE
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 200
         ]) {
             String url = delivery.ContentDownloadUrl;
@@ -283,7 +281,6 @@ public with sharing class DocGenFontController {
             new Set<String>{ 'Title', 'PathOnClient', 'ContentDocumentId', 'CreatedById', 'ContentSize', 'IsLatest' }
         );
         // Uploads have no record-id and remain private to their uploader until registration.
-        /* code-analyzer-suppress ApexFlsViolation */
         List<ContentVersion> files = [
             SELECT Id, Title, PathOnClient, ContentDocumentId, CreatedById, ContentSize
             FROM ContentVersion
@@ -292,7 +289,7 @@ public with sharing class DocGenFontController {
                 AND CreatedById = :UserInfo.getUserId()
                 AND ContentDocument.OwnerId = :UserInfo.getUserId()
                 AND IsLatest = TRUE
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 1
         ];
         if (files.isEmpty())
@@ -410,6 +407,10 @@ public with sharing class DocGenFontController {
         Compression.ZipReader reader = new Compression.ZipReader(archive.VersionData);
         Set<String> usedKeys = new Set<String>();
         Integer fontCount = 0;
+        // Security review (Checkmarx 540-545): each TTF in the ZIP is registered on its own, so the inserts in
+        // stageInspected (asset for a new key, font File, font row) and ensureFontPreview (preview link) run once
+        // per font. Admin-only (Manage Portwood Fonts), one Queueable per ZIP, capped at 200 TTF files and by
+        // the job's governor limits. The other loops in the reported path only build font metadata.
         for (Compression.ZipEntry entry : reader.getEntries()) {
             String path = entry.getName();
             if (String.isBlank(path) || path.endsWith('/') || path.startsWith('__MACOSX/'))
@@ -514,7 +515,7 @@ public with sharing class DocGenFontController {
             SELECT Id
             FROM DocGen_Font_Face__c
             WHERE Revision_Key__c = :key
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 1
         ];
         if (!existing.isEmpty()) {
@@ -543,7 +544,7 @@ public with sharing class DocGenFontController {
                 SELECT Id
                 FROM DocGen_Font_Face__c
                 WHERE API_Name__c = :apiName
-                WITH SYSTEM_MODE
+                WITH USER_MODE
                 LIMIT 1
             ];
             if (!named.isEmpty())
@@ -557,7 +558,7 @@ public with sharing class DocGenFontController {
             SELECT Id, Asset_Type__c, Is_Active__c
             FROM DocGen_Asset__c
             WHERE Asset_Key__c = :fontKey
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 1
         ];
         DocGen_Asset__c asset;
@@ -575,6 +576,8 @@ public with sharing class DocGenFontController {
                 asset,
                 new Set<String>{ 'Name', 'Asset_Key__c', 'Asset_Type__c', 'Category__c', 'Is_Active__c' }
             );
+            // Security review (Checkmarx 542): one font asset for a new font key. The only loop that repeats
+            // this is the ZIP import (see inspectUploadedFontArchive).
             Database.insert(asset, AccessLevel.SYSTEM_MODE);
         } else {
             asset = assets[0];
@@ -595,6 +598,8 @@ public with sharing class DocGenFontController {
                 source,
                 new Set<String>{ 'Title', 'PathOnClient', 'VersionData', 'FirstPublishLocationId' }
             );
+            // Security review (Checkmarx 543): one font File per font. The only loop that repeats this is the
+            // ZIP import (see inspectUploadedFontArchive).
             Database.insert(source, AccessLevel.SYSTEM_MODE);
         } else {
             ContentDocumentLink link = new ContentDocumentLink(
@@ -607,17 +612,18 @@ public with sharing class DocGenFontController {
                 link,
                 new Set<String>{ 'ContentDocumentId', 'LinkedEntityId', 'ShareType', 'Visibility' }
             );
-            Database.insert(link, AccessLevel.SYSTEM_MODE);
+            // Security review: false positive (Checkmarx task 544, DML in loop). Only a single uploaded File
+            // reaches this branch; the ZIP import passes font bytes and takes the insert above instead.
+            Database.insert(link, AccessLevel.USER_MODE);
         }
         DocGenFlsGuard.assertAccessible(ContentVersion.sObjectType, new Set<String>{ 'Checksum' });
         Id sourceVersionId = source.Id;
         // Pin Salesforce's checksum after SHA-256 inspection; no font bytes are read during rendering.
-        /* code-analyzer-suppress ApexFlsViolation */
         String sourceChecksum = [
             SELECT Checksum
             FROM ContentVersion
             WHERE Id = :sourceVersionId
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 1
         ]
         .Checksum;
@@ -680,7 +686,7 @@ public with sharing class DocGenFontController {
                     AND ContentVersionId = :versionId
                     AND PreferencesLinkLatestVersion = FALSE
                     AND PreferencesAllowOriginalDownload = TRUE
-                WITH SYSTEM_MODE
+                WITH USER_MODE
             ] > 0
         )
             return;
@@ -703,8 +709,12 @@ public with sharing class DocGenFontController {
                 'PreferencesNotifyOnVisit'
             }
         );
-        /* code-analyzer-suppress ApexFlsViolation */
-        Database.insert(preview, AccessLevel.SYSTEM_MODE);
+        // Security review (Checkmarx 519, 545): this public link is intended. Browsers load web fonts only from
+        // the same site, so the designers' font preview needs it. Only this face's registered File is published
+        // (sourceFile() checked its asset link, size and checksum), the uploader confirmed the license allows
+        // public previews, the link is pinned to this version, and USER_MODE checks create access. One link per
+        // font; the only loop that repeats this is the ZIP import (see inspectUploadedFontArchive).
+        Database.insert(preview, AccessLevel.USER_MODE);
     }
     /** iText identifies the font by the URL suffix, including its query string. */
     public static String fileUrl(String versionId) {
@@ -782,6 +792,7 @@ public with sharing class DocGenFontController {
             SELECT Status, ExtendedStatus
             FROM AsyncApexJob
             WHERE Id = :jobId AND CreatedById = :UserInfo.getUserId() AND ApexClass.Name = 'DocGenFontOperation'
+            WITH USER_MODE
             LIMIT 1
         ];
         if (jobs.isEmpty())
@@ -860,7 +871,7 @@ public with sharing class DocGenFontController {
             proof,
             new Set<String>{ 'Title', 'PathOnClient', 'VersionData', 'FirstPublishLocationId' }
         );
-        Database.insert(proof, AccessLevel.SYSTEM_MODE);
+        Database.insert(proof, AccessLevel.USER_MODE);
         f.Proof_CV_Id__c = proof.Id;
         f.Status__c = 'Published';
         f.Verified_At__c = null;
@@ -902,7 +913,6 @@ public with sharing class DocGenFontController {
         if (requested.size() > 25)
             throw new DocGenException('Approve no more than 25 fonts in one action.');
         DocGenFlsGuard.assertAccessible(DocGen_Font_Face__c.sObjectType, FIELDS);
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Font_Face__c> faces = [
             SELECT
                 Id,
@@ -919,7 +929,7 @@ public with sharing class DocGenFontController {
                 Verified_At__c
             FROM DocGen_Font_Face__c
             WHERE Revision_Key__c IN :requested
-            WITH SYSTEM_MODE
+            WITH USER_MODE
         ];
         if (faces.size() != requested.size())
             throw new DocGenException('One or more selected font revisions no longer exists. Refresh the font list.');
@@ -937,8 +947,7 @@ public with sharing class DocGenFontController {
         DocGenFlsGuard.assertUpdateable(faces[0], FIELDS);
         authorizedMutation = true;
         try {
-            /* code-analyzer-suppress ApexFlsViolation */
-            Database.update(faces, AccessLevel.SYSTEM_MODE);
+            Database.update(faces, AccessLevel.USER_MODE);
         } finally {
             authorizedMutation = false;
         }
@@ -963,12 +972,11 @@ public with sharing class DocGenFontController {
         if (requested.size() > 25)
             throw new DocGenException('Retire no more than 25 fonts in one action.');
         DocGenFlsGuard.assertAccessible(DocGen_Font_Face__c.sObjectType, FIELDS);
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Font_Face__c> faces = [
             SELECT Id, Revision_Key__c, Status__c
             FROM DocGen_Font_Face__c
             WHERE Revision_Key__c IN :requested
-            WITH SYSTEM_MODE
+            WITH USER_MODE
         ];
         if (faces.size() != requested.size())
             throw new DocGenException('One or more selected font revisions no longer exists. Refresh the font list.');
@@ -980,8 +988,7 @@ public with sharing class DocGenFontController {
         DocGenFlsGuard.assertUpdateable(faces[0], FIELDS);
         authorizedMutation = true;
         try {
-            /* code-analyzer-suppress ApexFlsViolation */
-            Database.update(faces, AccessLevel.SYSTEM_MODE);
+            Database.update(faces, AccessLevel.USER_MODE);
         } finally {
             authorizedMutation = false;
         }
@@ -996,6 +1003,8 @@ public with sharing class DocGenFontController {
             throw new DocGenException('Only a retired font can be deleted. Active and approved fonts are protected.');
         authorizedMutation = true;
         try {
+            // Security review: false positive (Checkmarx task 520). Deletes one DocGen_Font_Face__c, not a
+            // ContentDistribution. Gated by admin(), isDeletable(), Retired-only and the DocGenFontFaceGuard trigger.
             /* code-analyzer-suppress ApexFlsViolation */
             Database.delete(f.Id, AccessLevel.SYSTEM_MODE);
         } finally {
@@ -1013,12 +1022,11 @@ public with sharing class DocGenFontController {
         if (requested.size() > 25)
             throw new DocGenException('Delete no more than 25 retired fonts in one action.');
         DocGenFlsGuard.assertAccessible(DocGen_Font_Face__c.sObjectType, FIELDS);
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Font_Face__c> faces = [
             SELECT Id, Revision_Key__c, Status__c
             FROM DocGen_Font_Face__c
             WHERE Revision_Key__c IN :requested
-            WITH SYSTEM_MODE
+            WITH USER_MODE
         ];
         if (faces.size() != requested.size())
             throw new DocGenException('One or more selected font revisions no longer exists. Refresh the font list.');

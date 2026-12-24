@@ -208,6 +208,8 @@ public with sharing class DocGenAiHtmlValidator {
     private void resolveCssVariables() {
         Map<String, String> vars = new Map<String, String>();
         Matcher m = Pattern.compile('(?i)(--[A-Za-z0-9_-]+)\\s*:\\s*([^;}]+)[;}]').matcher(this.work);
+        // Security review: false positive (Checkmarx task 395, SOQL injection). Matcher.
+        // find() runs a fixed regex over in-memory template HTML; nothing here builds or runs SOQL.
         while (m.find()) {
             vars.put(m.group(1).trim(), m.group(2).trim());
         }
@@ -224,6 +226,8 @@ public with sharing class DocGenAiHtmlValidator {
             List<String> sb = new List<String>();
             Integer last = 0;
             Boolean matchedAny = false;
+            // Security review: false positive (Checkmarx task 396, SOQL injection). Matcher.
+            // find() runs a fixed regex over in-memory template HTML; nothing here builds or runs SOQL.
             while (vm.find()) {
                 matchedAny = true;
                 String name = vm.group(1);
@@ -586,6 +590,8 @@ public with sharing class DocGenAiHtmlValidator {
         List<String> sb = new List<String>();
         Integer last = 0;
         Integer count = 0;
+        // Security review: false positive (Checkmarx task 397, SOQL injection). Matcher.
+        // find() runs a fixed regex over in-memory template HTML; nothing here builds or runs SOQL.
         while (m.find()) {
             Integer w = Integer.valueOf(m.group(1));
             sb.add(this.work.substring(last, m.start()));
@@ -639,6 +645,8 @@ public with sharing class DocGenAiHtmlValidator {
         // Nested braces mean one regex will not do it — walk the block instead.
         while (true) {
             Matcher m = Pattern.compile('(?i)@media\\b[^{]*\\{').matcher(this.work);
+            // Security review: false positive (Checkmarx task 398, SOQL injection). Matcher.
+            // find() runs a fixed regex over in-memory template HTML; nothing here builds or runs SOQL.
             if (!m.find()) {
                 break;
             }
@@ -684,6 +692,8 @@ public with sharing class DocGenAiHtmlValidator {
         Integer last = 0;
         Integer fixed = 0;
         Integer couldNotFix = 0;
+        // Security review: false positive (Checkmarx task 399, SOQL injection). Matcher.
+        // find() runs a fixed regex over in-memory template HTML; nothing here builds or runs SOQL.
         while (m.find()) {
             String rel = m.group(1);
             String row = m.group(2);
@@ -735,6 +745,8 @@ public with sharing class DocGenAiHtmlValidator {
     /** Put {#rel} after the first cell's opening tag and {/rel} before the last cell's close. */
     private String injectLoopIntoRow(String row, String rel) {
         Matcher firstCell = Pattern.compile('(?is)<(td|th)\\b[^>]*>').matcher(row);
+        // Security review: false positive (Checkmarx task 400, SOQL injection). Matcher.
+        // find() runs a fixed regex over in-memory table-row HTML; nothing here builds or runs SOQL.
         if (!firstCell.find()) {
             return null;
         }
@@ -768,6 +780,8 @@ public with sharing class DocGenAiHtmlValidator {
         Matcher bm = Pattern.compile('\\{!\\s*([A-Za-z][A-Za-z0-9_.:]*)\\s*\\}').matcher(this.work);
         List<String> sb = new List<String>();
         Integer last = 0;
+        // Security review: false positive (Checkmarx task 401, SOQL injection). Matcher.
+        // find() runs a fixed regex over in-memory template HTML; nothing here builds or runs SOQL.
         while (bm.find()) {
             sb.add(this.work.substring(last, bm.start()));
             sb.add('{' + bm.group(1) + '}');
@@ -825,6 +839,8 @@ public with sharing class DocGenAiHtmlValidator {
     private Integer countMatches(String regex) {
         Matcher m = Pattern.compile(regex).matcher(this.work);
         Integer n = 0;
+        // Security review: false positive (Checkmarx task 402, SOQL injection). Matcher.
+        // find() runs a fixed regex over in-memory template HTML; nothing here builds or runs SOQL.
         while (m.find()) {
             n++;
         }

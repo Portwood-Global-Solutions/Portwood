@@ -198,6 +198,8 @@ public with sharing class DocGenSnippetService {
                 throw new DocGenException('Closing HTML tags cannot contain attributes.');
             Matcher am = attribute.matcher(attributes);
             Integer pos = 0;
+            // Security review: false positive (Checkmarx task 578, SOQL injection). Matcher.
+            // find() runs a fixed regex over in-memory snippet tag text; nothing here builds or runs SOQL.
             while (am.find()) {
                 if (am.start() != pos)
                     throw new DocGenException('Check the attributes in this snippet’s HTML.');

@@ -94,6 +94,7 @@ private class DocGenGiantQueryTest {
                 SELECT Query_Config__c
                 FROM DocGen_Template__c
                 WHERE Name = 'Giant Query Test'
+                WITH USER_MODE
                 LIMIT 1
             ];
 
@@ -1898,5 +1899,161 @@ private class DocGenGiantQueryTest {
         // No ISO (2-arg overload / single-currency org) → safe $ fallback.
         String usd = DocGenService.formatAggregateValue(1234.56, 'currency:auto');
         System.assert(usd.contains('$'), 'currency:auto with no ISO should fall back to $, got: ' + usd);
+    }
+
+    /**
+     * Checkmarx tasks 550–553: the assembler's template reads run WITH USER_MODE. The job runs
+     * as the user who generated the document, so check that a DocGen_User (not an admin) with
+     * the template shared to them still gets the header row, parent tags and aggregate totals.
+     */
+    @IsTest
+    static void portwoodUserAssemblesGiantPdfInUserMode() {
+        DocGen_Template__c tpl = [SELECT Id FROM DocGen_Template__c WHERE Name = 'Giant Query Test' LIMIT 1];
+        User portwoodUser;
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            Profile std = [SELECT Id FROM Profile WHERE Name = 'Standard User' LIMIT 1];
+            String uniq = String.valueOf(Datetime.now().getTime());
+            portwoodUser = new User(
+                Alias = 'dggiant',
+                Email = 'dggiant' + uniq + '@example.com',
+                EmailEncodingKey = 'UTF-8',
+                LastName = 'GiantUser',
+                LanguageLocaleKey = 'en_US',
+                LocaleSidKey = 'en_US',
+                ProfileId = std.Id,
+                TimeZoneSidKey = 'America/Los_Angeles',
+                Username = 'dggiant' + uniq + '@example.com.portwood'
+            );
+            insert portwoodUser;
+            PermissionSet ps = [
+                SELECT Id
+                FROM PermissionSet
+                WHERE Name IN ('DocGen_User', 'portwoodglobal__DocGen_User')
+                LIMIT 1
+            ];
+            insert new PermissionSetAssignment(AssigneeId = portwoodUser.Id, PermissionSetId = ps.Id);
+        }
+        // Templates are Private; an admin shares a template with the users who generate from it.
+        insert new DocGen_Template__Share(ParentId = tpl.Id, UserOrGroupId = portwoodUser.Id, AccessLevel = 'Read');
+
+        System.runAs(portwoodUser) {
+            Account acc = new Account(Name = 'Giant User Account');
+            insert acc;
+            List<Contact> contacts = new List<Contact>();
+            for (Integer i = 0; i < 3; i++) {
+                contacts.add(new Contact(FirstName = 'User' + i, LastName = 'Contact' + i, AccountId = acc.Id));
+            }
+            insert contacts;
+            DocGenGiantQueryAssembler assembler = new DocGenGiantQueryAssembler(null, tpl.Id, acc.Id, 'Contacts');
+
+            Test.startTest();
+            // 550 (active version lookup) and 551 (header row from Query_Config__c): the Word
+            // template has no HTML snapshot here, so the header is built from the query config.
+            String template = assembler.buildHtmlTemplate();
+            // 552: Base_Object_API__c read before resolving {Name}.
+            String parent = assembler.resolveParentMergeTags('<p>{Name}</p>');
+            // 553: child object and lookup were not passed in, so they come from Query_Config__c.
+            String totals = assembler.resolveGiantAggregateTags('<p>Total: {COUNT:Contacts}</p>');
+            Test.stopTest();
+
+            System.assert(template.contains('Name</th>'), 'header row built from the query config: ' + template);
+            System.assert(template.contains('{ROWS}'), 'row placeholder present: ' + template);
+            System.assert(parent.contains('Giant User Account'), 'parent {Name} resolved: ' + parent);
+            System.assert(totals.contains('Total: 3'), 'COUNT resolved for the user: ' + totals);
+        }
+    }
+
+    /** A Standard User with the Portwood permission set named, or none when blank. */
+    private static User stitchUser(String alias, String permissionSetName) {
+        User u;
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            Profile std = [SELECT Id FROM Profile WHERE Name = 'Standard User' WITH USER_MODE LIMIT 1];
+            String uniq = alias + String.valueOf(Datetime.now().getTime());
+            u = new User(
+                Alias = alias,
+                Email = uniq + '@example.com',
+                EmailEncodingKey = 'UTF-8',
+                LastName = 'StitchUser',
+                LanguageLocaleKey = 'en_US',
+                LocaleSidKey = 'en_US',
+                ProfileId = std.Id,
+                TimeZoneSidKey = 'America/Los_Angeles',
+                Username = uniq + '@example.com.portwood'
+            );
+            Database.insert(u, AccessLevel.SYSTEM_MODE);
+            if (String.isNotBlank(permissionSetName)) {
+                List<String> names = new List<String>{ permissionSetName, 'portwoodglobal__' + permissionSetName };
+                PermissionSet ps = [SELECT Id FROM PermissionSet WHERE Name IN :names WITH USER_MODE LIMIT 1];
+                Database.insert(
+                    new PermissionSetAssignment(AssigneeId = u.Id, PermissionSetId = ps.Id),
+                    AccessLevel.SYSTEM_MODE
+                );
+            }
+        }
+        return u;
+    }
+
+    /**
+     * Runs the stitch job's finish() as the given user, with one part file whose final title is
+     * too long to save (a 300-character relationship name), so finish() takes its catch path.
+     */
+    private static void runFailingStitchFinish(User runner, Id jobId, Id templateId) {
+        System.runAs(runner) {
+            Database.insert(
+                new ContentVersion(
+                    Title = 'docgen_part_' + jobId + '_00000',
+                    PathOnClient = 'docgen_part_' + jobId + '_00000.pdf',
+                    VersionData = Blob.valueOf('fake-pdf-part')
+                ),
+                AccessLevel.USER_MODE
+            );
+            Test.startTest();
+            new DocGenGiantQueryStitchJob(jobId, templateId, null, 'x'.repeat(300), 'PDF').finish(null);
+            Test.stopTest();
+        }
+    }
+
+    // Checkmarx task 560: the failed-job update in finish() uses USER_MODE. A DocGen_User, who
+    // can edit Status__c and Label__c, gets the job marked Failed with the error text.
+    @IsTest
+    static void stitchFinishErrorMarksJobFailedInUserMode() {
+        DocGen_Template__c tpl = [
+            SELECT Id
+            FROM DocGen_Template__c
+            WHERE Name = 'Giant Query Test'
+            WITH USER_MODE
+            LIMIT 1
+        ];
+        DocGen_Job__c job = new DocGen_Job__c(Template__c = tpl.Id, Status__c = 'Stitching', Label__c = 'Stitch');
+        Database.insert(job, AccessLevel.SYSTEM_MODE);
+        User runner = stitchUser('dgstitu', 'DocGen_User');
+
+        runFailingStitchFinish(runner, job.Id, tpl.Id);
+
+        DocGen_Job__c after = [SELECT Status__c, Label__c FROM DocGen_Job__c WHERE Id = :job.Id WITH USER_MODE];
+        System.assertEquals('Failed', after.Status__c, 'finish() error marks the job Failed');
+        System.assert(after.Label__c.startsWith('Stitch finish error: '), 'error text saved: ' + after.Label__c);
+    }
+
+    // Checkmarx task 560: a runner who cannot edit the job (no Portwood permission set) has the
+    // USER_MODE update refused. finish() still ends without throwing and the job is not changed.
+    @IsTest
+    static void stitchFinishErrorWithoutJobAccessDoesNotThrow() {
+        DocGen_Template__c tpl = [
+            SELECT Id
+            FROM DocGen_Template__c
+            WHERE Name = 'Giant Query Test'
+            WITH USER_MODE
+            LIMIT 1
+        ];
+        DocGen_Job__c job = new DocGen_Job__c(Template__c = tpl.Id, Status__c = 'Stitching', Label__c = 'Stitch');
+        Database.insert(job, AccessLevel.SYSTEM_MODE);
+        User runner = stitchUser('dgstito', null);
+
+        runFailingStitchFinish(runner, job.Id, tpl.Id);
+
+        DocGen_Job__c after = [SELECT Status__c, Label__c FROM DocGen_Job__c WHERE Id = :job.Id WITH USER_MODE];
+        System.assertEquals('Stitching', after.Status__c, 'a refused update leaves the job unchanged');
+        System.assertEquals('Stitch', after.Label__c, 'a refused update leaves the label unchanged');
     }
 }

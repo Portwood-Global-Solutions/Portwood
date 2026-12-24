@@ -90,6 +90,15 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
     @TestVisible
     private Boolean pdfParts = null;
 
+    // Job file links for the current execute() chunk, with the record each file was made
+    // for. Collected per record and inserted once after the loop (flushJobLinks), so the
+    // links do not cost one DML statement per record. Transient: never carried between
+    // chunks, because each chunk flushes its own.
+    @TestVisible
+    private transient List<ContentDocumentLink> pendingJobLinks;
+    @TestVisible
+    private transient List<Id> pendingJobLinkRecordIds;
+
     /**
      * Constructs a batch job in default (non-merge) mode.
      * @param jobId The DocGen_Job__c record ID
@@ -181,11 +190,13 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
     public static String andTemplateFilter(Id templateId, String baseObject, String jobCondition) {
         String tf;
         try {
+            // USER_MODE: DocGen_User and DocGen_Admin can read Record_Filter__c, and the
+            // bulk record query this filter feeds is already USER_MODE.
             List<DocGen_Template__c> ts = [
                 SELECT Record_Filter__c
                 FROM DocGen_Template__c
                 WHERE Id = :templateId
-                WITH SYSTEM_MODE
+                WITH USER_MODE
                 LIMIT 1
             ];
             tf = ts.isEmpty() ? null : ts[0].Record_Filter__c;
@@ -437,17 +448,52 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
         if (jobId == null || contentDocumentId == null || recordId == jobId) {
             return;
         }
-        ContentDocumentLink cdl = new ContentDocumentLink(
-            ContentDocumentId = contentDocumentId,
-            LinkedEntityId = jobId,
-            ShareType = 'V',
-            Visibility = 'AllUsers'
+        if (pendingJobLinks == null) {
+            pendingJobLinks = new List<ContentDocumentLink>();
+            pendingJobLinkRecordIds = new List<Id>();
+        }
+        pendingJobLinks.add(
+            new ContentDocumentLink(
+                ContentDocumentId = contentDocumentId,
+                LinkedEntityId = jobId,
+                ShareType = 'V',
+                Visibility = 'AllUsers'
+            )
         );
-        SObjectAccessDecision cdlDec = Security.stripInaccessible(
-            AccessType.CREATABLE,
-            new List<ContentDocumentLink>{ cdl }
-        );
-        insert cdlDec.getRecords(); // NOPMD ApexCRUDViolation — FLS enforced by stripInaccessible
+        pendingJobLinkRecordIds.add(recordId);
+    }
+
+    /**
+     * Inserts the chunk's job file links in one statement, after the record loop. A link
+     * that fails is noted in the job's error log; the record still counts as a success,
+     * because its document was generated and saved on the record.
+     */
+    @TestVisible
+    private void flushJobLinks() {
+        if (pendingJobLinks == null || pendingJobLinks.isEmpty()) {
+            return;
+        }
+        List<ContentDocumentLink> links = pendingJobLinks;
+        List<Id> recordIds = pendingJobLinkRecordIds;
+        pendingJobLinks = null;
+        pendingJobLinkRecordIds = null;
+        try {
+            SObjectAccessDecision cdlDec = Security.stripInaccessible(AccessType.CREATABLE, links);
+            List<SObject> safeLinks = cdlDec.getRecords();
+            // FLS enforced by stripInaccessible above.
+            List<Database.SaveResult> results = Database.insert(safeLinks, false); // NOPMD ApexCRUDViolation
+            for (Integer i = 0; i < results.size(); i++) {
+                if (!results[i].isSuccess() && errorLog.size() < MAX_ERROR_LINES) {
+                    List<Database.Error> errs = results[i].getErrors();
+                    String why = errs.isEmpty() ? 'no detail returned' : errs[0].getMessage();
+                    errorLog.add(String.valueOf(recordIds[i]) + ' — document saved, but not linked to the job: ' + why);
+                }
+            }
+        } catch (Exception e) {
+            if (errorLog.size() < MAX_ERROR_LINES) {
+                errorLog.add('Documents saved, but they could not be linked to the job: ' + e.getMessage());
+            }
+        }
     }
 
     /**
@@ -465,6 +511,10 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
             IsMajorVersion = false
         );
         SObjectAccessDecision cvDec = Security.stripInaccessible(AccessType.CREATABLE, new List<ContentVersion>{ cv });
+        // Security review (Checkmarx task 412, DML in loop): one insert per record on purpose.
+        // The snippet is the record's whole rendered HTML, often hundreds of KB. Writing it now
+        // lets that memory go before the next record; holding a chunk's HTML for one insert
+        // after the loop would push the batch towards the 12 MB async heap limit.
         insert cvDec.getRecords(); // NOPMD ApexCRUDViolation — FLS enforced by stripInaccessible
     }
 
@@ -621,6 +671,9 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
                 }
             }
         }
+
+        // One insert for every job file link this chunk produced (Checkmarx task 411).
+        flushJobLinks();
 
         // Update Job record incrementally for real-time progress tracking
         keepPlatformFailures();

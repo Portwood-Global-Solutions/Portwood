@@ -89,6 +89,42 @@ private class DocGenAssetTest {
     }
 
     @IsTest
+    static void similarKeysDoNotBlockTheBaseKey() {
+        // The existing-key lookup is filtered to the base and its "base-" variants;
+        // keys that only look alike must not force a suffix.
+        insert new List<DocGen_Asset__c>{
+            new DocGen_Asset__c(Name = 'Footer Logo', Asset_Key__c = 'footer-logo'),
+            new DocGen_Asset__c(Name = 'Footerlogo', Asset_Key__c = 'footerlogo'),
+            new DocGen_Asset__c(Name = 'Old Footer', Asset_Key__c = 'old-footer')
+        };
+        DocGen_Asset__c asset = new DocGen_Asset__c(Name = 'Footer');
+        insert asset;
+        asset = [SELECT Asset_Key__c FROM DocGen_Asset__c WHERE Id = :asset.Id];
+        System.assertEquals('footer', asset.Asset_Key__c, 'Look-alike keys do not take the base key');
+    }
+
+    @IsTest
+    static void suffixSkipsEveryTakenVariant() {
+        // Existing footer, footer-2 and footer-3 all come back from the filtered lookup,
+        // and two new rows in one batch take the next free suffixes in order.
+        insert new List<DocGen_Asset__c>{
+            new DocGen_Asset__c(Name = 'Footer A', Asset_Key__c = 'footer'),
+            new DocGen_Asset__c(Name = 'Footer B', Asset_Key__c = 'footer-2'),
+            new DocGen_Asset__c(Name = 'Footer C', Asset_Key__c = 'footer-3')
+        };
+        List<DocGen_Asset__c> batch = new List<DocGen_Asset__c>{
+            new DocGen_Asset__c(Name = 'Footer'),
+            new DocGen_Asset__c(Name = 'Footer', Asset_Key__c = 'FOOTER')
+        };
+        insert batch;
+        Map<Id, DocGen_Asset__c> saved = new Map<Id, DocGen_Asset__c>(
+            [SELECT Asset_Key__c FROM DocGen_Asset__c WHERE Id IN :batch]
+        );
+        System.assertEquals('footer-4', saved.get(batch[0].Id).Asset_Key__c, 'Skips every taken suffix');
+        System.assertEquals('footer-5', saved.get(batch[1].Id).Asset_Key__c, 'Same-batch rows stay unique');
+    }
+
+    @IsTest
     static void normalizeKeyGrammar() {
         System.assertEquals('footer', DocGenAssetKeyHandler.normalizeKey('  Footer '));
         System.assertEquals('primary-footer', DocGenAssetKeyHandler.normalizeKey('Primary  Footer'));

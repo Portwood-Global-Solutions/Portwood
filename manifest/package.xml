@@ -15,6 +15,7 @@
         <members>DocGenAiTemplateController</members>
         <members>DocGenAiTemplateControllerTest</members>
         <members>DocGenApprovalHistory</members>
+        <members>DocGenApprovalHistoryTest</members>
         <members>DocGenAssetKeyHandler</members>
         <members>DocGenAssetTest</members>
         <members>DocGenAuthenticatorController</members>

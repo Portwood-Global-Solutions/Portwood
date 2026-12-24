@@ -66,29 +66,21 @@ global with sharing class DocGenGiantQueryFlowAction { // NOPMD AvoidGlobalModif
     )
     global static List<Response> generateDocument(List<Request> requests) {
         List<Response> responses = new List<Response>();
+        // Large requests are prepared inside the loop and launched after it, so all of their
+        // jobs are created with one insert (see launchGiantBatches).
+        List<GiantLaunch> launches = new List<GiantLaunch>();
 
         for (Request req : requests) {
             Response res = new Response();
             res.isGiantQuery = false;
             try {
-                // Load template
-                // v2.0.1 — per-field FLS enforcement on SOQL reads (the "Apex SOQL
-                // USER_MODE Missing" finding category). DocGenFlsGuard.assertAccessible
-                // calls Schema.SObjectField.getDescribe().isAccessible() on every field
-                // the SELECT lists; throws DocGenException with the offending field name
-                // before any query runs. SYSTEM_MODE on the SOQL sidesteps the
-                // package-build @TestSetup FLS-propagation issue documented in
-                // DocGenFlsGuard.cls.
-                DocGenFlsGuard.assertAccessible(
-                    DocGen_Template__c.sObjectType,
-                    new Set<String>{ 'Base_Object_API__c', 'Query_Config__c', 'Type__c', 'Output_Format__c' }
-                );
-                /* code-analyzer-suppress ApexFlsViolation */
+                // USER_MODE: the Flow's running user needs a Portwood permission set. DocGen_User
+                // and DocGen_Admin read Query_Config__c; the other three are required fields.
                 List<DocGen_Template__c> templates = [
                     SELECT Base_Object_API__c, Query_Config__c, Type__c, Output_Format__c
                     FROM DocGen_Template__c
                     WHERE Id = :req.templateId
-                    WITH SYSTEM_MODE
+                    WITH USER_MODE
                     LIMIT 1
                 ];
                 if (templates.isEmpty()) {
@@ -152,13 +144,15 @@ global with sharing class DocGenGiantQueryFlowAction { // NOPMD AvoidGlobalModif
                         );
                     }
                     res.isGiantQuery = true;
-                    res.jobId = launchGiantBatch(
-                        req.templateId,
-                        req.recordId,
-                        route.giantRelationship,
-                        route.giantNodeConfig
+                    launches.add(
+                        prepareGiantLaunch(
+                            res,
+                            req.templateId,
+                            req.recordId,
+                            route.giantRelationship,
+                            route.giantNodeConfig
+                        )
                     );
-                    res.success = true;
                 } else {
                     // Sync path — same as DocGenFlowAction. attachmentRecordId is null when
                     // saveToRecord != true so the file stays off the record (issue #90).
@@ -197,30 +191,38 @@ global with sharing class DocGenGiantQueryFlowAction { // NOPMD AvoidGlobalModif
             responses.add(res);
         }
 
+        launchGiantBatches(launches);
         return responses;
     }
 
+    /** One large request: its response, its unsaved job, and the batch inputs. */
+    private class GiantLaunch {
+        Response res;
+        DocGen_Job__c job;
+        Id templateId;
+        Id recordId;
+        Map<String, Object> childNodeConfig;
+        String loopInnerXml;
+    }
+
     /**
-     * Launches the Giant Query batch for async PDF generation.
-     * Returns the DocGen_Job__c record ID for status tracking.
+     * Prepares the Giant Query batch for one request: reads the active version's
+     * pre-decomposed Word XML and builds the job record, without any DML.
      */
-    private static Id launchGiantBatch(
+    private static GiantLaunch prepareGiantLaunch(
+        Response res,
         Id templateId,
         Id recordId,
         String giantRelationshipKey,
         Map<String, Object> childNodeConfig
     ) {
-        // Get document XML from pre-decomposed parts
-        DocGenFlsGuard.assertAccessible(
-            DocGen_Template_Version__c.sObjectType,
-            new Set<String>{ 'Template__c', 'Is_Active__c' }
-        );
-        /* code-analyzer-suppress ApexFlsViolation */
+        // Get document XML from pre-decomposed parts. USER_MODE: versions follow their
+        // template's access, and DocGen_User and DocGen_Admin can read Is_Active__c.
         List<DocGen_Template_Version__c> activeVersions = [
             SELECT Id
             FROM DocGen_Template_Version__c
             WHERE Template__c = :templateId AND Is_Active__c = TRUE
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             LIMIT 1
         ];
         String documentXml = null;
@@ -256,17 +258,6 @@ global with sharing class DocGenGiantQueryFlowAction { // NOPMD AvoidGlobalModif
             throw new DocGenException('Could not find loop for relationship: ' + giantRelationshipKey);
         }
 
-        // Create Job record
-        DocGen_Job__c job = new DocGen_Job__c(
-            Status__c = 'Draft',
-            // CxSAST: FLS enforced by Portwood permission sets; package-internal custom objects
-            Template__c = templateId,
-            Label__c = 'Giant Query PDF (Flow)',
-            // CxSAST: FLS enforced by Portwood permission sets; package-internal custom objects
-            Parent_Record_Id__c = String.valueOf(recordId)
-        );
-        insert job; // NOPMD ApexCRUDViolation — package-internal; CRUD controlled by permission sets
-
         // The router's node config already carries the real relationshipName
         // (and alias, if any) for DocGenGiantQueryBatch — only fill it in if a
         // V1-parsed config somehow left it blank. Never overwrite: the effective
@@ -275,16 +266,72 @@ global with sharing class DocGenGiantQueryFlowAction { // NOPMD AvoidGlobalModif
             childNodeConfig.put('relationshipName', giantRelationshipKey);
         }
 
-        DocGenGiantQueryBatch batch = new DocGenGiantQueryBatch(
-            job.Id,
-            templateId,
-            recordId,
-            childNodeConfig,
-            loopParts.get('innerXml'),
-            'PDF'
+        GiantLaunch launch = new GiantLaunch();
+        launch.res = res;
+        launch.job = new DocGen_Job__c(
+            Status__c = 'Draft',
+            Template__c = templateId,
+            Label__c = 'Giant Query PDF (Flow)',
+            Parent_Record_Id__c = String.valueOf(recordId)
         );
-        Database.executeBatch(batch, 1);
+        launch.templateId = templateId;
+        launch.recordId = recordId;
+        launch.childNodeConfig = childNodeConfig;
+        launch.loopInnerXml = loopParts.get('innerXml');
+        return launch;
+    }
 
-        return job.Id;
+    /**
+     * Creates every prepared job with one insert, then starts one Giant Query batch per job.
+     * A job that cannot be created or a batch that cannot start fails only its own request.
+     */
+    private static void launchGiantBatches(List<GiantLaunch> launches) {
+        if (launches.isEmpty()) {
+            return;
+        }
+        List<DocGen_Job__c> jobs = new List<DocGen_Job__c>();
+        for (GiantLaunch launch : launches) {
+            jobs.add(launch.job);
+        }
+        // USER_MODE: DocGen_User and DocGen_Admin can create jobs and edit Status__c, Label__c
+        // and Parent_Record_Id__c; Template__c is a required lookup.
+        List<Database.SaveResult> saved;
+        try {
+            saved = Database.insert(jobs, false, AccessLevel.USER_MODE);
+        } catch (Exception e) {
+            for (GiantLaunch launch : launches) {
+                failLaunch(launch.res, 'Could not create the Portwood job: ' + e.getMessage());
+            }
+            return;
+        }
+        for (Integer i = 0; i < launches.size(); i++) {
+            GiantLaunch launch = launches[i];
+            if (!saved[i].isSuccess()) {
+                failLaunch(launch.res, 'Could not create the Portwood job: ' + saved[i].getErrors()[0].getMessage());
+                continue;
+            }
+            try {
+                Database.executeBatch(
+                    new DocGenGiantQueryBatch(
+                        launch.job.Id,
+                        launch.templateId,
+                        launch.recordId,
+                        launch.childNodeConfig,
+                        launch.loopInnerXml,
+                        'PDF'
+                    ),
+                    1
+                );
+                launch.res.jobId = launch.job.Id;
+                launch.res.success = true;
+            } catch (Exception e) {
+                failLaunch(launch.res, e.getMessage());
+            }
+        }
+    }
+
+    private static void failLaunch(Response res, String message) {
+        res.success = false;
+        res.errorMessage = message;
     }
 }

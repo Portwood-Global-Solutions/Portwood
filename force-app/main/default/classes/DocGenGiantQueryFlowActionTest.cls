@@ -78,6 +78,7 @@ private class DocGenGiantQueryFlowActionTest {
             SELECT Id
             FROM ContentDocumentLink
             WHERE LinkedEntityId = :acct.Id AND ContentDocumentId = :responses[0].contentDocumentId
+            WITH USER_MODE
         ];
         System.assert(!cdls.isEmpty(), 'CDL to the source record should exist');
     }
@@ -334,6 +335,114 @@ private class DocGenGiantQueryFlowActionTest {
             asyncResponses[0].errorMessage.containsIgnoreCase('asynchronously'),
             'error explains the async-context limitation: ' + asyncResponses[0].errorMessage
         );
+    }
+
+    /** A Standard User with the Portwood permission set named, or none when blank. */
+    private static User standardUser(String alias, String permissionSetName) {
+        User u;
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            Profile std = [SELECT Id FROM Profile WHERE Name = 'Standard User' WITH USER_MODE LIMIT 1];
+            String uniq = alias + String.valueOf(Datetime.now().getTime());
+            u = new User(
+                Alias = alias,
+                Email = uniq + '@example.com',
+                EmailEncodingKey = 'UTF-8',
+                LastName = 'GiantFlowUser',
+                LanguageLocaleKey = 'en_US',
+                LocaleSidKey = 'en_US',
+                ProfileId = std.Id,
+                TimeZoneSidKey = 'America/Los_Angeles',
+                Username = uniq + '@example.com.portwood'
+            );
+            Database.insert(u, AccessLevel.SYSTEM_MODE);
+            if (String.isNotBlank(permissionSetName)) {
+                List<String> names = new List<String>{ permissionSetName, 'portwoodglobal__' + permissionSetName };
+                PermissionSet ps = [SELECT Id FROM PermissionSet WHERE Name IN :names WITH USER_MODE LIMIT 1];
+                Database.insert(
+                    new PermissionSetAssignment(AssigneeId = u.Id, PermissionSetId = ps.Id),
+                    AccessLevel.SYSTEM_MODE
+                );
+            }
+        }
+        return u;
+    }
+
+    private static DocGenGiantQueryFlowAction.Request request(Id templateId, Id recordId) {
+        DocGenGiantQueryFlowAction.Request req = new DocGenGiantQueryFlowAction.Request();
+        req.templateId = templateId;
+        req.recordId = recordId;
+        return req;
+    }
+
+    // Checkmarx tasks 554–557: a DocGen_User runs the action with two large records in one call.
+    // The template and version reads are USER_MODE, and both jobs are created by one USER_MODE
+    // insert after the request loop (one DML statement for the whole call).
+    @IsTest
+    static void portwoodUserLaunchesTwoGiantJobsWithOneInsert() {
+        Account first = [SELECT Id FROM Account LIMIT 1];
+        Account second = new Account(Name = 'GQFA Second Co');
+        Database.insert(second, AccessLevel.SYSTEM_MODE);
+        seedContacts(first.Id, 40, 20000);
+        seedContacts(second.Id, 40, 20000);
+        Id tmplId = createGiantWordTemplate(V3_CONTACTS);
+        User runner = standardUser('dggqfau', 'DocGen_User');
+
+        List<DocGenGiantQueryFlowAction.Response> responses;
+        Integer dmlStatements;
+        System.runAs(runner) {
+            Test.startTest();
+            Integer before = Limits.getDmlStatements();
+            responses = DocGenGiantQueryFlowAction.generateDocument(
+                new List<DocGenGiantQueryFlowAction.Request>{ request(tmplId, first.Id), request(tmplId, second.Id) }
+            );
+            dmlStatements = Limits.getDmlStatements() - before;
+            Test.stopTest();
+        }
+
+        System.assertEquals(2, responses.size(), 'one response per request, in order');
+        for (DocGenGiantQueryFlowAction.Response r : responses) {
+            System.assertEquals(true, r.success, 'giant launch succeeds for a DocGen_User: ' + r.errorMessage);
+            System.assertEquals(true, r.isGiantQuery, 'heavy record routes to the batch');
+            System.assertNotEquals(null, r.jobId, 'a Job Id is returned');
+        }
+        System.assertNotEquals(responses[0].jobId, responses[1].jobId, 'one job per request');
+        System.assertEquals(1, dmlStatements, 'both jobs are created with a single insert');
+        List<DocGen_Job__c> jobs = [
+            SELECT Template__c, Parent_Record_Id__c
+            FROM DocGen_Job__c
+            WHERE Id = :responses[0].jobId OR Id = :responses[1].jobId
+            WITH USER_MODE
+            ORDER BY Parent_Record_Id__c
+        ];
+        System.assertEquals(2, jobs.size(), 'both jobs were saved');
+        for (DocGen_Job__c job : jobs) {
+            System.assertEquals(tmplId, job.Template__c, 'job points at the template');
+        }
+        Set<String> parents = new Set<String>{ jobs[0].Parent_Record_Id__c, jobs[1].Parent_Record_Id__c };
+        System.assert(parents.contains(String.valueOf(first.Id)), 'job for the first record');
+        System.assert(parents.contains(String.valueOf(second.Id)), 'job for the second record');
+    }
+
+    // Checkmarx task 554: a Flow user without a Portwood permission set cannot read the template
+    // in USER_MODE. The action returns a failed response instead of throwing into the Flow.
+    @IsTest
+    static void userWithoutPortwoodAccessGetsAFailedResponse() {
+        Account acct = [SELECT Id FROM Account LIMIT 1];
+        Id tmplId = createSyncHtmlTemplate();
+        User runner = standardUser('dggqfao', null);
+
+        List<DocGenGiantQueryFlowAction.Response> responses;
+        System.runAs(runner) {
+            Test.startTest();
+            responses = DocGenGiantQueryFlowAction.generateDocument(
+                new List<DocGenGiantQueryFlowAction.Request>{ request(tmplId, acct.Id) }
+            );
+            Test.stopTest();
+        }
+
+        System.assertEquals(false, responses[0].success, 'no Portwood access: the request fails');
+        System.assertNotEquals(null, responses[0].errorMessage, 'with an error message for the Flow');
+        System.assertEquals(null, responses[0].jobId, 'no job is created');
     }
 
     private static List<DocGenGiantQueryFlowAction.Response> asyncResponses;

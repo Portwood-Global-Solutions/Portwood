@@ -48,7 +48,8 @@ public with sharing class DocGenBrandController {
     @AuraEnabled(cacheable=false)
     public static List<BrandDto> getBrands() {
         DocGenFlsGuard.assertAccessible(DocGen_Brand__c.sObjectType, READ_FIELDS);
-        /* code-analyzer-suppress ApexFlsViolation */
+        // USER_MODE: every Portwood user can read every brand field. An org keeps a handful of brands,
+        // so the limit never cuts the list short.
         List<DocGen_Brand__c> rows = [
             SELECT
                 Id,
@@ -62,9 +63,10 @@ public with sharing class DocGenBrandController {
                 Footer_Text__c,
                 Is_Active__c
             FROM DocGen_Brand__c
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             ORDER BY Name
-        ]; // NOPMD - package-internal object; CRUD via Portwood permission sets
+            LIMIT 1000
+        ];
         List<BrandDto> dtos = new List<BrandDto>();
         for (DocGen_Brand__c r : rows) {
             dtos.add(toDto(r));
@@ -136,8 +138,9 @@ public with sharing class DocGenBrandController {
             DocGenFlsGuard.assertUpdateable(b, writeFields);
         }
         try {
-            /* code-analyzer-suppress ApexFlsViolation */
-            Database.upsert(b, AccessLevel.SYSTEM_MODE);
+            // USER_MODE: only admins reach this line, and DocGen_Admin can create and edit every field
+            // written. A missing field access raises a DmlException, reported below like any save error.
+            Database.upsert(b, AccessLevel.USER_MODE);
         } catch (DmlException e) {
             throw DocGenService.dmlAhe(e, DocGen_Brand__c.sObjectType);
         }

@@ -64,6 +64,15 @@ private class DocGenSignatureFlowActionTest {
 
         System.assertEquals(true, result.success, 'Signature request failed: ' + result.errorMessage);
         System.assertNotEquals(null, result.signatureRequestId);
+        // Checkmarx tasks 574–576: the template check, request-Id lookup and email-status read
+        // run WITH USER_MODE as this DocGen_User; the email status returned is the stored one.
+        DocGen_Signature_Request__c statusRow = [
+            SELECT Email_Status__c
+            FROM DocGen_Signature_Request__c
+            WHERE Id = :result.signatureRequestId
+            WITH USER_MODE
+        ];
+        System.assertEquals(statusRow.Email_Status__c, result.emailStatus, 'email status returned to the Flow');
         DocGen_Signature_Request__c stored = [
             SELECT Secure_Token__c, Template__c
             FROM DocGen_Signature_Request__c

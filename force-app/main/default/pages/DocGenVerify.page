@@ -1,4 +1,4 @@
-<!-- CxSAST: without sharing required for guest user signing context; access gated by cryptographic token -->
+<!-- Security review (Checkmarx tasks 406-409): the controller is with sharing; only its private AuditStore class reads signature audits without sharing, gated by the 64-hex document hash or request token. -->
 <apex:page
     controller="DocGenAuthenticatorController"
     showHeader="false"

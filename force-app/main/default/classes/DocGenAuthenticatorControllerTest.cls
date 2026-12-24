@@ -246,4 +246,43 @@ private class DocGenAuthenticatorControllerTest {
 
         System.assertEquals(0, results.size(), 'Valid format with no match should return empty list');
     }
+
+    // Checkmarx tasks 406–409: the public verifier runs as the Site guest. Audit rows are
+    // controlled by their request, whose external sharing is Private, so the guest cannot see
+    // them through sharing; the verifier still finds them through its without sharing AuditStore.
+    // Orgs without a Site have no guest user: the verifier then runs as the test user.
+    @isTest
+    static void guestVerifiesByHashAndTokenThoughSharingHidesAudits() {
+        DocGen_Signature_Request__c req = getRequest();
+        List<User> guests = [SELECT Id FROM User WHERE UserType = 'Guest' AND IsActive = TRUE WITH USER_MODE LIMIT 1];
+        User runner = guests.isEmpty() ? new User(Id = UserInfo.getUserId()) : guests[0];
+
+        List<DocGenAuthenticatorController.VerificationResult> byHash;
+        List<DocGenAuthenticatorController.VerificationResult> byToken;
+        Integer visibleThroughSharing;
+        Test.startTest();
+        System.runAs(runner) {
+            byHash = DocGenAuthenticatorController.verifyDocument(VALID_HASH);
+            byToken = DocGenAuthenticatorController.verifyByRequestId(req.Secure_Token__c);
+            try {
+                visibleThroughSharing = [
+                    SELECT COUNT()
+                    FROM DocGen_Signature_Audit__c
+                    WHERE Signature_Request__c = :req.Id
+                    WITH USER_MODE
+                ];
+            } catch (QueryException e) {
+                visibleThroughSharing = 0; // no object access at all: also nothing visible
+            }
+        }
+        Test.stopTest();
+
+        System.assertEquals(1, byHash.size(), 'verify by hash finds the signer');
+        System.assertEquals('Auth Signer', byHash[0].signerName);
+        System.assertEquals(1, byToken.size(), 'verify by token finds the signer');
+        System.assertEquals('Buyer', byToken[0].roleName);
+        if (!guests.isEmpty()) {
+            System.assertEquals(0, visibleThroughSharing, 'the guest cannot see audit rows in USER_MODE');
+        }
+    }
 }

@@ -84,7 +84,6 @@ public with sharing class DocGenBrowserPdf {
                 'Required_Permission_Sets__c'
             }
         );
-        /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template__c> templates = [
             SELECT
                 Id,
@@ -96,7 +95,7 @@ public with sharing class DocGenBrowserPdf {
                 Required_Permission_Sets__c
             FROM DocGen_Template__c
             WHERE Id = :templateId
-            WITH SYSTEM_MODE
+            WITH USER_MODE
         ];
         if (
             templates.isEmpty() ||
@@ -120,6 +119,8 @@ public with sharing class DocGenBrowserPdf {
         String safeFilter = DocGenBulkCondition.combineRouted(objectName, condition, template.Record_Filter__c);
         String safeSort = DocGenBulkController.normalizeSortOrder(objectName, sortOrder);
         String ordered = String.isBlank(safeSort) ? 'Id ASC' : safeSort;
+        // Security review: false positive (Checkmarx task 427, SOQL injection). This regex only checks the
+        // sort string, which normalizeSortOrder() above has already allow-listed; it appends Id ASC if missing.
         if (!Pattern.compile('(?i)(^|,\\s*)Id(\\s|$)').matcher(ordered).find()) {
             ordered += ', Id ASC';
         }
@@ -146,6 +147,11 @@ public with sharing class DocGenBrowserPdf {
                 'Status__c'
             }
         );
+        // Security review (Checkmarx 429, 434): system mode because the insert also sets package-internal
+        // fields that no permission set lets users write: Browser_Merge__c and Keep_Individual_Files__c
+        // (read-only) and Browser_Revision__c, the download key (no access). The fields the user chooses
+        // are checked above. One insert per submit; the loop Checkmarx reports is DocGenBulkFlowAction's,
+        // one job per Flow request, each needing its own Id for its planner Queueable (50 per transaction).
         /* code-analyzer-suppress ApexFlsViolation */
         Database.insert(job, AccessLevel.SYSTEM_MODE);
         Integer blockSize = batchSize == null ? 10 : Math.max(1, Math.min(MAX_BLOCK_SIZE, batchSize));
@@ -160,6 +166,9 @@ public with sharing class DocGenBrowserPdf {
         if (visibleJob.OwnerId != userId || visibleJob.CreatedById != userId) {
             throw new DocGenException('Only the original owner can retry this download.');
         }
+        // Security review (Checkmarx 430): system mode because Browser_Batch_Id__c is package-internal (no
+        // permission set grants it) and is needed to check the last render has finished. Runs only after
+        // authorizedJob and the original-owner check, which is repeated below under the lock.
         /* code-analyzer-suppress ApexFlsViolation */
         DocGen_Job__c job = [
             SELECT OwnerId, CreatedById, Status__c, Total_Records__c, Browser_Batch_Id__c, Browser_Merge__c
@@ -180,6 +189,9 @@ public with sharing class DocGenBrowserPdf {
             Error_Count__c = 0,
             Error_Log__c = null
         );
+        // Security review (Checkmarx 431): system mode because the update writes a new download key and
+        // batch Id (Browser_Revision__c, Browser_Batch_Id__c), package-internal fields no permission set
+        // lets users write. Only the original owner reaches this line.
         /* code-analyzer-suppress ApexFlsViolation */
         Database.update(updateJob, AccessLevel.SYSTEM_MODE);
         return jobId;
@@ -354,6 +366,10 @@ public with sharing class DocGenBrowserPdf {
                 'Label__c'
             }
         );
+        // Security review (Checkmarx 432): this method is the access check. It refuses guests and Ids that
+        // are not browser-merge jobs, and passes only the job's owner or a Portwood admin. System mode
+        // because it reads Browser_Revision__c and Browser_Batch_Id__c, package-internal fields that no
+        // permission set grants; the class is with sharing.
         /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Job__c> jobs = [
             SELECT
@@ -441,7 +457,10 @@ public with sharing class DocGenBrowserPdf {
         if (first > last) {
             return pins;
         }
-        // The job has been authorized and the block object is package-internal.
+        // Security review (Checkmarx 433): the job has been authorized (authorizedJob and the revision key),
+        // and DocGen_Browser_Pdf_Block__c is a Protected, package-internal object that no permission set
+        // grants, so USER_MODE would always fail. Read-only, scoped to this job and at most 100 positions;
+        // the file bodies these blocks point to are then read WITH USER_MODE.
         /* code-analyzer-suppress ApexFlsViolation */
         for (DocGen_Browser_Pdf_Block__c block : [
             SELECT First_Ordinal__c, Last_Ordinal__c, Complete__c, Version_Ids__c

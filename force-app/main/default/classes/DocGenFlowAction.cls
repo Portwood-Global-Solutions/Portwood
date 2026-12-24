@@ -168,6 +168,12 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
                                 AccessType.CREATABLE,
                                 new List<ContentVersion>{ cv }
                             );
+                            // Security review: one insert per Flow request on purpose. Each file holds
+                            // a whole generated document, so collecting them for one insert after the
+                            // loop would keep every document in heap at once. Each generation costs
+                            // ~10 SOQL, which caps a transaction near 10 documents, far below the
+                            // 150-DML limit; the other two paths also save per request in DocGenService,
+                            // and each request keeps its own try/catch so one failure stays isolated.
                             insert dec.getRecords(); // NOPMD ApexCRUDViolation - FLS enforced via stripInaccessible
                             Id newCvId = ((ContentVersion) dec.getRecords()[0]).Id;
                             ContentVersion saved = [

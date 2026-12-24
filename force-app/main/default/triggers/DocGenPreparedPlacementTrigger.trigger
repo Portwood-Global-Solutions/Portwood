@@ -1,3 +1,7 @@
+// Security review (Checkmarx "Multiple triggers"): this is the only trigger on DocGen_Signature_Placement__c.
+// It is flagged because it handles three events in one trigger, which is the one-trigger-per-object
+// pattern; splitting it per event would create the multiple triggers the rule warns about. It only
+// rejects adding, moving or deleting signing fields of a sent PDF request (addError) and sets no fields.
 trigger DocGenPreparedPlacementTrigger on DocGen_Signature_Placement__c(before insert, before update, before delete) {
     List<DocGen_Signature_Placement__c> rows = Trigger.isDelete ? Trigger.old : Trigger.new;
     Set<Id> requestIds = new Set<Id>();

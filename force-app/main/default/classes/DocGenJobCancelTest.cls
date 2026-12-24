@@ -51,13 +51,18 @@ private class DocGenJobCancelTest {
 
     @IsTest
     static void finishedAndMergingJobsCannotBeCancelled() {
-        for (String status : new List<String>{ 'Completed', 'Completed with Errors', 'Failed', 'Merging' }) {
-            DocGen_Job__c job = bulkJob(status);
-            String error = cancelError(job.Id);
-            System.assertNotEquals(null, error, status + ' must not be cancellable.');
-            System.assert(error.contains(status), 'The message names the status: ' + error);
-            System.assertEquals(status, statusOf(job.Id), 'A refused cancel changes nothing.');
-        }
+        assertNotCancellable('Completed');
+        assertNotCancellable('Completed with Errors');
+        assertNotCancellable('Failed');
+        assertNotCancellable('Merging');
+    }
+
+    private static void assertNotCancellable(String status) {
+        DocGen_Job__c job = bulkJob(status);
+        String error = cancelError(job.Id);
+        System.assertNotEquals(null, error, status + ' must not be cancellable.');
+        System.assert(error.contains(status), 'The message names the status: ' + error);
+        System.assertEquals(status, statusOf(job.Id), 'A refused cancel changes nothing.');
     }
 
     @IsTest
@@ -277,6 +282,8 @@ private class DocGenJobCancelTest {
             VersionData = Blob.valueOf('%PDF-1.4 ' + title),
             FirstPublishLocationId = recordId
         );
+        // Security review: not DML in a loop. Each call inserts one file. The scanner traces this
+        // path from the loop in TestDataFactory.accountByName, which only reads Accounts.
         insert version;
         return [SELECT Id, ContentDocumentId FROM ContentVersion WHERE Id = :version.Id];
     }
@@ -290,6 +297,8 @@ private class DocGenJobCancelTest {
         DocGen_Job__c job = bulkJob('Processing');
         Account account = TestDataFactory.getTestAccount();
         ContentVersion generated = savedTo(account.Id, 'Generated statement');
+        // Security review: not DML in a loop. This test inserts one link, outside any loop; the
+        // scanner traces the path from the read-only loop in TestDataFactory.accountByName.
         insert new ContentDocumentLink(
             ContentDocumentId = generated.ContentDocumentId,
             LinkedEntityId = job.Id,

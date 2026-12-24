@@ -8,8 +8,19 @@ public with sharing class DocGenPdfAttachments {
         public String placement;
     }
 
+    /**
+     * Template editor read (read, save). Only admins edit the setting, and DocGen_Admin can
+     * read and edit Pdf_Attachments__c, so this read enforces the user's access.
+     */
     private static DocGen_Template__c readTemplate(Id templateId) {
-        return readTemplate(templateId, true);
+        List<DocGen_Template__c> templates = [
+            SELECT Pdf_Attachments__c
+            FROM DocGen_Template__c
+            WHERE Id = :templateId
+            WITH USER_MODE
+            LIMIT 1
+        ];
+        return firstTemplate(templates);
     }
 
     /**
@@ -17,15 +28,18 @@ public with sharing class DocGenPdfAttachments {
      * the field arrived in an upgrade and custom permission sets do not gain it, so a
      * strict check here would stop every PDF for those users. Editing stays strict.
      */
-    private static DocGen_Template__c readTemplate(Id templateId, Boolean strict) {
-        if (strict) {
-            DocGenFlsGuard.assertAccessible(DocGen_Template__c.SObjectType, new Set<String>{ 'Pdf_Attachments__c' });
-        } else {
-            DocGenFlsGuard.advisoryAssertAccessible(
-                DocGen_Template__c.SObjectType,
-                new Set<String>{ 'Pdf_Attachments__c' }
-            );
-        }
+    private static DocGen_Template__c readTemplateForGeneration(Id templateId) {
+        DocGenFlsGuard.advisoryAssertAccessible(
+            DocGen_Template__c.SObjectType,
+            new Set<String>{ 'Pdf_Attachments__c' }
+        );
+        // Security review (Checkmarx task 563): system mode on purpose, for generation only.
+        // Pdf_Attachments__c arrived in an upgrade, and customers' own permission sets do not
+        // gain new fields: a USER_MODE read would stop every PDF those users generate, and
+        // skipping the setting would silently drop a required cover or terms page. The read is
+        // narrow: one field of one template by Id, and the class is with sharing, so the user
+        // must still see the template. The field holds only file version Ids, titles and
+        // placements; every file is then checked WITH USER_MODE in metadata() before merging.
         /* code-analyzer-suppress ApexFlsViolation */
         List<DocGen_Template__c> templates = [
             SELECT Pdf_Attachments__c
@@ -34,6 +48,10 @@ public with sharing class DocGenPdfAttachments {
             WITH SYSTEM_MODE
             LIMIT 1
         ];
+        return firstTemplate(templates);
+    }
+
+    private static DocGen_Template__c firstTemplate(List<DocGen_Template__c> templates) {
         if (templates.isEmpty()) {
             throw new DocGenException('The template is missing or inaccessible.');
         }
@@ -41,14 +59,13 @@ public with sharing class DocGenPdfAttachments {
     }
 
     public static List<Attachment> read(Id templateId) {
-        DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Pdf_Attachments__c' });
-        return configured(templateId);
+        return parse(readTemplate(templateId).Pdf_Attachments__c);
     }
 
     private static List<Attachment> configured(Id templateId) {
         // Runtime policy owned by the template; the initiating user still needs access
         // to each source File. Custom permission sets need not expose the setting itself.
-        return parse(readTemplate(templateId, false).Pdf_Attachments__c);
+        return parse(readTemplateForGeneration(templateId).Pdf_Attachments__c);
     }
 
     /** True when the template carries supplemental PDFs (bulk combined mode routes through PDF parts). */

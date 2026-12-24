@@ -30,13 +30,13 @@ public with sharing class DocGenTemplateRecordController {
         Boolean canRead = false;
         Boolean recordEditable = false;
         if (DocGen_Template__c.sObjectType.getDescribe().isAccessible()) {
-            // UserRecordAccess has no field-level security of its own; it reports the
-            // running user's sharing on the record, which is exactly the question.
-            /* code-analyzer-suppress ApexCRUDViolation */
+            // UserRecordAccess reports the running user's sharing on the record, which is
+            // exactly the question. USER_MODE: every user can read it, so nothing changes.
             List<UserRecordAccess> access = [
                 SELECT RecordId, HasReadAccess, HasEditAccess
                 FROM UserRecordAccess
                 WHERE UserId = :UserInfo.getUserId() AND RecordId = :templateId
+                WITH USER_MODE
                 LIMIT 1
             ];
             if (!access.isEmpty()) {

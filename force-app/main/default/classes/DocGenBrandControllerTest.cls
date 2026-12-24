@@ -11,6 +11,46 @@
  */
 @IsTest
 private class DocGenBrandControllerTest {
+    // The controller reads and saves brands in USER_MODE. The package build's test user has no
+    // permission set, so give it DocGen_Admin here; the access applies in every test method.
+    @TestSetup
+    static void setup() {
+        TestDataFactory.assignAdminPermissionSet();
+    }
+
+    /** A Standard User with DocGen_User: reads brands, but is not a Portwood admin. */
+    private static User portwoodUser() {
+        User u;
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            Profile std = [SELECT Id FROM Profile WHERE Name = 'Standard User' WITH USER_MODE LIMIT 1];
+            String uniq = 'dgbrdu' + String.valueOf(Datetime.now().getTime());
+            u = new User(
+                Alias = 'dgbrdu',
+                Email = uniq + '@example.com',
+                EmailEncodingKey = 'UTF-8',
+                LastName = 'BrandReader',
+                LanguageLocaleKey = 'en_US',
+                LocaleSidKey = 'en_US',
+                ProfileId = std.Id,
+                TimeZoneSidKey = 'America/Los_Angeles',
+                Username = uniq + '@example.com.portwood'
+            );
+            Database.insert(u, AccessLevel.SYSTEM_MODE);
+            PermissionSet ps = [
+                SELECT Id
+                FROM PermissionSet
+                WHERE Name IN ('DocGen_User', 'portwoodglobal__DocGen_User')
+                WITH USER_MODE
+                LIMIT 1
+            ];
+            Database.insert(
+                new PermissionSetAssignment(AssigneeId = u.Id, PermissionSetId = ps.Id),
+                AccessLevel.SYSTEM_MODE
+            );
+        }
+        return u;
+    }
+
     /**
      * Builds a non-admin Standard User for permission-denial paths. Mirrors
      * DocGenSetupControllerTest's buildStandardUser() exactly.
@@ -103,6 +143,7 @@ private class DocGenBrandControllerTest {
                 Is_Active__c
             FROM DocGen_Brand__c
             WHERE Id = :newId
+            WITH USER_MODE
         ];
         System.assertEquals('Acme Advisors', saved.Name);
         System.assertEquals('0D2000000000001AAA', saved.OWA_Id__c);
@@ -183,7 +224,12 @@ private class DocGenBrandControllerTest {
         Id newId = DocGenBrandController.saveBrand(dto);
         Test.stopTest();
 
-        DocGen_Brand__c saved = [SELECT Logo_Url__c, Logo_Url_Extended__c FROM DocGen_Brand__c WHERE Id = :newId];
+        DocGen_Brand__c saved = [
+            SELECT Logo_Url__c, Logo_Url_Extended__c
+            FROM DocGen_Brand__c
+            WHERE Id = :newId
+            WITH USER_MODE
+        ];
         System.assertEquals(null, saved.Logo_Url__c, 'the capped field must stay blank for a long URL');
         System.assertEquals(longUrl, saved.Logo_Url_Extended__c);
     }
@@ -197,7 +243,12 @@ private class DocGenBrandControllerTest {
         Id newId = DocGenBrandController.saveBrand(dto);
         Test.stopTest();
 
-        DocGen_Brand__c saved = [SELECT Logo_Url__c, Logo_Url_Extended__c FROM DocGen_Brand__c WHERE Id = :newId];
+        DocGen_Brand__c saved = [
+            SELECT Logo_Url__c, Logo_Url_Extended__c
+            FROM DocGen_Brand__c
+            WHERE Id = :newId
+            WITH USER_MODE
+        ];
         System.assertEquals('https://example.com/short-logo.png', saved.Logo_Url__c);
         System.assertEquals(null, saved.Logo_Url_Extended__c);
     }
@@ -220,7 +271,12 @@ private class DocGenBrandControllerTest {
         DocGenBrandController.saveBrand(updateDto);
         Test.stopTest();
 
-        DocGen_Brand__c saved = [SELECT Logo_Url__c, Logo_Url_Extended__c FROM DocGen_Brand__c WHERE Id = :brandId];
+        DocGen_Brand__c saved = [
+            SELECT Logo_Url__c, Logo_Url_Extended__c
+            FROM DocGen_Brand__c
+            WHERE Id = :brandId
+            WITH USER_MODE
+        ];
         System.assertEquals('https://example.com/new-short-logo.png', saved.Logo_Url__c);
         System.assertEquals(null, saved.Logo_Url_Extended__c, 'the stale long URL must be cleared');
     }
@@ -240,7 +296,12 @@ private class DocGenBrandControllerTest {
         DocGenBrandController.saveBrand(updateDto);
         Test.stopTest();
 
-        DocGen_Brand__c saved = [SELECT Logo_Url__c, Logo_Url_Extended__c FROM DocGen_Brand__c WHERE Id = :brandId];
+        DocGen_Brand__c saved = [
+            SELECT Logo_Url__c, Logo_Url_Extended__c
+            FROM DocGen_Brand__c
+            WHERE Id = :brandId
+            WITH USER_MODE
+        ];
         System.assertEquals(null, saved.Logo_Url__c);
         System.assertEquals(null, saved.Logo_Url_Extended__c);
     }
@@ -255,7 +316,10 @@ private class DocGenBrandControllerTest {
         Id newId = DocGenBrandController.saveBrand(dto);
         Test.stopTest();
 
-        System.assertEquals(true, [SELECT Is_Active__c FROM DocGen_Brand__c WHERE Id = :newId].Is_Active__c);
+        System.assertEquals(
+            true,
+            [SELECT Is_Active__c FROM DocGen_Brand__c WHERE Id = :newId WITH USER_MODE].Is_Active__c
+        );
     }
 
     @IsTest
@@ -267,7 +331,38 @@ private class DocGenBrandControllerTest {
         Id newId = DocGenBrandController.saveBrand(dto);
         Test.stopTest();
 
-        System.assertEquals(false, [SELECT Is_Active__c FROM DocGen_Brand__c WHERE Id = :newId].Is_Active__c);
+        System.assertEquals(
+            false,
+            [SELECT Is_Active__c FROM DocGen_Brand__c WHERE Id = :newId WITH USER_MODE].Is_Active__c
+        );
+    }
+
+    // ---- Checkmarx 413-416: USER_MODE read for every Portwood user, save for admins only ----
+    @IsTest
+    static void portwoodUser_readsBrandsInUserModeButCannotSave() {
+        Database.insert(
+            new DocGen_Brand__c(Name = 'Acme Advisors', Brand_Color__c = '#1E3A5F', Is_Active__c = true),
+            AccessLevel.USER_MODE
+        );
+        User reader = portwoodUser();
+
+        List<DocGenBrandController.BrandDto> brands;
+        Boolean refused = false;
+        Test.startTest();
+        System.runAs(reader) {
+            brands = DocGenBrandController.getBrands();
+            try {
+                DocGenBrandController.saveBrand(newDto());
+            } catch (AuraHandledException e) {
+                refused = true;
+            }
+        }
+        Test.stopTest();
+
+        System.assertEquals(1, brands.size(), 'a DocGen_User reads the brand in USER_MODE');
+        System.assertEquals('#1E3A5F', brands[0].brandColor);
+        System.assert(refused, 'a DocGen_User is not a Portwood admin, so the save is refused');
+        System.assertEquals(1, [SELECT COUNT() FROM DocGen_Brand__c WITH USER_MODE], 'no brand was added');
     }
 
     // ---- saveBrand: permission gate ----

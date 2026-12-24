@@ -86,6 +86,49 @@ private class DocGenAiTemplateControllerTest {
     }
 
     @isTest
+    static void portwoodAdminStagesTheRawOutputInUserMode() {
+        // The staging update runs in user mode, so it must still succeed for a user whose
+        // only Portwood access is DocGen_Admin, the one permission set that grants this class.
+        Profile standard = [SELECT Id FROM Profile WHERE Name = 'Standard User' LIMIT 1];
+        User admin = new User(
+            Alias = 'dgaiadm',
+            Email = 'docgen-ai-admin-test@example.com',
+            EmailEncodingKey = 'UTF-8',
+            LastName = 'DocGen AI Admin Test',
+            LanguageLocaleKey = 'en_US',
+            LocaleSidKey = 'en_US',
+            ProfileId = standard.Id,
+            TimeZoneSidKey = 'America/Los_Angeles',
+            Username = 'docgen-ai-admin-test.' +
+                UserInfo.getOrganizationId() +
+                '.' +
+                System.currentTimeMillis() +
+                '@example.com'
+        );
+        PermissionSet portwoodAdmin = [
+            SELECT Id
+            FROM PermissionSet
+            WHERE Name IN ('DocGen_Admin', 'portwoodglobal__DocGen_Admin')
+            LIMIT 1
+        ];
+        // Setup-object DML runs in its own runAs block to avoid MIXED_DML_OPERATION.
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            insert admin;
+            insert new PermissionSetAssignment(AssigneeId = admin.Id, PermissionSetId = portwoodAdmin.Id);
+        }
+
+        System.runAs(admin) {
+            DocGen_Template__c t = makeTemplate();
+            Test.startTest();
+            DocGenAiTemplateController.generateTemplateBody(t.Id, 'Build me an invoice for the Account object.', null);
+            Test.stopTest();
+
+            DocGen_Template__c reread = [SELECT Draft_Body__c FROM DocGen_Template__c WHERE Id = :t.Id];
+            System.assertNotEquals(null, reread.Draft_Body__c, 'a DocGen_Admin user stages the raw output');
+        }
+    }
+
+    @isTest
     static void findingsAreReportedToTheCaller() {
         DocGen_Template__c t = makeTemplate();
         Test.startTest();

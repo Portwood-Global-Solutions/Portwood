@@ -68,9 +68,9 @@ public with sharing class DocGenButtonAdminController {
     public static List<ButtonConfigDTO> getButtonConfigs(String actionType) {
         List<ButtonConfigDTO> out = new List<ButtonConfigDTO>();
         String wantedActionType = normalizeActionType(actionType);
-        // Custom metadata is admin-authored config (no row-level FLS/CRUD); this
-        // class is reachable only via the DocGen_Button_Manager permission set.
-        /* code-analyzer-suppress ApexCRUDViolation ApexFlsViolation */
+        // USER_MODE: DocGen_Admin and DocGen_User grant access to DocGen_Button__mdt, and
+        // custom metadata fields have no FLS. LIMIT bounds the read: an org has at most a
+        // few dozen buttons. Action type is filtered below, because blank counts as Document.
         List<DocGen_Button__mdt> rows = [
             SELECT
                 DeveloperName,
@@ -87,8 +87,10 @@ public with sharing class DocGenButtonAdminController {
                 Active__c,
                 Record_Type_Developer_Names__c
             FROM DocGen_Button__mdt
+            WITH USER_MODE
             ORDER BY Object_API_Name__c, Sort_Order__c NULLS LAST, MasterLabel
-        ]; // NOPMD ApexCRUDViolation - button-manager-gated CMDT config read
+            LIMIT 1000
+        ];
         for (DocGen_Button__mdt c : rows) {
             String rowActionType = normalizeActionType(c.Action_Type__c);
             if (rowActionType != wantedActionType) {
@@ -118,21 +120,15 @@ public with sharing class DocGenButtonAdminController {
     @AuraEnabled(cacheable=true)
     public static List<Option> getTemplateOptions() {
         List<Option> out = new List<Option>();
-        // Button-manager-gated read of the template list for a picker; Name /
-        // API_Name are label fields. SYSTEM_MODE avoids the managed-package USER_MODE
-        // namespace pitfall (see DocGenController); class access is the gate.
-        DocGenFlsGuard.assertAccessible(
-            DocGen_Template__c.sObjectType,
-            new Set<String>{ 'Name', 'API_Name__c', 'Type__c', 'Lock_Output_Format__c' }
-        );
-        /* code-analyzer-suppress ApexCRUDViolation ApexFlsViolation */
+        // USER_MODE: DocGen_Admin and DocGen_User can read every field used here; a user
+        // without template access is refused instead of being shown the list.
         List<DocGen_Template__c> tpls = [
             SELECT Id, Name, API_Name__c, Type__c, Lock_Output_Format__c
             FROM DocGen_Template__c
             WHERE Is_Active__c = TRUE
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             ORDER BY Name
-        ]; // NOPMD ApexCRUDViolation - button-manager-gated template picker read
+        ];
         for (DocGen_Template__c t : tpls) {
             Boolean hasKey = String.isNotBlank(t.API_Name__c);
             out.add(

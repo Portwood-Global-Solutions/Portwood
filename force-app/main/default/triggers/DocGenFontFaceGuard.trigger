@@ -1,3 +1,7 @@
+// Security review (Checkmarx "Multiple triggers"): this is the only trigger on DocGen_Font_Face__c.
+// It is flagged because it handles three events in one trigger, which is the one-trigger-per-object
+// pattern; splitting it per event would create the multiple triggers the rule warns about. It only
+// rejects changes made outside Portwood Assets (addError) and sets no fields.
 trigger DocGenFontFaceGuard on DocGen_Font_Face__c(before insert, before update, before delete) {
     if (!DocGenFontController.authorizedMutation) {
         for (DocGen_Font_Face__c f : Trigger.isDelete ? Trigger.old : Trigger.new)

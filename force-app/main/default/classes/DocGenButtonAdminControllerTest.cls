@@ -143,6 +143,89 @@ private class DocGenButtonAdminControllerTest {
         System.assertEquals(null, DocGenButtonAdminController.sanitizeDevName(null));
     }
 
+    /** A Standard User, with the Portwood permission set named, or none when blank. */
+    private static User standardUser(String alias, String permissionSetName) {
+        User u;
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            Profile std = [SELECT Id FROM Profile WHERE Name = 'Standard User' WITH USER_MODE LIMIT 1];
+            String uniq = alias + String.valueOf(Datetime.now().getTime());
+            u = new User(
+                Alias = alias,
+                Email = uniq + '@example.com',
+                EmailEncodingKey = 'UTF-8',
+                LastName = 'ButtonTest',
+                LanguageLocaleKey = 'en_US',
+                LocaleSidKey = 'en_US',
+                ProfileId = std.Id,
+                TimeZoneSidKey = 'America/Los_Angeles',
+                Username = uniq + '@example.com.portwood'
+            );
+            Database.insert(u, AccessLevel.SYSTEM_MODE);
+            if (String.isNotBlank(permissionSetName)) {
+                List<String> names = new List<String>{ permissionSetName, 'portwoodglobal__' + permissionSetName };
+                PermissionSet ps = [SELECT Id FROM PermissionSet WHERE Name IN :names WITH USER_MODE LIMIT 1];
+                Database.insert(
+                    new PermissionSetAssignment(AssigneeId = u.Id, PermissionSetId = ps.Id),
+                    AccessLevel.SYSTEM_MODE
+                );
+            }
+        }
+        return u;
+    }
+
+    /**
+     * Checkmarx tasks 482–484: the button and template reads run WITH USER_MODE. A Portwood
+     * admin who is not a system administrator must still get the active templates and the
+     * button list.
+     */
+    @IsTest
+    static void portwoodAdminReadsButtonsAndTemplatesInUserMode() {
+        Database.insert(
+            new DocGen_Template__c(
+                Name = 'Button Picker Template',
+                API_Name__c = 'Button_Picker_Template',
+                Base_Object_API__c = 'Account',
+                Type__c = 'Word',
+                Is_Active__c = true
+            ),
+            AccessLevel.SYSTEM_MODE
+        );
+        User portwoodAdmin = standardUser('dgbtna', 'DocGen_Admin');
+
+        List<DocGenButtonAdminController.Option> options;
+        List<DocGenButtonAdminController.ButtonConfigDTO> buttons;
+        Test.startTest();
+        System.runAs(portwoodAdmin) {
+            options = DocGenButtonAdminController.getTemplateOptions();
+            buttons = DocGenButtonAdminController.getButtonConfigs('Document');
+        }
+        Test.stopTest();
+
+        Set<String> values = new Set<String>();
+        for (DocGenButtonAdminController.Option o : options) {
+            values.add(o.value);
+        }
+        System.assert(values.contains('key:Button_Picker_Template'), 'the active template is listed: ' + values);
+        System.assertNotEquals(null, buttons, 'the button list loads in user mode');
+    }
+
+    /** USER_MODE is enforced: a user with no Portwood access cannot list the templates. */
+    @IsTest
+    static void userWithoutPortwoodAccessCannotListTemplates() {
+        User outsider = standardUser('dgbtno', null);
+        Boolean refused = false;
+        Test.startTest();
+        System.runAs(outsider) {
+            try {
+                DocGenButtonAdminController.getTemplateOptions();
+            } catch (Exception e) {
+                refused = true;
+            }
+        }
+        Test.stopTest();
+        System.assert(refused, 'the template read must be refused without template access');
+    }
+
     private static void assertThrows(Map<String, Object> cfg, String context) {
         DocGenButtonAdminController.testMetadataOverride = true; // past the metadata gate to hit validation
         // NOTE: AuraHandledException.getMessage() returns "Script-thrown exception"

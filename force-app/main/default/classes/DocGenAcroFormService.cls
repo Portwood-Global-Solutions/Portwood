@@ -232,16 +232,13 @@ public with sharing class DocGenAcroFormService {
     }
 
     private static String loadActiveSnapshotJson(Id templateId) {
-        DocGenFlsGuard.assertAccessible(
-            DocGen_Template_Version__c.sObjectType,
-            new Set<String>{ 'Template__c', 'Is_Active__c' }
-        );
-        /* code-analyzer-suppress ApexFlsViolation */
+        // User mode: every Portwood permission set that generates documents grants read on
+        // DocGen_Template_Version__c, Template__c and Is_Active__c.
         List<DocGen_Template_Version__c> versions = [
             SELECT Id
             FROM DocGen_Template_Version__c
             WHERE Template__c = :templateId AND Is_Active__c = TRUE
-            WITH SYSTEM_MODE
+            WITH USER_MODE
             ORDER BY CreatedDate DESC
             LIMIT 1
         ];
