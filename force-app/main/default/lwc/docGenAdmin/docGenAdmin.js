@@ -7371,6 +7371,21 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             }
             if (templateBodyContentVersionId) {
                 this.showToast('Success', 'New version saved. You can now Generate to test it.', 'success');
+            } else if (saveResult && saveResult.bodyDropped) {
+                // #819 — the previous body doesn't fit the new Type (an .html file on a
+                // template now set to Word, Excel, PowerPoint or PDF), so the server left
+                // this version without one. "The body file was reused" would be wrong.
+                const fileLabel = this.acceptedFormats.join(' or ');
+                this.dispatchEvent(
+                    new ShowToastEvent({
+                        title: 'Saved — the new version has no document body yet',
+                        message:
+                            `The previous file is not a ${this.editTemplateType} file, so it was not carried into this version. ` +
+                            `Upload a ${fileLabel} file on Document & History, then use Save as New Version.`,
+                        variant: 'warning',
+                        mode: 'sticky'
+                    })
+                );
             } else if (this.activeMainTab === 'design') {
                 // Designer saves auto-stage any edits before reaching here, so
                 // "no new file" simply means the body didn't change — say so

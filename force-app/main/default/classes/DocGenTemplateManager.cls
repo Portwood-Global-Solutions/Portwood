@@ -46,6 +46,7 @@ public with sharing class DocGenTemplateManager {
         ];
 
         Id targetCvId = null;
+        Boolean fromAttachedFileFallback = false;
 
         if (!activeVersions.isEmpty()) {
             targetCvId = activeVersions[0].Content_Version_Id__c;
@@ -53,6 +54,7 @@ public with sharing class DocGenTemplateManager {
 
         // Fallback: If no active version OR active version has null CV ID (legacy/broken data)
         if (targetCvId == null) {
+            fromAttachedFileFallback = true;
             List<ContentDocumentLink> links = [
                 SELECT ContentDocumentId
                 FROM ContentDocumentLink
@@ -110,6 +112,36 @@ public with sharing class DocGenTemplateManager {
             throw new DocGenException('ContentVersion not found.');
         }
 
+        // #819 — a Word, Excel, PowerPoint or PDF version saved after a Type change
+        // has no body when the earlier file didn't fit the new Type. The newest
+        // attached file is then usually that earlier file (the old .html), which
+        // failed with "Could not load Zip". Name the missing file instead.
+        if (fromAttachedFileFallback) {
+            String templateType = templateTypeOf(templateId);
+            if (!DocGenController.isBodyFileForType(templateType, cvs[0].FileExtension, cvs[0].VersionData)) {
+                throw new DocGenException(
+                    'This ' +
+                        templateType +
+                        ' template has no ' +
+                        templateType +
+                        ' file as its body. Upload one on Document & History, then use Save as New Version.'
+                );
+            }
+        }
+
         return EncodingUtil.base64Encode(cvs[0].VersionData);
+    }
+
+    private static String templateTypeOf(Id templateId) {
+        DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Type__c' });
+        /* code-analyzer-suppress ApexFlsViolation */
+        List<DocGen_Template__c> templates = [
+            SELECT Type__c
+            FROM DocGen_Template__c
+            WHERE Id = :templateId
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        return templates.isEmpty() ? null : templates[0].Type__c;
     }
 }

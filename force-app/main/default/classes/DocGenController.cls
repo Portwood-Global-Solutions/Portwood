@@ -2976,6 +2976,105 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
         ];
     }
 
+    /** File extensions a Word, Excel, PowerPoint or PDF template body may have (#819). */
+    private static final Map<String, Set<String>> BODY_EXTENSIONS_BY_TYPE = new Map<String, Set<String>>{
+        'Word' => new Set<String>{ 'docx', 'docm', 'dotx', 'dotm' },
+        'Excel' => new Set<String>{ 'xlsx', 'xlsm', 'xltx', 'xltm' },
+        'PowerPoint' => new Set<String>{ 'pptx', 'pptm', 'potx', 'potm' },
+        'PDF' => new Set<String>{ 'pdf' }
+    };
+
+    /** Text file extensions that are never a Word, Excel, PowerPoint or PDF body (#819). */
+    private static final Set<String> TEXT_BODY_EXTENSIONS = new Set<String>{
+        'html',
+        'htm',
+        'xhtml',
+        'txt',
+        'xml',
+        'json',
+        'csv'
+    };
+
+    /**
+     * True when a stored file can be the body of a template of this Type (#819).
+     * Only Word, Excel, PowerPoint and PDF are checked; any other Type (HTML,
+     * Canvas) returns true because its body is checked elsewhere. The file
+     * extension decides: the Type's own extensions pass, while another Office or
+     * PDF extension, or an HTML/text one, fails. A file with no or an unfamiliar
+     * extension is decided by its first bytes: `PK\3\4` (ZIP) for Office,
+     * `%PDF-` for PDF. `data` is read only in that last case and may be null.
+     */
+    public static Boolean isBodyFileForType(String type, String fileExtension, Blob data) {
+        Boolean byExtension = bodyFitsTypeByExtension(type, fileExtension);
+        if (byExtension != null) {
+            return byExtension;
+        }
+        if (data == null) {
+            return false;
+        }
+        // Base64 of `PK\3\4` starts "UEsDB"; of `%PDF-` starts "JVBERi".
+        String head = EncodingUtil.base64Encode(data).left(8);
+        return bodyTypeOf(type) == 'PDF' ? head.startsWith('JVBERi') : head.startsWith('UEsDB');
+    }
+
+    /** True or false when the extension alone decides; null when the bytes must (#819). */
+    private static Boolean bodyFitsTypeByExtension(String type, String fileExtension) {
+        String bodyType = bodyTypeOf(type);
+        if (String.isBlank(bodyType) || !BODY_EXTENSIONS_BY_TYPE.containsKey(bodyType)) {
+            return true;
+        }
+        String ext = String.isBlank(fileExtension) ? '' : fileExtension.removeStart('.').toLowerCase();
+        if (BODY_EXTENSIONS_BY_TYPE.get(bodyType).contains(ext)) {
+            return true;
+        }
+        if (TEXT_BODY_EXTENSIONS.contains(ext)) {
+            return false;
+        }
+        for (Set<String> otherExtensions : BODY_EXTENSIONS_BY_TYPE.values()) {
+            if (otherExtensions.contains(ext)) {
+                return false;
+            }
+        }
+        return null;
+    }
+
+    private static String bodyTypeOf(String type) {
+        return (type == 'PPT' || type == 'PPTX') ? 'PowerPoint' : type;
+    }
+
+    /**
+     * Same check for a stored ContentVersion: reads its extension, and its bytes
+     * only when the extension alone can't decide (#819).
+     */
+    private static Boolean isBodyFileForType(String type, Id contentVersionId) {
+        DocGenFlsGuard.assertAccessible(ContentVersion.sObjectType, new Set<String>{ 'FileExtension' });
+        /* code-analyzer-suppress ApexFlsViolation */
+        List<ContentVersion> files = [
+            SELECT FileExtension
+            FROM ContentVersion
+            WHERE Id = :contentVersionId
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        if (files.isEmpty()) {
+            return false;
+        }
+        Boolean byExtension = bodyFitsTypeByExtension(type, files[0].FileExtension);
+        if (byExtension != null) {
+            return byExtension;
+        }
+        DocGenFlsGuard.assertAccessible(ContentVersion.sObjectType, new Set<String>{ 'VersionData' });
+        /* code-analyzer-suppress ApexFlsViolation */
+        List<ContentVersion> bodies = [
+            SELECT VersionData
+            FROM ContentVersion
+            WHERE Id = :contentVersionId
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        return !bodies.isEmpty() && isBodyFileForType(type, files[0].FileExtension, bodies[0].VersionData);
+    }
+
     /** Returns the next unique legacy-designer HTML body filename for a template. */
     private static String nextLegacyHtmlBodyFileName(Id templateId) {
         String titlePrefix = 'docgen_html_body_' + templateId + '_';
@@ -3427,6 +3526,25 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                     }
                 }
 
+                // #819 — the carry-forward above never looked at the NEW Type, so an
+                // HTML template switched to Word, Excel, PowerPoint or PDF without a
+                // new file kept its .html file as the body, and every generation then
+                // failed with "Could not load Zip" (or "AcroForm templates must be
+                // valid PDF files"). A Word-to-Excel switch did the same with the
+                // .docx. Carry a file forward only if it fits the new Type; otherwise
+                // leave this version without a body and tell the admin UI.
+                String newBodyType = (String) fields.get('Type__c');
+                if (
+                    String.isNotBlank(cvId) &&
+                    String.isNotBlank(newBodyType) &&
+                    !DocGenService.isHtmlBacked(newBodyType) &&
+                    (String.isBlank(contentVersionId) || contentVersionId == priorContentVersionId) &&
+                    !isBodyFileForType(newBodyType, (Id) cvId)
+                ) {
+                    cvId = null;
+                    saveResult.put('bodyDropped', true);
+                }
+
                 // Legacy HTML designer saves must never make two template
                 // versions point at the same body file. The client can submit
                 // the prior CV when no new body was uploaded, so make an
@@ -3568,7 +3686,10 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 // Keep the guard here as well as in the queueable: this prevents an
                 // HTML/ZIP upload from ever entering that pipeline during Save as
                 // New Version.
-                if (isDocxBodyType((String) fields.get('Type__c'))) {
+                // #819 — a version saved without a body has nothing to unpack.
+                if (
+                    isDocxBodyType((String) fields.get('Type__c')) && String.isNotBlank(version.Content_Version_Id__c)
+                ) {
                     DocGenService.enqueueTemplateImageExtraction(templateId, version.Id);
                 }
 

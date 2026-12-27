@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Changing an HTML template to Word, Excel, PowerPoint or PDF and saving a new version without uploading a file no longer leaves the template unable to generate with `Could not load Zip`. The HTML file is no longer used as the new version's document. The save now warns that the new version has no document yet, and generating names the missing file. [Issue #819](https://github.com/Portwood-Global-Solutions/Portwood/issues/819)
+
+### Fixed
+
+- **A Type change kept a body that didn't fit the new Type (#819).** When Save as New Version ran without an upload, `saveTemplate` carried the prior active version's `Content_Version_Id__c` forward, or fell back to the newest file attached to the template. It checked that file only when the new Type was HTML-backed. An HTML template switched to Word, Excel, PowerPoint or PDF therefore pointed its new version at the same `.html` file. Every generation failed with `Could not load Zip`, or `AcroForm templates must be valid PDF files` for PDF, and Word/PowerPoint also queued image extraction against the HTML file. A Word-to-Excel switch did the same with the `.docx`. New `DocGenController.isBodyFileForType` decides by file extension, and by the `PK\3\4` or `%PDF-` signature only when the extension can't decide. A carried-forward or fallback file that doesn't fit is now dropped, and the save returns `bodyDropped: true`, which the admin UI shows as a sticky warning. Image extraction is not queued for a version without a body. When `DocGenTemplateManager.getTemplateFileContent` falls back to an attached file for such a version, a file that doesn't fit the Type now raises `This Word template has no Word file as its body…` instead of the ZIP error. Versions saved before this fix still point at the old file; uploading the right file and saving again repairs them.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
