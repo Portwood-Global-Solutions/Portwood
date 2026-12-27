@@ -117,7 +117,7 @@ public with sharing class DocGenBrowserPdf {
         if (String.isBlank(objectName) || !Schema.getGlobalDescribe().containsKey(objectName)) {
             throw new DocGenException('The template requires a valid Salesforce source object.');
         }
-        String safeFilter = DocGenBulkCondition.combineRouted(objectName, condition, template.Record_Filter__c);
+        String safeFilter = DocGenBulkController.validatedBulkFilter(objectName, condition, template.Record_Filter__c);
         String safeSort = DocGenBulkController.normalizeSortOrder(objectName, sortOrder);
         String ordered = String.isBlank(safeSort) ? 'Id ASC' : safeSort;
         if (!Pattern.compile('(?i)(^|,\\s*)Id(\\s|$)').matcher(ordered).find()) {

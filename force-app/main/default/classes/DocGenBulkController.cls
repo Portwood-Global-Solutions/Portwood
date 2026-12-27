@@ -206,7 +206,7 @@ public with sharing class DocGenBulkController {
             }
             // This looks like a field name — allowlist validate against Schema
             if (!isAllowedFieldPath(t, fieldMap)) {
-                throw DocGenService.ahe(invalidFieldMessage('Invalid field in filter condition: ', t, fieldMap));
+                throw new DocGenException(invalidFieldMessage('Invalid field in filter condition: ', t, fieldMap));
             }
         }
     }
@@ -1852,12 +1852,31 @@ public with sharing class DocGenBulkController {
             LIMIT 1
         ];
         if (!templates.isEmpty()) {
-            DocGenBulkCondition.combineRouted(
+            validatedBulkFilter(
                 templates[0].Base_Object_API__c,
                 condition,
                 templates[0].Record_Filter__c
             );
         }
+    }
+
+    public static String validatedBulkFilter(String objectName, String condition, String templateFilter) {
+        String combined = DocGenBulkCondition.combineRouted(objectName, condition, templateFilter);
+        // The subquery parser already checks both fragments against their respective objects.
+        if (String.isNotBlank(combined) && !DocGenBulkCondition.hasSubquery(condition) &&
+            !DocGenBulkCondition.hasSubquery(templateFilter)) {
+            SObjectType source = Schema.getGlobalDescribe().get(objectName);
+            if (source == null) {
+                throw new DocGenException('Invalid or inaccessible object.');
+            }
+            Map<String, Schema.SObjectField> fields = source.getDescribe().fields.getMap();
+            for (String fragment : new List<String>{ condition, templateFilter }) {
+                if (String.isNotBlank(fragment)) {
+                    validateWhereClauseFields(fragment, fields);
+                }
+            }
+        }
+        return combined;
     }
 
     public static String templateBaseObject(Id templateId) {
