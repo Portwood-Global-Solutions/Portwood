@@ -109,6 +109,27 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
     global static List<Response> generateBulkDocuments(List<Request> requests) {
         List<Response> responses = new List<Response>();
 
+        Set<Id> ids = new Set<Id>();
+        Set<String> names = new Set<String>();
+        for (Request req : requests) {
+            if (req != null && req.browserMerge != true && String.isBlank(req.reportId)) {
+                if (req.templateId != null) {
+                    ids.add(req.templateId);
+                } else if (String.isNotBlank(req.templateApiName)) {
+                    names.add(req.templateApiName);
+                }
+            }
+        }
+        DocGenBulkController.FlowTemplates templates;
+        String loadError;
+        if (requests.size() > 1 && (!ids.isEmpty() || !names.isEmpty())) {
+            try {
+                templates = new DocGenBulkController.FlowTemplates(ids, names);
+            } catch (Exception e) {
+                loadError = e.getMessage();
+            }
+        }
+
         for (Request req : requests) {
             Response res = new Response();
 
@@ -118,8 +139,15 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
                 // DocGenFlowAction. Resolution happens inside the try so a bad API
                 // name surfaces on the Error Message output instead of faulting
                 // the interview.
+                Boolean regular = req.browserMerge != true && String.isBlank(req.reportId);
+                if (regular && loadError != null) {
+                    throw new DocGenException(loadError);
+                }
+                Boolean pooled = regular && templates != null;
                 if (req.templateId == null) {
-                    req.templateId = DocGenService.templateIdByApiName(req.templateApiName);
+                    req.templateId = pooled && String.isNotBlank(req.templateApiName)
+                        ? templates.resolve(req.templateApiName)
+                        : DocGenService.templateIdByApiName(req.templateApiName);
                 }
                 if (req.templateId == null) {
                     throw new DocGenException('Provide Template ID or Template API Name.');
@@ -154,7 +182,7 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
                 // A saved report resolves to the same `Id IN (...)` clause the Bulk
                 // Generation screen uses, built only from typed IDs the report returned.
                 String filterObject = (req.recordIds != null || fromReport) && String.isNotBlank(req.queryCondition)
-                    ? DocGenBulkController.templateBaseObject(req.templateId)
+                    ? (pooled ? templates.baseObject(req.templateId) : DocGenBulkController.templateBaseObject(req.templateId))
                     : null;
                 if (fromReport) {
                     String reportCondition = DocGenBulkController.reportConditionInternal(
@@ -199,6 +227,8 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
                         req.sortOrder,
                         req.duplexPadding
                     );
+                } else if (pooled) {
+                    res.jobId = templates.submit(req, effectiveCondition, mergePdf, batchSize, mergeOnly);
                 } else {
                     res.jobId = DocGenBulkController.submitJobInternal(
                         req.templateId,

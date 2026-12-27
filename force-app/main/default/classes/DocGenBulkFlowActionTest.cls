@@ -639,4 +639,50 @@ private class DocGenBulkFlowActionTest {
             System.assertEquals('test', res.errorMessage, 'errorMessage should match assigned value');
         }
     }
+
+    @IsTest
+    static void combinedRequestsShareTemplateReads() {
+        Id templateId = [SELECT Id FROM DocGen_Template__c LIMIT 1].Id;
+        List<DocGenBulkFlowAction.Request> requests = new List<DocGenBulkFlowAction.Request>();
+        for (Integer idx = 0; idx < 21; idx++) {
+            DocGenBulkFlowAction.Request req = new DocGenBulkFlowAction.Request();
+            req.templateId = templateId;
+            req.queryCondition = 'Name != null';
+            requests.add(req);
+        }
+        // This test measures submission. Roll back queued work before Apex tries to
+        // execute 21 batches in a single test. The next test runs one batch end to end.
+        Savepoint checkpoint = Database.setSavepoint();
+        Integer before = Limits.getQueries();
+        List<DocGenBulkFlowAction.Response> results = DocGenBulkFlowAction.generateBulkDocuments(requests);
+        Integer used = Limits.getQueries() - before;
+        Database.rollback(checkpoint);
+        System.assertEquals(21, results.size(), 'Return a response for every request');
+        Set<Id> jobs = new Set<Id>();
+        for (DocGenBulkFlowAction.Response result : results) {
+            System.assertEquals(true, result.success, 'Job submission failed: ' + result.errorMessage);
+            jobs.add(result.jobId);
+        }
+        System.assertEquals(21, jobs.size(), 'Each request should have a distinct job');
+        System.assert(used < 5, 'Expected a shared template query, got ' + used);
+    }
+
+    @IsTest
+    static void pooledBatchLoadsItsJobWhenItStarts() {
+        DocGenBulkFlowAction.Request valid = new DocGenBulkFlowAction.Request();
+        valid.templateId = [SELECT Id FROM DocGen_Template__c LIMIT 1].Id;
+        valid.queryCondition = 'Name = \'Test Account 1\'';
+        DocGenBulkFlowAction.Request invalid = new DocGenBulkFlowAction.Request();
+        invalid.templateApiName = 'MissingTemplate';
+        invalid.queryCondition = valid.queryCondition;
+        Test.startTest();
+        List<DocGenBulkFlowAction.Response> results = DocGenBulkFlowAction.generateBulkDocuments(
+            new List<DocGenBulkFlowAction.Request>{ invalid, valid }
+        );
+        Test.stopTest();
+        System.assertEquals(false, results[0].success, 'Missing template should fail independently');
+        Id jobId = results[1].jobId;
+        DocGen_Job__c job = [SELECT Total_Records__c FROM DocGen_Job__c WHERE Id = :jobId];
+        System.assertEquals(1, job.Total_Records__c, 'Batch should apply the submitted condition');
+    }
 }

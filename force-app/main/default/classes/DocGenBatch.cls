@@ -114,6 +114,18 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
      * @param mergeOnly Whether to only generate merged PDF without individual files
      */
     public DocGenBatch(Id jobId, Boolean mergeMode, Boolean mergeOnly) {
+        this(jobId, mergeMode, mergeOnly, false);
+    }
+
+    // Give each batch its own query budget instead of reading its job in the Flow loop.
+    public static DocGenBatch forFlow(Id jobId, Boolean mergeMode, Boolean mergeOnly) {
+        return new DocGenBatch(jobId, mergeMode, mergeOnly, true);
+    }
+
+    private Boolean deferred;
+
+    private DocGenBatch(Id jobId, Boolean mergeMode, Boolean mergeOnly, Boolean deferred) {
+        this.deferred = deferred;
         this.jobId = jobId;
         this.mergeMode = mergeMode || (mergeOnly == true);
         this.mergeOnly = (mergeOnly == true);
@@ -128,6 +140,12 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
             DocGen_Job__c.sObjectType,
             new Set<String>{ 'Template__c', 'Query_Condition__c', 'Sort_Order__c', 'Duplex_Padding__c' }
         );
+        if (!deferred) {
+            loadJob();
+        }
+    }
+
+    private void loadJob() {
         /* code-analyzer-suppress ApexFlsViolation */
         DocGen_Job__c job = [
             SELECT
@@ -223,6 +241,10 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
     }
 
     public Database.QueryLocator start(Database.BatchableContext bc) {
+        if (deferred == true) {
+            loadJob();
+            deferred = false;
+        }
         // Cancelled while still queued: run no records and keep the Cancelled status.
         if (DocGenJobCancel.isCancelled(jobId)) {
             return Database.getQueryLocator([SELECT Id FROM DocGen_Job__c WHERE Id = NULL WITH SYSTEM_MODE]);
