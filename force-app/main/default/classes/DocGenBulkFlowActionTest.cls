@@ -15,6 +15,27 @@ private class DocGenBulkFlowActionTest {
     }
 
     @IsTest
+    static void rejectsUnknownFilterFieldsBeforeCreatingJobs() {
+        DocGen_Template__c template = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        DocGenBulkFlowAction.Request req = new DocGenBulkFlowAction.Request();
+        req.templateId = template.Id;
+        req.queryCondition = 'Not_A_Real_Field__c = \'x\'';
+        for (Boolean templateFilter : new List<Boolean>{ false, true }) {
+            if (templateFilter) {
+                template.Record_Filter__c = req.queryCondition;
+                Database.update(template, AccessLevel.SYSTEM_MODE);
+                req.queryCondition = 'Name != null';
+            }
+            DocGenBulkFlowAction.Response result = DocGenBulkFlowAction.generateBulkDocuments(
+                new List<DocGenBulkFlowAction.Request>{ req }
+            )[0];
+            System.assertEquals(false, result.success, 'Unknown field must fail at submit');
+            System.assert(result.errorMessage.contains('Not_A_Real_Field__c'), result.errorMessage);
+            System.assertEquals(0, [SELECT COUNT() FROM DocGen_Job__c], 'No failed job should be created');
+        }
+    }
+
+    @IsTest
     static void testGenerateBulkDocuments() {
         User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
         System.runAs(u) {
