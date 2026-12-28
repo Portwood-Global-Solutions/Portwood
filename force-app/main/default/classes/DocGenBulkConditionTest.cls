@@ -392,6 +392,56 @@ private class DocGenBulkConditionTest {
     }
 
     @IsTest
+    static void runnableCheckStepsAsideWhenTheSoqlBudgetIsNearlySpent() {
+        String bad = 'Not_A_Real_Field__c = \'x\'';
+        System.runAs(me()) {
+            Boolean threwWithBudget = false;
+            try {
+                DocGenBulkCondition.assertRunnable('Account', bad);
+            } catch (DocGenException e) {
+                threwWithBudget = true;
+            }
+            System.assert(threwWithBudget, 'With queries to spare, an unknown field must be rejected.');
+
+            // Spend the budget down to the reserve. The check must then not run at all,
+            // so it can never be the query that hits the uncatchable SOQL limit.
+            while (Limits.getLimitQueries() - Limits.getQueries() > DocGenBulkCondition.SOQL_RESERVE) {
+                Integer spend = [SELECT COUNT() FROM Account WHERE Name = 'SJ Mail'];
+            }
+            Integer before = Limits.getQueries();
+            DocGenBulkCondition.assertRunnable('Account', bad);
+            System.assertEquals(before, Limits.getQueries(), 'The check must use no query when the budget is low.');
+        }
+    }
+
+    @IsTest
+    static void contextQueryErrorsAreNotTreatedAsBadFilters() {
+        // Raised inside a record save on large objects, or under load. The batch runs the
+        // filter later in its own transaction, so these must not block the submit.
+        System.assert(
+            DocGenBulkCondition.isContextError(
+                'Non-selective query against large object type (more than 200000 rows). ' +
+                'Consider an indexed filter or contact salesforce.com about custom indexing.'
+            )
+        );
+        System.assert(DocGenBulkCondition.isContextError('Your query request was running for too long.'));
+        System.assert(
+            DocGenBulkCondition.isContextError('QUERY_TIMEOUT: Your query request was running for too long.')
+        );
+        // Errors caused by the filter itself are still rejected.
+        System.assert(
+            !DocGenBulkCondition.isContextError('No such column \'Not_A_Real_Field__c\' on entity \'Account\'.')
+        );
+        System.assert(!DocGenBulkCondition.isContextError('unexpected token: \'LIMIT\''));
+        System.assert(
+            !DocGenBulkCondition.isContextError(
+                'value of filter criterion for field \'AnnualRevenue\' must be of type double'
+            )
+        );
+        System.assert(!DocGenBulkCondition.isContextError(null));
+    }
+
+    @IsTest
     static void flowCombinesSemiJoinWithRecordIds() {
         System.runAs(me()) {
             String combined = DocGenBulkFlowAction.buildEffectiveCondition(

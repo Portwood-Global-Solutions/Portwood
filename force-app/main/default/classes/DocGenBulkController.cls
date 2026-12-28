@@ -1746,7 +1746,11 @@ public with sharing class DocGenBulkController {
             DocGenService.assertTemplateNotHtmlOutput(templateId);
             Boolean isMergeOnly = (mergeOnly == true);
             Boolean isMergeMode = (mergePdf == true) || isMergeOnly;
-            if (isMergeMode && isFillablePdfTemplate(templateId)) {
+            // One read of Type__c serves both merge checks below. It used to be read
+            // twice, and the saved query pays for the #811 filter check, so a merged
+            // submit uses no more SOQL than it did.
+            String mergeType = isMergeMode ? templateType(templateId) : null;
+            if (mergeType == 'PDF') {
                 throw new DocGenException(
                     'Fillable PDF templates can be generated in bulk as Individual Files. ' +
                     'Turn off Merged PDF and Merge Only for this template.'
@@ -1755,7 +1759,7 @@ public with sharing class DocGenBulkController {
             // Fail up front rather than per-record. generateHtmlForRecord throws for
             // these too, but only once the batch is already running — which surfaces
             // as N failed records on a job that should never have started.
-            String unmergeable = isMergeMode ? unmergeableTemplateType(templateId) : null;
+            String unmergeable = unmergeableType(mergeType);
             if (unmergeable != null) {
                 throw new DocGenException(
                     unmergeable +
@@ -1882,9 +1886,10 @@ public with sharing class DocGenBulkController {
         return templates[0].Base_Object_API__c;
     }
 
-    private static Boolean isFillablePdfTemplate(Id templateId) {
+    /** The template's Type__c, or null when there is no such template. */
+    private static String templateType(Id templateId) {
         if (templateId == null) {
-            return false;
+            return null;
         }
         DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Type__c' });
         /* code-analyzer-suppress ApexFlsViolation */
@@ -1895,7 +1900,7 @@ public with sharing class DocGenBulkController {
             WITH SYSTEM_MODE
             LIMIT 1
         ];
-        return !templates.isEmpty() && templates[0].Type__c == 'PDF';
+        return templates.isEmpty() ? null : templates[0].Type__c;
     }
 
     /**
@@ -1909,23 +1914,11 @@ public with sharing class DocGenBulkController {
      */
     @TestVisible
     private static String unmergeableTemplateType(Id templateId) {
-        if (templateId == null) {
-            return null;
-        }
-        DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Type__c' });
-        /* code-analyzer-suppress ApexFlsViolation */
-        List<DocGen_Template__c> templates = [
-            SELECT Type__c
-            FROM DocGen_Template__c
-            WHERE Id = :templateId
-            WITH SYSTEM_MODE
-            LIMIT 1
-        ];
-        if (templates.isEmpty()) {
-            return null;
-        }
-        String t = templates[0].Type__c;
-        return (t == 'PowerPoint' || t == 'Excel') ? t : null;
+        return unmergeableType(templateType(templateId));
+    }
+
+    private static String unmergeableType(String templateType) {
+        return (templateType == 'PowerPoint' || templateType == 'Excel') ? templateType : null;
     }
 
     /**

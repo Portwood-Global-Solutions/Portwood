@@ -21,6 +21,11 @@ public with sharing class DocGenBulkCondition {
     private static final Integer MAX_GROUP_DEPTH = 20;
     private static final Integer MAX_RELATIONSHIP_HOPS = 5;
     private static final Integer MAX_SEMI_JOINS = 2;
+    // assertRunnable() runs only while more SOQL queries than this remain. A submit
+    // needs one more after the check (the DocGenBatch constructor), and the rest is
+    // left for whatever the calling Flow or Apex does next.
+    @TestVisible
+    private static final Integer SOQL_RESERVE = 10;
     private static final Pattern FIELD_PATH = Pattern.compile('[a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z][a-zA-Z0-9_]*)*');
     private static final Pattern NUMBER_LITERAL = Pattern.compile(
         '[+-]?(?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+)(?:[Ee][+-]?[0-9]+)?'
@@ -129,11 +134,21 @@ public with sharing class DocGenBulkCondition {
      * submit reach this outside an Aura request, where AuraHandledException becomes an
      * uncatchable LimitException.
      *
+     * The check never blocks a job that would have run. It is skipped when it cannot be
+     * afforded, and the submit then behaves as it did before the check existed:
+     *  - Fewer than SOQL_RESERVE queries left in the transaction. A Flow that starts many
+     *    jobs at once must not reach the uncatchable SOQL limit because of this query.
+     *  - A query error that depends on where the query runs rather than on the filter
+     *    (see isContextError). The job runs the filter later, in its own transaction.
+     *
      * @param objectName  the template's base object
      * @param whereClause the selection as combineRouted() returns it
      */
     public static void assertRunnable(String objectName, String whereClause) {
         if (String.isBlank(whereClause)) {
+            return;
+        }
+        if (Limits.getLimitQueries() - Limits.getQueries() <= SOQL_RESERVE) {
             return;
         }
         SObjectType objectType = String.isBlank(objectName) ? null : Schema.getGlobalDescribe().get(objectName);
@@ -145,8 +160,24 @@ public with sharing class DocGenBulkCondition {
         try {
             Database.query(query, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection - Schema object name, filter already through combineRouted, user-mode query
         } catch (QueryException e) {
+            if (isContextError(e.getMessage())) {
+                return;
+            }
             throw new DocGenException('Invalid filter condition: ' + e.getMessage());
         }
+    }
+
+    /**
+     * Query errors that mean "this query cannot run here", not "this filter is wrong".
+     * Inside a record save (a trigger or a record-triggered Flow) Salesforce refuses a
+     * non-selective query on an object with more than 200,000 records. The bulk job runs
+     * the same filter later in its own transaction, where that rule does not apply. A
+     * query timeout depends on load, not on the filter.
+     */
+    @TestVisible
+    private static Boolean isContextError(String message) {
+        String m = message == null ? '' : message.toLowerCase();
+        return m.contains('non-selective query') || m.contains('running for too long') || m.contains('query_timeout');
     }
 
     public static String validate(String objectName, String condition) {
