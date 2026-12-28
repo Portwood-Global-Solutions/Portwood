@@ -2311,6 +2311,8 @@ Zoom changes only the document. The **Decline** and signing buttons stay the sam
 
 The zoom level appears beside the buttons. The document can zoom up to 500%. Zooming does not move your signature fields: each one still lands at the same spot on the signed document.
 
+Large sheets, such as A1 engineering drawings, can zoom further: pages about A3 size zoom to about 700%, and A2, A1 and A0 pages to 1000%. The limit follows the page you are viewing, so an A4 page in the same document still stops at 500%. When you zoom deep into a page, the part on screen sharpens a moment after you stop moving, so small dimensions and notes stay readable. When the document has a large sheet, a **Fit page** button also appears; choose it to see the whole page in the viewer.
+
 If you need everything on the page larger, including the buttons, your browser's own zoom still works.
 
 #### After signing

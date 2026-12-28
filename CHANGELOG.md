@@ -6,6 +6,7 @@ Senders can combine several PDFs from a record into one document and send it for
 
 - Prepare PDF can combine up to 10 PDFs attached to the record, in the order you choose, into one signing document. [Issue #777](https://github.com/Portwood-Global-Solutions/Portwood/issues/777)
 - A Flow can send one PDF, or up to 10 combined, from a record for signature, with fields where you choose or a signature at the end of the document. [Issue #778](https://github.com/Portwood-Global-Solutions/Portwood/issues/778)
+- Signers can zoom into large drawings, such as A1 sheets, and read fine detail sharply on a phone or a computer. [Issue #779](https://github.com/Portwood-Global-Solutions/Portwood/issues/779)
 
 ### Added
 
@@ -16,6 +17,8 @@ Senders can combine several PDFs from a record into one document and send it for
 - **Signing fields from Flow (#778).** The new **DocGenSignatureField** Apex-Defined type places a Signature, Initials, Date, Date Picker or Title field for a signer, on a page of the whole document or of one file, at a position in points from the bottom-left corner. A signer with no Signature field gets one at the bottom of the last page, so no positions are needed for a simple send.
 - **Document built on first open (#778).** Salesforce cannot read a PDF's pages on the server, so the signing document is built when the first signer opens the link, after their email code when one is required. Their browser reads the pinned file versions and combines them with pdf-lib (one file is used exactly as it is, copied on the server). Portwood checks that every field fits its page, saves the document once, and the request then signs, completes and certifies like any prepared PDF. A field that does not fit stops with a message naming the field, and nothing is signed. Later signers cannot open the request before the first signer has signed. **Create Signature Request** is unchanged.
 - Apex tests in `DocGenSendRecordPdfsFlowActionTest`, the `scripts/e2e-06h-flow-record-pdfs.apex` e2e script, and the offline check `scripts/qa/flow-record-pdfs-check.mjs`.
+- **Sharp deep zoom on large sheets (#779).** Zoomed past what one page image can hold sharply, the signing viewer draws only the part of the page on screen at full screen resolution, over the page. The page image drops back to its normal size meanwhile, so zooming in uses less memory than before. A drawing now stays sharp at maximum zoom instead of going soft past about 2×. Drawing that is no longer needed is cancelled, and a page that leaves the screen releases its sharp area. Phones get a smaller memory budget. Pages about A3 or larger zoom further: A3 to about 700%, and A2, A1 and A0 to 1000%. Letter and A4 still stop at 500%. A new **Fit page** button, shown only when the document has a large sheet, fits the whole page in the viewer. Signing fields, stamping and the signed PDF are unchanged.
+- The real-browser check `scripts/qa/signing-large-sheet-zoom-check.mjs` and deep-zoom assertions in `scripts/qa/signing-page-dpr-check.mjs`. `scripts/qa/signing-document-zoom-check.mjs` now starts on Windows.
 
 ### Fixed
 

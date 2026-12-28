@@ -568,6 +568,12 @@
                 .pdf-viewer .dg-page-wrap canvas {
                     display: block;
                 }
+                /* #779 — the sharp visible part of a deeply zoomed page, drawn over the page
+                   canvas and under the sign-spot chips. Display only; never stamped. */
+                .pdf-viewer .dg-page-wrap canvas.dg-page-detail {
+                    position: absolute;
+                    pointer-events: none;
+                }
                 .pdf-viewer .spinner-container {
                     position: absolute;
                     inset: 0;
@@ -1000,6 +1006,15 @@
                                 &minus;
                             </button>
                             <button id="pdf-zoom-fit" class="btn" type="button" disabled="disabled">Fit width</button>
+                            <button
+                                id="pdf-zoom-page"
+                                class="btn"
+                                type="button"
+                                disabled="disabled"
+                                style="display: none"
+                            >
+                                Fit page
+                            </button>
                             <button id="pdf-zoom-in" class="btn" type="button" aria-label="Zoom in" disabled="disabled">
                                 +
                             </button>
@@ -1246,6 +1261,19 @@
                     var documentZoom = 1;
                     var MAX_DOCUMENT_ZOOM = 5;
                     var ZOOM_STEP = 1.25;
+                    // #779 — deep zoom on large sheets (A3 and up, e.g. A1 drawings). When a page
+                    // in view needs more pixels than one page canvas may hold, only the part on
+                    // screen is drawn at full sharpness, in a detail canvas over the page canvas.
+                    // The page canvas drops back to its base render, so zooming in uses less
+                    // memory than one giant canvas would. Chips and stamping are unchanged.
+                    var DETAIL_MARGIN = 0.25; // also draw a quarter view past each edge, so small pans stay sharp
+                    var DETAIL_PIXEL_BUDGET = MAX_CANVAS_PIXELS; // every detail canvas together
+                    var DETAIL_PHONE_BUDGET = 8388608; // 8 MP on touch-first devices
+                    var DETAIL_MAX_SIDE = 8192;
+                    var A4_AREA = 500990; // 595 x 842 points
+                    var LARGE_SHEET_AREA = 1000000; // about A3; larger pages zoom deeper and get Fit page
+                    var DEEP_ZOOM_MAX = 10;
+                    var minZoom = 1; // Fit page may go below fit width; zooming never goes below it
                     var lastViewKey = '';
                     var lastMovedAt = 0;
                     var refreshedViewKey = ''; // view the last refresh evaluated
@@ -1322,6 +1350,77 @@
                         return Math.max(baseRatio, Math.min(want, cap));
                     }
 
+                    // #779 — the resolution a page in view should have, before any cap.
+                    function detailRatio(deviceRatio, zoom) {
+                        return Math.min(MAX_DEVICE_RATIO, deviceRatio || 1) * Math.max(1, zoom || 1);
+                    }
+
+                    // #779 — true when the whole page can't be drawn sharp within its pixel
+                    // allowance, so only the visible part should be. The margin stops a page
+                    // near the threshold from flipping between the two on every refresh.
+                    function needsDetail(viewport, deviceRatio, zoom, pixelAllowance) {
+                        var cap = Math.sqrt(pixelAllowance / (viewport.width * viewport.height));
+                        return detailRatio(deviceRatio, zoom) > cap * (1 + ZOOM_MIN_CHANGE);
+                    }
+
+                    // #779 — which part of a page to draw sharp, in the page's CSS-pixel units.
+                    // `view` is the visible part of the page. Adds DETAIL_MARGIN around it, then
+                    // keeps within the pixel budget: drop the margin first, then lower the
+                    // resolution. Returns null when the base render is already as sharp. Pure —
+                    // scripts/qa/signing-page-dpr-check.mjs exercises it directly.
+                    function detailPlan(viewport, view, ratio, baseRatio, pixelBudget) {
+                        if (!view || view.w < 1 || view.h < 1) {
+                            return null;
+                        }
+                        function clamp(mx, my) {
+                            var x = Math.max(0, view.x - mx);
+                            var y = Math.max(0, view.y - my);
+                            return {
+                                x: x,
+                                y: y,
+                                w: Math.min(viewport.width, view.x + view.w + mx) - x,
+                                h: Math.min(viewport.height, view.y + view.h + my) - y
+                            };
+                        }
+                        var area = clamp(view.w * DETAIL_MARGIN, view.h * DETAIL_MARGIN);
+                        if (area.w * area.h * ratio * ratio > pixelBudget) {
+                            area = clamp(0, 0);
+                        }
+                        var r = Math.min(
+                            ratio,
+                            Math.sqrt(pixelBudget / (area.w * area.h)),
+                            DETAIL_MAX_SIDE / Math.max(area.w, area.h)
+                        );
+                        if (r <= baseRatio * (1 + ZOOM_MIN_CHANGE)) {
+                            return null;
+                        }
+                        return { x: area.x, y: area.y, w: area.w, h: area.h, ratio: r, view: view };
+                    }
+
+                    // #779 — does an existing or pending detail render already cover this view
+                    // at about this resolution? Then a refresh leaves it alone.
+                    function detailCovers(plan, view, ratio) {
+                        return (
+                            !!plan &&
+                            view.x >= plan.x - 0.5 &&
+                            view.y >= plan.y - 0.5 &&
+                            view.x + view.w <= plan.x + plan.w + 0.5 &&
+                            view.y + view.h <= plan.y + plan.h + 0.5 &&
+                            Math.abs(plan.ratio - ratio) <= plan.ratio * ZOOM_MIN_CHANGE
+                        );
+                    }
+
+                    // #779 — deepest zoom for a page of this size in PDF points. Pages smaller
+                    // than about A3 keep MAX_DOCUMENT_ZOOM; larger sheets go deeper, up to
+                    // DEEP_ZOOM_MAX, because only their visible part is drawn sharp.
+                    function maxZoomForSize(width, height) {
+                        var area = width * height;
+                        if (area < LARGE_SHEET_AREA) {
+                            return MAX_DOCUMENT_ZOOM;
+                        }
+                        return Math.min(DEEP_ZOOM_MAX, MAX_DOCUMENT_ZOOM * Math.sqrt(area / A4_AREA));
+                    }
+
                     function pinchZoom() {
                         var vv = window.visualViewport;
                         return vv && vv.scale > 1 ? vv.scale : 1;
@@ -1381,6 +1480,166 @@
                         );
                     }
 
+                    // #779 — the part of a page that is on screen, in the page's CSS-pixel units
+                    // (the units of entry.viewport and the chips), or null when none is.
+                    function visibleRegion(entry) {
+                        var r = entry.wrapEl.getBoundingClientRect();
+                        var box = viewerEl ? viewerEl.getBoundingClientRect() : r;
+                        var vv = window.visualViewport;
+                        var left = Math.max(box.left, vv ? vv.offsetLeft : 0, r.left);
+                        var top = Math.max(box.top, vv ? vv.offsetTop : 0, r.top);
+                        var right = Math.min(box.right, vv ? vv.offsetLeft + vv.width : window.innerWidth, r.right);
+                        var bottom = Math.min(box.bottom, vv ? vv.offsetTop + vv.height : window.innerHeight, r.bottom);
+                        var f = r.width / entry.viewport.width;
+                        if (!(f > 0) || right <= left || bottom <= top) {
+                            return null;
+                        }
+                        return {
+                            x: (left - r.left) / f,
+                            y: (top - r.top) / f,
+                            w: (right - left) / f,
+                            h: (bottom - top) / f
+                        };
+                    }
+
+                    function detailBudget() {
+                        var coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+                        return coarse ? DETAIL_PHONE_BUDGET : DETAIL_PIXEL_BUDGET;
+                    }
+
+                    function releaseCanvas(canvas) {
+                        if (canvas) {
+                            canvas.width = 0;
+                            canvas.height = 0;
+                        }
+                    }
+
+                    // #779 — cancel any detail render and take the detail canvas away.
+                    function dropDetail(entry) {
+                        var d = entry.detail;
+                        if (!d) {
+                            return;
+                        }
+                        entry.detail = null;
+                        if (d.task) {
+                            d.task.cancel();
+                        }
+                        if (d.canvas && d.canvas.parentNode) {
+                            d.canvas.parentNode.removeChild(d.canvas);
+                        }
+                        releaseCanvas(d.canvas);
+                    }
+
+                    // #779 — draw plan's region of the page into a new detail canvas and swap it
+                    // in when done, so the current one (or the base render) stays meanwhile. The
+                    // canvas sits in the page wrap in CSS-pixel units, so it lines up with the
+                    // page and chips at every zoom; PDF.js handles /Rotate through the viewport.
+                    function renderDetail(entry, plan) {
+                        var previous = entry.detail;
+                        if (previous && previous.task) {
+                            previous.task.cancel();
+                        }
+                        var vp = entry.pdfPage.getViewport({ scale: entry.viewport.scale * plan.ratio });
+                        var next = document.createElement('canvas');
+                        next.className = 'dg-page-detail';
+                        next.width = Math.max(1, Math.ceil(plan.w * plan.ratio));
+                        next.height = Math.max(1, Math.ceil(plan.h * plan.ratio));
+                        next.style.left = plan.x + 'px';
+                        next.style.top = plan.y + 'px';
+                        next.style.width = next.width / plan.ratio + 'px';
+                        next.style.height = next.height / plan.ratio + 'px';
+                        var task = entry.pdfPage.render({
+                            canvasContext: next.getContext('2d'),
+                            viewport: vp,
+                            transform: [1, 0, 0, 1, -plan.x * plan.ratio, -plan.y * plan.ratio]
+                        });
+                        entry.detail = { canvas: previous ? previous.canvas : null, task: task, plan: plan };
+                        task.promise.then(
+                            function () {
+                                var d = entry.detail;
+                                if (!d || d.task !== task || entry.canvas.parentNode !== entry.wrapEl) {
+                                    releaseCanvas(next);
+                                    return;
+                                }
+                                entry.wrapEl.insertBefore(next, entry.canvas.nextSibling);
+                                if (d.canvas && d.canvas.parentNode) {
+                                    d.canvas.parentNode.removeChild(d.canvas);
+                                }
+                                releaseCanvas(d.canvas);
+                                entry.detail = { canvas: next, task: null, plan: plan };
+                            },
+                            function () {
+                                // Superseded or failed: keep what is on screen.
+                                if (entry.detail && entry.detail.task === task) {
+                                    entry.detail.task = null;
+                                    entry.detail.plan = null; // the next refresh tries again
+                                }
+                                releaseCanvas(next);
+                            }
+                        );
+                    }
+
+                    function updateDetail(entry, plan) {
+                        if (!plan) {
+                            dropDetail(entry);
+                            return;
+                        }
+                        if (entry.detail && detailCovers(entry.detail.plan, plan.view, plan.ratio)) {
+                            return; // already drawn, or on its way
+                        }
+                        renderDetail(entry, plan);
+                    }
+
+                    // The page under the middle of the viewer (the one the signer is reading).
+                    function currentPage() {
+                        if (!viewerEl || !pages.length) {
+                            return pages[0] || null;
+                        }
+                        var box = viewerEl.getBoundingClientRect();
+                        var y = box.top + box.height / 2;
+                        var best = pages[0];
+                        var bestDistance = Infinity;
+                        for (var i = 0; i < pages.length; i++) {
+                            var r = pages[i].wrapEl.getBoundingClientRect();
+                            var d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+                            if (d < bestDistance) {
+                                bestDistance = d;
+                                best = pages[i];
+                            }
+                        }
+                        return best;
+                    }
+
+                    function pageSize(entry) {
+                        return entry.pdfPage.getViewport({ scale: 1 });
+                    }
+
+                    function maxZoom() {
+                        var entry = currentPage();
+                        if (!entry) {
+                            return MAX_DOCUMENT_ZOOM;
+                        }
+                        var size = pageSize(entry);
+                        return maxZoomForSize(size.width, size.height);
+                    }
+
+                    // #779 — the zoom at which the whole page fits the viewer (never past fit width).
+                    function fitPageZoom(entry) {
+                        if (!entry || !viewerEl) {
+                            return 1;
+                        }
+                        var fitHeight = pageSize(entry).height * fitScale(entry.pdfPage, viewerEl);
+                        var avail = Math.max(1, (viewerEl.clientHeight || 0) - 24);
+                        return Math.min(1, avail / fitHeight);
+                    }
+
+                    function hasLargeSheet() {
+                        return pages.some(function (entry) {
+                            var size = pageSize(entry);
+                            return size.width * size.height >= LARGE_SHEET_AREA;
+                        });
+                    }
+
                     function refreshResolution() {
                         zoomTimer = null;
                         if (!ready || !pages.length) {
@@ -1391,14 +1650,34 @@
                         var dpr = window.devicePixelRatio || 1;
                         var visible = pages.filter(inView);
                         var allowance = Math.min(MAX_CANVAS_PIXELS, ZOOM_PIXEL_BUDGET / Math.max(1, visible.length));
+                        var detailShare = detailBudget() / Math.max(1, visible.length);
                         for (var i = 0; i < pages.length; i++) {
                             var entry = pages[i];
                             var base = backingRatio(entry.viewport, docPageCount);
                             var target = entry.ratio;
                             if (visible.indexOf(entry) >= 0) {
-                                target = zoomedRatio(entry.viewport, base, dpr, zoom * displayScale(entry), allowance);
-                            } else if (entry.ratio > base * (1 + ZOOM_MIN_CHANGE)) {
-                                target = base; // left the view: hand its zoom pixels back
+                                var scale = zoom * displayScale(entry);
+                                target = zoomedRatio(entry.viewport, base, dpr, scale, allowance);
+                                // #779 — past what one page canvas can hold, draw only the visible
+                                // part sharp and let the page canvas drop back to its base render.
+                                var plan = needsDetail(entry.viewport, dpr, scale, allowance)
+                                    ? detailPlan(
+                                          entry.viewport,
+                                          visibleRegion(entry),
+                                          detailRatio(dpr, scale),
+                                          base,
+                                          detailShare
+                                      )
+                                    : null;
+                                updateDetail(entry, plan);
+                                if (plan) {
+                                    target = base;
+                                }
+                            } else {
+                                updateDetail(entry, null);
+                                if (entry.ratio > base * (1 + ZOOM_MIN_CHANGE)) {
+                                    target = base; // left the view: hand its zoom pixels back
+                                }
                             }
                             var current = entry.task ? entry.pendingRatio : entry.ratio;
                             if (Math.abs(target - current) <= current * ZOOM_MIN_CHANGE) {
@@ -1410,6 +1689,7 @@
                             }
                             rerenderPage(entry, target);
                         }
+                        updateZoomControls(); // the page in view decides the deepest zoom (#779)
                     }
 
                     function scheduleRefresh() {
@@ -1486,15 +1766,26 @@
                         var fit = document.getElementById('pdf-zoom-fit');
                         var zoomIn = document.getElementById('pdf-zoom-in');
                         if (!out || !fit || !zoomIn) return;
-                        out.disabled = !ready || documentZoom === 1;
+                        out.disabled = !ready || documentZoom <= minZoom;
                         fit.disabled = !ready || documentZoom === 1;
-                        zoomIn.disabled = !ready || documentZoom === MAX_DOCUMENT_ZOOM;
+                        zoomIn.disabled = !ready || documentZoom >= maxZoom();
+                        // #779 — Fit page shows only when the document has a large sheet, so
+                        // ordinary documents keep exactly the controls they had.
+                        var fitPage = document.getElementById('pdf-zoom-page');
+                        if (fitPage) {
+                            var large = ready && hasLargeSheet();
+                            fitPage.style.display = large ? '' : 'none';
+                            fitPage.disabled = !large || Math.abs(documentZoom - fitPageZoom(currentPage())) < 0.005;
+                        }
                         document.getElementById('pdf-zoom-level').textContent = Math.round(documentZoom * 100) + '%';
                     }
 
                     function zoomDocument(scale, clientX, clientY) {
                         if (!ready || !viewerEl) return;
-                        var next = Math.max(1, Math.min(MAX_DOCUMENT_ZOOM, scale));
+                        // Zooming out may always return to the current zoom; zooming in stops at
+                        // the deepest zoom for the page in view (#779).
+                        var ceiling = Math.max(maxZoom(), Math.min(documentZoom, scale));
+                        var next = Math.max(minZoom, Math.min(ceiling, scale));
                         if (next === documentZoom) return;
                         var box = viewerEl.getBoundingClientRect();
                         var x = clientX == null ? box.left + box.width / 2 : clientX;
@@ -1512,6 +1803,20 @@
                             viewerEl.scrollLeft += after.left + (x - before.left) * ratio - x;
                             viewerEl.scrollTop += after.top + (y - before.top) * ratio - y;
                         }
+                        updateZoomControls();
+                        scheduleRefresh();
+                    }
+
+                    // #779 — show the whole page in view: below fit width when the sheet is
+                    // taller than the viewer. Zoom out then stops there instead of at fit width.
+                    function fitWholePage() {
+                        var entry = currentPage();
+                        if (!ready || !viewerEl || !entry) return;
+                        var zoom = fitPageZoom(entry);
+                        minZoom = Math.min(1, zoom);
+                        zoomDocument(zoom);
+                        viewerEl.scrollLeft = 0;
+                        viewerEl.scrollTop = Math.max(0, entry.frame.offsetTop - 12);
                         updateZoomControls();
                         scheduleRefresh();
                     }
@@ -1589,9 +1894,12 @@
                             [
                                 'pdf-zoom-fit',
                                 function () {
+                                    minZoom = 1;
                                     zoomDocument(1);
+                                    updateZoomControls();
                                 }
                             ],
+                            ['pdf-zoom-page', fitWholePage],
                             [
                                 'pdf-zoom-in',
                                 function () {
@@ -1662,7 +1970,8 @@
                                         canvas: canvas,
                                         ratio: ratio,
                                         task: null,
-                                        pendingRatio: ratio
+                                        pendingRatio: ratio,
+                                        detail: null // #779 — { canvas, task, plan } while deeply zoomed
                                     };
                                     sizePage(entry);
                                     pages.push(entry);
@@ -1751,11 +2060,13 @@
                         render: function (base64, containerEl, failureMessage) {
                             ready = false;
                             documentZoom = 1;
+                            minZoom = 1;
                             updateZoomControls();
                             pages.forEach(function (p) {
                                 if (p.task) {
                                     p.task.cancel();
                                 }
+                                dropDetail(p);
                             });
                             pages = [];
                             if (!containerEl) {
