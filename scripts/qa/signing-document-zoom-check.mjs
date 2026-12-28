@@ -3,12 +3,14 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const repo = new URL('../../', import.meta.url);
 const source = (path) => new URL('force-app/main/default/' + path, repo);
 const require = createRequire(import.meta.url);
-const { PDFDocument } = require(source('staticresources/pdflib/pdf-lib.min.js').pathname);
+// fileURLToPath, not URL.pathname: on Windows pathname is "/C:/...", which require() can't open.
+const { PDFDocument } = require(fileURLToPath(source('staticresources/pdflib/pdf-lib.min.js')));
 const fixture = await PDFDocument.create();
 for (let i = 0; i < 3; i++) {
     const page = fixture.addPage([612, 792]);

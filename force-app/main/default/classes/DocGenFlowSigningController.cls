@@ -91,7 +91,10 @@ public without sharing class DocGenFlowSigningController {
         out.signerStatus = signer.Status__c;
         out.requestStatus = reqStatus;
         out.isSigned = signer.Status__c == 'Signed';
-        out.isPreparedPdf = String.isNotBlank(signer.Signature_Request__r.Original_Document_CV_Id__c);
+        // #778 — a PDF request sent from Flow is a prepared PDF before its document is built too.
+        out.isPreparedPdf =
+            String.isNotBlank(signer.Signature_Request__r.Original_Document_CV_Id__c) ||
+            DocGenFlowPdfAssembly.isPending(signer.Signature_Request__c);
         out.isExpired = DocGenSignatureExpiry.isExpired(signer.Signature_Request__r.Expires_At__c, signer.CreatedDate);
         // A signed signer stays "signed" even after the request moves to Signed; only
         // an unsigned signer on a cancelled/declined/draft request is unavailable.

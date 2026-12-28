@@ -174,5 +174,122 @@ ok(
     'view position covers document scroll and the pinch viewport'
 );
 
+// ── #779: deep zoom draws only the visible part of large sheets ──────────────
+const deepNames = ['detailRatio', 'needsDetail', 'detailPlan', 'detailCovers', 'maxZoomForSize'];
+const deepSrc = deepNames.map(extractFunction);
+const deepConsts = [
+    'ZOOM_MIN_CHANGE',
+    'MAX_DOCUMENT_ZOOM',
+    'DETAIL_MARGIN',
+    'DETAIL_PIXEL_BUDGET',
+    'DETAIL_PHONE_BUDGET',
+    'DETAIL_MAX_SIDE',
+    'A4_AREA',
+    'LARGE_SHEET_AREA',
+    'DEEP_ZOOM_MAX'
+].map((n) => [n, n === 'DETAIL_PIXEL_BUDGET' ? 'MAX_CANVAS_PIXELS' : constant(n)]);
+ok(
+    deepSrc.every(Boolean),
+    'detailRatio / needsDetail / detailPlan / detailCovers / maxZoomForSize found in DocGenSignaturePdf.page'
+);
+ok(
+    deepConsts.every(([, v]) => v !== undefined) && /var DETAIL_PIXEL_BUDGET = MAX_CANVAS_PIXELS;/.test(src),
+    'deep-zoom constants found'
+);
+if (deepSrc.every(Boolean) && deepConsts.every(([, v]) => v !== undefined)) {
+    const deep = new Function(
+        [
+            `var MAX_DEVICE_RATIO = ${MAX_RATIO};`,
+            `var MAX_CANVAS_PIXELS = ${MAX_PX};`,
+            ...deepConsts.map(([n, v]) => `var ${n} = ${v};`),
+            ...deepSrc,
+            `return { ${deepNames.join(', ')} };`
+        ].join('\n')
+    )();
+    const PHONE_BUDGET = Number(constant('DETAIL_PHONE_BUDGET'));
+    const MAX_SIDE = Number(constant('DETAIL_MAX_SIDE'));
+    // An A1 sheet (1684 x 2384 pt) fitted to a 900px laptop viewer, and to a 390px phone.
+    const A1_LAPTOP = { width: 872, height: 1234 };
+    const A1_PHONE = { width: 362, height: 512 };
+    const allowance = 2 * MAX_PX; // one page in view
+
+    ok(!deep.needsDetail(A1_LAPTOP, 2, 1, allowance), 'A1 at fit width on a DPR-2 laptop: whole page, as today');
+    ok(deep.needsDetail(A1_LAPTOP, 2, 5, allowance), 'A1 at 5x on a DPR-2 laptop: too big for one canvas → detail');
+    ok(
+        !deep.needsDetail({ width: 362, height: 469 }, 3, 2, allowance),
+        'A4 at 2x on a DPR-3 phone: whole page, as today'
+    );
+
+    // Laptop, 10x on A1: the visible 870 x 650 css px is 87 x 65 page units.
+    const view = { x: 400, y: 600, w: 87, h: 65 };
+    const want = deep.detailRatio(2, 10);
+    ok(want === 20, 'detail resolution = device ratio x zoom (DPR 2 at 10x → 20)');
+    const plan = deep.detailPlan(A1_LAPTOP, view, want, 1.8, MAX_PX);
+    ok(!!plan && plan.ratio === want, 'laptop at 10x: drawn at full sharpness');
+    ok(
+        plan.w * plan.h * plan.ratio ** 2 <= MAX_PX + 1,
+        `…within the detail budget (${((plan.w * plan.h * plan.ratio ** 2) / 1e6).toFixed(1)} MP)`
+    );
+    ok(
+        plan.x <= view.x &&
+            plan.y <= view.y &&
+            plan.x + plan.w >= view.x + view.w &&
+            plan.y + plan.h >= view.y + view.h,
+        '…covering the whole visible part'
+    );
+    ok(plan.w > view.w && plan.h > view.h, '…plus a margin, so small pans stay sharp');
+    ok(
+        plan.x >= 0 &&
+            plan.y >= 0 &&
+            plan.x + plan.w <= A1_LAPTOP.width + 1e-9 &&
+            plan.y + plan.h <= A1_LAPTOP.height + 1e-9,
+        '…never past the page edges'
+    );
+
+    // Phone, 10x on A1 at DPR 3: the margin is dropped before sharpness is.
+    const phoneView = { x: 100, y: 200, w: 36, h: 70 };
+    const phonePlan = deep.detailPlan(A1_PHONE, phoneView, deep.detailRatio(3, 10), 1.5, PHONE_BUDGET);
+    ok(
+        !!phonePlan && phonePlan.w * phonePlan.h * phonePlan.ratio ** 2 <= PHONE_BUDGET + 1,
+        `phone at 10x stays within ${PHONE_BUDGET / 1048576} MP`
+    );
+    ok(phonePlan.ratio >= 25, `…and stays sharp (ratio ${phonePlan.ratio.toFixed(1)} of 30)`);
+
+    const huge = deep.detailPlan(A1_LAPTOP, { x: 0, y: 0, w: 872, h: 1234 }, 20, 1, MAX_PX);
+    ok(
+        huge.w * huge.h * huge.ratio ** 2 <= MAX_PX + 1,
+        'a view too large for the budget lowers the resolution instead'
+    );
+    ok(Math.max(huge.w, huge.h) * huge.ratio <= MAX_SIDE + 1e-6, `…and no side passes ${MAX_SIDE} px`);
+    ok(deep.detailPlan(A1_LAPTOP, view, 2, 2, MAX_PX) === null, 'no detail when the base render is already as sharp');
+    ok(deep.detailPlan(A1_LAPTOP, null, 20, 1, MAX_PX) === null, 'no detail when the page is out of view');
+
+    ok(deep.detailCovers(plan, view, plan.ratio), 'a refresh with the same view keeps the drawn detail');
+    ok(deep.detailCovers(plan, { ...view, x: view.x + 10 }, plan.ratio), 'a pan inside the margin keeps it');
+    ok(!deep.detailCovers(plan, { ...view, x: view.x + 200 }, plan.ratio), 'a pan past the margin redraws');
+    ok(!deep.detailCovers(plan, view, plan.ratio * 1.5), 'a zoom change redraws');
+
+    ok(deep.maxZoomForSize(612, 792) === 5 && deep.maxZoomForSize(595, 842) === 5, 'Letter and A4 keep the 5x limit');
+    ok(Math.abs(deep.maxZoomForSize(842, 1191) - 7.07) < 0.01, 'A3 zooms to about 7x');
+    ok(deep.maxZoomForSize(1684, 2384) === 10 && deep.maxZoomForSize(2384, 3370) === 10, 'A1 and A0 zoom to 10x');
+}
+const refreshSrc = extractFunction('refreshResolution') || '';
+ok(
+    /needsDetail\(/.test(refreshSrc) && /if \(plan\) \{\s*target = base;/.test(refreshSrc),
+    'while detail is drawn, the page canvas drops back to its base render (less memory than one giant canvas)'
+);
+ok(/updateDetail\(entry, null\)/.test(refreshSrc), 'pages that leave the view release their detail canvas');
+const detailRender = extractFunction('renderDetail') || '';
+ok(
+    /transform: \[1, 0, 0, 1, -plan\.x \* plan\.ratio, -plan\.y \* plan\.ratio\]/.test(detailRender),
+    'detail renders only its region through a PDF.js transform'
+);
+ok(/previous\.task\.cancel\(\)/.test(detailRender), 'a newer view cancels the detail render still in flight');
+ok(
+    /insertBefore\(next, entry\.canvas\.nextSibling\)/.test(detailRender),
+    'detail sits over the page canvas and under the chips'
+);
+ok(/dropDetail\(p\)/.test(src), 'a new document releases every detail canvas');
+
 console.log(fail ? `\n${fail} FAILED` : '\ndevice-resolution rendering OK');
 process.exit(fail ? 1 : 0);

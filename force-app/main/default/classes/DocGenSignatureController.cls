@@ -316,6 +316,9 @@ public without sharing class DocGenSignatureController {
         public String brandLogoUrl;
         @AuraEnabled
         public String brandFooterText;
+        // #778 — a request sent from Flow whose signing document is built on this first open.
+        @AuraEnabled
+        public Boolean needsAssembly;
     }
 
     public class SaveSignatureResult {
@@ -626,6 +629,7 @@ public without sharing class DocGenSignatureController {
         ];
 
         if (!signers.isEmpty()) {
+            Boolean flowAssembly = false;
             if (String.isNotBlank(signers[0].Signature_Request__r.Original_Document_CV_Id__c)) {
                 try {
                     assertPreparedPdfSigner(token, false);
@@ -633,6 +637,18 @@ public without sharing class DocGenSignatureController {
                     res.errorMessage = 'This request is unavailable or waiting for a previous recipient to sign.';
                     return res;
                 }
+            } else if (
+                signers[0].Signature_Request__r.Template__c == null &&
+                DocGenFlowPdfAssembly.isPending(signers[0].Signature_Request__r.Id)
+            ) {
+                // #778 — sent from Flow; the document is built once the first signer is in.
+                try {
+                    DocGenFlowPdfAssembly.assembler(token, false, false);
+                } catch (DocGenException ex) {
+                    res.errorMessage = 'This request is unavailable or waiting for a previous recipient to sign.';
+                    return res;
+                }
+                flowAssembly = true;
             }
             if (
                 DocGenSignatureExpiry.isExpired(signers[0].Signature_Request__r.Expires_At__c, signers[0].CreatedDate)
@@ -641,7 +657,12 @@ public without sharing class DocGenSignatureController {
                 res.errorMessage = 'This signature link has expired. Please request a new one.';
                 return res;
             }
-            return validateSignerToken(signers[0]);
+            SignatureInitResponse signerRes = validateSignerToken(signers[0]);
+            if (flowAssembly && signerRes.isValid == true) {
+                signerRes.needsAssembly = true;
+                signerRes.documentTitle = signers[0].Signature_Request__r.Document_Title_Format__c;
+            }
+            return signerRes;
         }
 
         // Legacy fallback: single-signer on DocGen_Signature_Request__c
@@ -3029,6 +3050,39 @@ public without sharing class DocGenSignatureController {
         return result;
     }
 
+    /**
+     * #778 — a request sent by "Portwood: Send Record PDFs for Signature" has no signing
+     * document until its first signer opens it. These three calls let that signer's browser
+     * read the pinned files and save the document it builds; DocGenFlowPdfAssembly does the
+     * checks. Each returns {error} instead of throwing, so the page can show the reason.
+     */
+    @RemoteAction
+    public static Map<String, Object> getFlowAssemblyPlan(String token) {
+        try {
+            return DocGenFlowPdfAssembly.plan(token);
+        } catch (DocGenException e) {
+            return new Map<String, Object>{ 'error' => e.getMessage() };
+        }
+    }
+
+    @RemoteAction
+    public static Map<String, Object> getFlowAssemblySource(String token, Integer index) {
+        try {
+            return DocGenFlowPdfAssembly.source(token, index);
+        } catch (DocGenException e) {
+            return new Map<String, Object>{ 'error' => e.getMessage() };
+        }
+    }
+
+    @RemoteAction
+    public static Map<String, Object> saveFlowAssembly(String token, String base64Pdf, String layoutJson) {
+        try {
+            return DocGenFlowPdfAssembly.save(token, base64Pdf, layoutJson);
+        } catch (DocGenException e) {
+            return new Map<String, Object>{ 'error' => e.getMessage() };
+        }
+    }
+
     /** Puts a TOO_LARGE error on result and returns true when the source exceeds the cap. */
     @TestVisible
     private static Boolean putTooLargeError(Map<String, String> result, Integer sizeBytes) {
@@ -4225,6 +4279,10 @@ public without sharing class DocGenSignatureController {
             DocGen_Signer__c.sObjectType,
             new Set<String>{ 'Signature_Request__c', 'Secure_Token__c' }
         );
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Signature_Request__c.sObjectType,
+            new Set<String>{ 'Source_Files_Manifest__c' }
+        );
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signer__c> me = [
             SELECT
@@ -4234,7 +4292,8 @@ public without sharing class DocGenSignatureController {
                 Signature_Request__r.Original_Document_CV_Id__c,
                 Signature_Request__r.Document_Title_Format__c,
                 Signature_Request__r.Template__r.Form_Fields_Config__c,
-                Signature_Request__r.Form_Fields_Snapshot__c
+                Signature_Request__r.Form_Fields_Snapshot__c,
+                Signature_Request__r.Source_Files_Manifest__c
             FROM DocGen_Signer__c
             WHERE Secure_Token__c = :token
             WITH SYSTEM_MODE
@@ -4243,6 +4302,7 @@ public without sharing class DocGenSignatureController {
         if (me.isEmpty()) {
             throw new AuraHandledException('Signer not found.');
         }
+        List<String> sourceFiles = certificateSourceFiles(me[0].Signature_Request__r.Source_Files_Manifest__c);
         Id reqId = me[0].Signature_Request__c;
         Id myId = me[0].Id;
         String docTitle = (me[0].Signature_Request__r != null &&
@@ -4368,12 +4428,53 @@ public without sharing class DocGenSignatureController {
             'requestId' => reqId,
             'othersAllSigned' => othersUnsigned == 0,
             'signers' => roster,
+            // #777 — the record PDFs combined into the signed document, in order.
+            'sourceFiles' => sourceFiles,
             // Verify-page URL (token-gated) so the drawn/guided Certificate of
             // Completion carries the SAME verify link as the typed/server certificate.
             // Null when no Site URL is configured or the request has no token — the
             // cert then omits the link (file-drop verification still works).
             'verifyUrl' => DocGenSignatureService.buildVerifyUrl(reqId)
         };
+    }
+
+    /**
+     * #777 — one certificate line per record PDF combined into the signed document:
+     * "1. Title (v2, pages 1-3)". Empty for a single-document request or unreadable data.
+     * The full title (Salesforce allows 255 characters) is kept; the certificate wraps it.
+     */
+    @TestVisible
+    private static List<String> certificateSourceFiles(String manifestJson) {
+        List<String> lines = new List<String>();
+        if (String.isBlank(manifestJson)) {
+            return lines;
+        }
+        try {
+            for (Object entry : (List<Object>) JSON.deserializeUntyped(manifestJson)) {
+                Map<String, Object> source = (Map<String, Object>) entry;
+                Object title = source.get('title');
+                String line =
+                    (lines.size() + 1) +
+                    '. ' +
+                    (title == null ? 'Document' : String.valueOf(title).left(255));
+                List<String> details = new List<String>();
+                if (source.get('versionNumber') != null) {
+                    details.add('v' + source.get('versionNumber'));
+                }
+                if (source.get('pageStart') != null && source.get('pageEnd') != null) {
+                    details.add(
+                        source.get('pageStart') == source.get('pageEnd')
+                            ? 'page ' + source.get('pageStart')
+                            : 'pages ' + source.get('pageStart') + '-' + source.get('pageEnd')
+                    );
+                }
+                lines.add(details.isEmpty() ? line : line + ' (' + String.join(details, ', ') + ')');
+            }
+        } catch (Exception ex) {
+            return new List<String>();
+        }
+        // #778 — a single file sent from Flow is recorded too, but nothing was combined.
+        return lines.size() < 2 ? new List<String>() : lines;
     }
 
     /**
