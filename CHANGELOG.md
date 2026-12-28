@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A bulk job with a filter Salesforce cannot run now fails when you start it (#811).**
+  Starting a job from the **Generate Bulk Documents** Flow action with a **WHERE Condition**
+  that named a field the object does not have, such as `Not_A_Real_Field__c = 'x'`, returned
+  **Success** and a Job ID. The job then failed in the background and stayed **Queued**.
+  **Merge in Browser** jobs failed the same way. Portwood now checks the condition, together
+  with the template's record filter, before it creates the job. A field that does not exist
+  or a value of the wrong type, such as `AnnualRevenue = 'abc'`, returns **Success** =
+  **False** with Salesforce's reason in **Error Message**, and no job is created. Filters that
+  worked before still work, including date functions such as `CALENDAR_YEAR(CreatedDate)`.
+  [Issue #811](https://github.com/Portwood-Global-Solutions/Portwood/issues/811)
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
