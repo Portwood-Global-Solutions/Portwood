@@ -366,10 +366,38 @@ export function isWinAnsiSafe(text) {
     return true;
 }
 
-/** Caption-only: swap unencodable characters for '?' (the signature itself is never altered). */
-export function captionSafe(text) {
+// Korean is the one script beyond WinAnsi the signed PDF can carry (#632): Nanum Gothic ships in
+// the DocGenKoreanSigningFont static resource and is embedded when the document needs it, as the
+// signing page has done since #621. The ranges match the signing page's needsKoreanSigningFont:
+// Hangul Jamo, Hangul Compatibility Jamo and Hangul syllables.
+const HANGUL = /[\u1100-\u11ff\u3130-\u318f\uac00-\ud7ff]/;
+
+/** True when the text contains Korean (Hangul) letters, so the Korean font must be embedded. */
+export function needsKoreanFont(text) {
+    return HANGUL.test(String(text == null ? '' : text));
+}
+
+/**
+ * True when every character can be placed on the signed PDF: WinAnsi (the standard fonts) or
+ * Korean (the embedded Nanum Gothic). Other scripts are refused, as on the signing page, so a
+ * name is never written into a legal document with characters swapped out.
+ */
+export function isPdfTextSafe(text) {
+    for (const ch of String(text == null ? '' : text)) {
+        if (!isWinAnsiSafe(ch) && !HANGUL.test(ch)) return false;
+    }
+    return true;
+}
+
+/**
+ * Caption-only: swap unencodable characters for '?' (the signature itself is never altered).
+ * With keepKorean (the Korean font is embedded), Korean letters are kept as written.
+ */
+export function captionSafe(text, keepKorean) {
     let out = '';
-    for (const ch of String(text == null ? '' : text)) out += isWinAnsiSafe(ch) ? ch : '?';
+    for (const ch of String(text == null ? '' : text)) {
+        out += isWinAnsiSafe(ch) || (keepKorean && HANGUL.test(ch)) ? ch : '?';
+    }
     return out;
 }
 
@@ -483,7 +511,7 @@ export function validateFormValues(defs, values) {
         if (missing) {
             errors[d.key] = 'This field is required.';
             valid = false;
-        } else if (typeof v === 'string' && v && !isWinAnsiSafe(v)) {
+        } else if (typeof v === 'string' && v && !isPdfTextSafe(v)) {
             errors[d.key] = "These characters can't be placed on the PDF.";
             valid = false;
         }
@@ -614,15 +642,17 @@ export function drawWrappedText(page, text, opts) {
 export function addCertificatePage(PDFLib, doc, fonts, cert, meStamp, ip, userAgent, ff) {
     const { rgb } = PDFLib;
     const { helv, helvBold } = fonts;
+    // Korean letters are kept when the Korean font is embedded (#632); otherwise they become '?'.
+    const cs = (text) => captionSafe(text, !!fonts.korean);
     const gray = rgb(0.44, 0.43, 0.42);
     const brand = rgb(0.005, 0.27, 0.52);
     const page = doc.addPage([612, 792]);
     let y = 740;
     page.drawText('Certificate of Completion', { x: 54, y, size: 18, font: helvBold, color: brand });
     y -= 28;
-    page.drawText(captionSafe('Document: ' + (cert.documentTitle || 'Document')), { x: 54, y, size: 10, font: helv });
+    page.drawText(cs('Document: ' + (cert.documentTitle || 'Document')), { x: 54, y, size: 10, font: helv });
     y -= 14;
-    page.drawText(captionSafe('Request ID: ' + (cert.requestId || '')), { x: 54, y, size: 9, font: helv, color: gray });
+    page.drawText(cs('Request ID: ' + (cert.requestId || '')), { x: 54, y, size: 9, font: helv, color: gray });
     y -= 28;
     page.drawText('Signers', { x: 54, y, size: 12, font: helvBold });
     y -= 18;
@@ -632,13 +662,13 @@ export function addCertificatePage(PDFLib, doc, fonts, cert, meStamp, ip, userAg
         const lineIp = s.ip || (signedNow ? ip : '') || '—';
         const consent = s.consent || s.isMe ? 'Accepted' : '—';
         const nameLine = (s.name || 'Signer') + (s.role ? '  (' + s.role + ')' : '');
-        page.drawText(captionSafe(nameLine), { x: 60, y, size: 10, font: helvBold });
+        page.drawText(cs(nameLine), { x: 60, y, size: 10, font: helvBold });
         y -= 13;
         if (s.email) {
-            page.drawText(captionSafe(s.email), { x: 60, y, size: 9, font: helv, color: gray });
+            page.drawText(cs(s.email), { x: 60, y, size: 9, font: helv, color: gray });
             y -= 12;
         }
-        page.drawText(captionSafe('Signed: ' + when + '      Email verified: ' + (s.verified ? 'Yes' : 'No')), {
+        page.drawText(cs('Signed: ' + when + '      Email verified: ' + (s.verified ? 'Yes' : 'No')), {
             x: 60,
             y,
             size: 9,
@@ -646,7 +676,7 @@ export function addCertificatePage(PDFLib, doc, fonts, cert, meStamp, ip, userAg
             color: gray
         });
         y -= 12;
-        page.drawText(captionSafe('IP address: ' + lineIp + '      Consent: ' + consent), {
+        page.drawText(cs('IP address: ' + lineIp + '      Consent: ' + consent), {
             x: 60,
             y,
             size: 9,
@@ -658,7 +688,7 @@ export function addCertificatePage(PDFLib, doc, fonts, cert, meStamp, ip, userAg
         if (ua) {
             // single ellipsis character, as the signing page writes it (WinAnsi can encode it)
             if (ua.length > 95) ua = ua.substring(0, 95) + '…';
-            page.drawText(captionSafe('Device: ' + ua), { x: 60, y, size: 7.5, font: helv, color: gray });
+            page.drawText(cs('Device: ' + ua), { x: 60, y, size: 7.5, font: helv, color: gray });
         }
         y -= 22;
     });
@@ -690,12 +720,12 @@ export function addCertificatePage(PDFLib, doc, fonts, cert, meStamp, ip, userAg
         y -= 18;
         for (const g of groups) {
             if (g.heading) {
-                page.drawText(captionSafe(g.heading), { x: 60, y, size: 9, font: helvBold });
+                page.drawText(cs(g.heading), { x: 60, y, size: 9, font: helvBold });
                 y -= 13;
             }
             for (const r of g.rows) {
                 const shown = r.value === undefined || r.value === null || r.value === '' ? '—' : String(r.value);
-                page.drawText(captionSafe(r.label + ': ' + shown), {
+                page.drawText(cs(r.label + ': ' + shown), {
                     x: g.heading ? 66 : 60,
                     y,
                     size: 9,
@@ -758,6 +788,10 @@ export function addCertificatePage(PDFLib, doc, fonts, cert, meStamp, ip, userAg
  *
  * spots: from buildSpots, with `imageData` (a PNG data URL, for a drawn mark) or `value`
  * (typed text; for Date, the server-stamped date) filled in for each.
+ *
+ * loadKoreanFont: async () => ({ fontkit, fontBytes }). Called only when some text on the
+ * document is Korean (#632); every stamp and the certificate then use the embedded Nanum
+ * Gothic, as the signing page does, so English signers never download the font.
  */
 export async function compositeSignedPdf({
     PDFLib,
@@ -771,16 +805,36 @@ export async function compositeSignedPdf({
     now,
     formFieldDefs,
     formValues,
-    ffHits
+    ffHits,
+    loadKoreanFont
 }) {
     const { rgb } = PDFLib;
     const when = now || new Date();
     const capStamp = nowStamp(when);
     const capShort = shortDate(when);
     const doc = await PDFLib.PDFDocument.load(sourceBytes);
-    const oblique = await doc.embedFont(PDFLib.StandardFonts.HelveticaOblique);
-    const helv = await doc.embedFont(PDFLib.StandardFonts.Helvetica);
-    const helvBold = await doc.embedFont(PDFLib.StandardFonts.HelveticaBold);
+    const allText = [signerName, JSON.stringify(cert || {})]
+        .concat((spots || []).map((s) => s.value || (s.placement && s.placement.signedValue) || ''))
+        .concat((formFieldDefs || []).map((d) => formFieldDisplay(d, formValues ? formValues[d.key] : undefined)));
+    const useKorean = needsKoreanFont(allText.join(' '));
+    let oblique;
+    let helv;
+    let helvBold;
+    if (useKorean) {
+        if (typeof loadKoreanFont !== 'function') {
+            throw new Error('Korean text cannot be placed on the PDF because the Korean font is not available.');
+        }
+        const { fontkit, fontBytes } = await loadKoreanFont();
+        doc.registerFontkit(fontkit);
+        const korean = await doc.embedFont(fontBytes, { subset: true });
+        oblique = korean;
+        helv = korean;
+        helvBold = korean;
+    } else {
+        oblique = await doc.embedFont(PDFLib.StandardFonts.HelveticaOblique);
+        helv = await doc.embedFont(PDFLib.StandardFonts.Helvetica);
+        helvBold = await doc.embedFont(PDFLib.StandardFonts.HelveticaBold);
+    }
     const pages = doc.getPages();
 
     // Fallback for a field with no surrounding whitespace (a tag dropped mid-prose): just the
@@ -878,7 +932,7 @@ export async function compositeSignedPdf({
             throw new Error('A signature field could not be placed on the document.');
         }
         const page = pages[rect.pageIndex];
-        const fullLabel = 'Signed by ' + (captionSafe(signerName) || '—') + '   ·   ' + capShort;
+        const fullLabel = 'Signed by ' + (captionSafe(signerName, useKorean) || '—') + '   ·   ' + capShort;
         const inlineMode = !!(spot.placement && spot.placement.renderInline);
         const type = spot.placement.type;
         if (spot.imageData) {
@@ -890,7 +944,7 @@ export async function compositeSignedPdf({
         }
         const text = spot.value || spot.placement.signedValue || '';
         if (!text) continue;
-        if (!isWinAnsiSafe(text)) {
+        if (!isPdfTextSafe(text)) {
             throw new Error(
                 'The text for a signature field contains characters that cannot be placed on the PDF. Please draw it instead.'
             );
@@ -921,7 +975,7 @@ export async function compositeSignedPdf({
             if (!def) continue;
             const text = formFieldDisplay(def, formValues ? formValues[key] : undefined);
             if (!text) continue;
-            if (!isWinAnsiSafe(text)) {
+            if (!isPdfTextSafe(text)) {
                 throw new Error('An answer contains characters that cannot be placed on the PDF.');
             }
             const r = hitToPdfRect(h, pagesByNum);
@@ -937,7 +991,7 @@ export async function compositeSignedPdf({
     }
 
     if (cert && cert.othersAllSigned) {
-        addCertificatePage(PDFLib, doc, { helv, helvBold }, cert, capStamp, ip, userAgent, {
+        addCertificatePage(PDFLib, doc, { helv, helvBold, korean: useKorean }, cert, capStamp, ip, userAgent, {
             defs: formFieldDefs,
             values: formValues
         });

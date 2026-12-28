@@ -4,6 +4,7 @@ import { loadScript } from 'lightning/platformResourceLoader';
 import isGuest from '@salesforce/user/isGuest';
 import PDFLIB from '@salesforce/resourceUrl/pdflib';
 import PDFJS_CLASSIC from '@salesforce/resourceUrl/pdfjs4classic';
+import KOREAN_SIGNING_FONT from '@salesforce/resourceUrl/DocGenKoreanSigningFont';
 import getSignerStatus from '@salesforce/apex/DocGenFlowSigningController.getSignerStatus';
 import validateToken from '@salesforce/apex/DocGenSignatureController.validateToken';
 import sendPin from '@salesforce/apex/DocGenSignatureController.sendPin';
@@ -27,7 +28,7 @@ import {
     installCloneShim,
     b64ToBytes,
     bytesToB64,
-    isWinAnsiSafe,
+    isPdfTextSafe,
     formatPickedDate,
     validateFormValues,
     formFieldNeedles,
@@ -554,6 +555,29 @@ export default class DocGenFlowSigner extends LightningElement {
             throw new Error('The signing libraries could not be loaded.');
         }
         installCloneShim(window);
+    }
+
+    /**
+     * Fontkit and Nanum Gothic from DocGenKoreanSigningFont, for a document with Korean text
+     * (#632) — the same files the signing page uses. Loaded on first need only, so an English
+     * signer never downloads them; a failed load is not cached, so Finish can be retried.
+     */
+    _loadKoreanFont() {
+        if (!this._koreanFontPromise) {
+            this._koreanFontPromise = (async () => {
+                if (!window.fontkit) {
+                    await loadScript(this, KOREAN_SIGNING_FONT + '/fontkit.umd.min.js');
+                }
+                if (!window.fontkit) throw new Error('The Korean signing font library could not be loaded.');
+                const response = await fetch(KOREAN_SIGNING_FONT + '/NanumGothic-Regular.ttf');
+                if (!response.ok) throw new Error('The Korean signing font could not be loaded.');
+                return { fontkit: window.fontkit, fontBytes: await response.arrayBuffer() };
+            })().catch((e) => {
+                this._koreanFontPromise = null;
+                throw e;
+            });
+        }
+        return this._koreanFontPromise;
     }
 
     // ---------------------------------------------------------------- email verification (PIN)
@@ -1150,12 +1174,13 @@ export default class DocGenFlowSigner extends LightningElement {
                         : 'Please draw or type your ' + (spot.placement.type === 'Initials' ? 'initials.' : 'name.');
                 return;
             }
-            if (!isWinAnsiSafe(typed)) {
-                // A Title field never offers the draw pad (see showPad), so "draw it instead" would be
-                // advice the signer cannot follow — Title gets the Latin-letters message too.
+            if (!isPdfTextSafe(typed)) {
+                // Latin and Korean letters can be placed (#632); other scripts cannot. A Title field
+                // never offers the draw pad (see showPad), so "draw it instead" would be advice the
+                // signer cannot follow — Title gets the Latin-or-Korean message too.
                 this.captureError =
                     this.typeOnly || this.isTitle
-                        ? "These characters can't be placed on the PDF. Please use only Latin letters."
+                        ? "These characters can't be placed on the PDF. Please use only Latin or Korean letters."
                         : 'These characters cannot be placed on the PDF. Please draw your signature instead.';
                 return;
             }
@@ -1262,7 +1287,8 @@ export default class DocGenFlowSigner extends LightningElement {
                 userAgent: navigator.userAgent,
                 formFieldDefs: this._formDefs,
                 formValues: this._formValues,
-                ffHits: this._ffHits
+                ffHits: this._ffHits,
+                loadKoreanFont: () => this._loadKoreanFont()
             });
             const b64 = bytesToB64(out);
             if (b64.length > MAX_COMPOSITE_BASE64_CHARS) {

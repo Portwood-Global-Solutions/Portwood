@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Korean typed names can be signed in Portwood: Sign in Flow (#632).** A signer who typed
+  a Korean name, such as `김민준`, in the **Portwood: Sign in Flow** screen component was told
+  "These characters cannot be placed on the PDF. Please draw your signature instead." and
+  could not save the field, although the signing page has accepted typed Korean names since
+  3.67. The component now places Korean text with the Korean font that the signing page
+  uses, already included in Portwood. This covers typed signatures, initials, titles, signer
+  answers, the "Signed by" caption and the Certificate of Completion. Documents without
+  Korean text don't load the font. Names in other non-Latin scripts, such as Chinese or
+  Japanese, are still refused and the signer is asked to draw, as on the signing page.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
