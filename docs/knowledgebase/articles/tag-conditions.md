@@ -58,6 +58,18 @@ Supports `>`, `<`, `>=`, `<=`, `=` (or `==`), `!=`. Values can be field refs, qu
 
 String comparisons are case-sensitive.
 
+#### Match a text value exactly
+
+Put a text value in quotes to compare it exactly. Capital letters and leading zeros count.
+
+1. Write the value in quotes, the way it is stored: `{#IF Site = 'Depot-A'}`.
+2. For an identifier with leading zeros, keep them inside the quotes: `{#IF AccountNumber = '0012'}`.
+3. Generate a sample for a record whose value matches, and one whose value differs only in case or zeros.
+
+With quotes, `depot-a` does not match `'Depot-A'`, and `12` does not match `'0012'`. A number field still compares as a number, so `{#IF Amount = '1000'}` matches 1000.00. Without quotes, a number is compared as a number: `{#IF AccountNumber = 12}` matches `0012`. A checkbox matches `true` or `false` in any case.
+
+You are done when the matching record shows the first branch and the near-miss record shows the `{:else}` branch.
+
 #### AND / OR / NOT
 
 Combine comparisons with boolean operators. Both word-form (`AND`, `OR`, `NOT` — case-insensitive) and symbolic form (`&&`, `||`, `!`) work. Parentheses control precedence.

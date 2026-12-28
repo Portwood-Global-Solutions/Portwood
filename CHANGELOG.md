@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `{#IF}` rules that compare a field with a quoted text value now match it exactly. Before, `{#IF Site = 'Depot-A'}` also matched `depot-a`, and `{#IF AccountNumber = '0012'}` also matched `12`, so a document could show the wrong section with no error. Capital letters and leading zeros now count, as the guide describes. Number and checkbox fields compare as before. [Issue #645](https://github.com/Portwood-Global-Solutions/Portwood/issues/645)
+
+### Fixed
+
+- **`{#IF}` equality ignored case and leading zeros (#645).** `DocGenService.evaluateSingleComparison` tried `Decimal.valueOf` on both sides before anything else, even when the value was quoted, so text `'12'` equalled `'0012'`. Its string branch used Apex `==` / `!=`, which ignore case on Strings, so `'depot-a'` equalled `'Depot-A'`, in Salesforce data and JSON input alike. Equality against a quoted value now compares the text exactly with `equals()`, and only compares numerically when the resolved field value is a number (`Decimal`, `Integer`, `Long`, `Double`). The string branch uses `equals()` for `=` and `!=`. A Boolean field compared with `true`/`false` still matches in any case. Unquoted numbers and `>`, `<`, `>=`, `<=` are unchanged. Compound `AND` / `OR` / `NOT` expressions use the same comparison. Giant-query parent-level `{#IF}` is not evaluated by that path (#134), so it is unaffected.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage

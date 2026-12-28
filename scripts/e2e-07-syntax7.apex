@@ -250,6 +250,29 @@ try {
     fail++;
     System.debug('FLOW ADDITIONAL DATA (#707) FAIL: ' + e.getMessage() + ' ' + e.getStackTraceString());
 }
+// #645 — {#IF} equality with a quoted text value is exact: case and leading zeros count.
+try {
+    String rules645 = '{#IF Site = \'Depot-A\'}M{:else}D{/IF}{#IF No = \'0012\'}M{:else}D{/IF}{#IF Site != \'Depot-A\'}N{:else}E{/IF}';
+    System.assertEquals(
+        'MME',
+        DocGenService.processXmlForTest(rules645, new Map<String, Object>{ 'Site' => 'Depot-A', 'No' => '0012' })
+    );
+    System.assertEquals(
+        'DDN',
+        DocGenService.processXmlForTest(rules645, new Map<String, Object>{ 'Site' => 'depot-a', 'No' => '12' })
+    );
+    System.assertEquals(
+        'YY',
+        DocGenService.processXmlForTest(
+            '{#IF Amt = \'1000\'}Y{/IF}{#IF On = TRUE}Y{/IF}',
+            new Map<String, Object>{ 'Amt' => 1000.00, 'On' => true }
+        )
+    );
+    pass++;
+} catch (Exception e) {
+    fail++;
+    System.debug('IF QUOTED TEXT EXACT (#645) FAIL: ' + e.getMessage());
+}
 Database.rollback(sp);
 System.debug(
     'E2E-07-SYNTAX7 — PASS: ' + pass + '  FAIL: ' + fail + (fail == 0 ? '  ALL TESTS PASSED' : '  FAILURES DETECTED')
