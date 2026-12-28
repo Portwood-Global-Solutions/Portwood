@@ -159,13 +159,31 @@
                                     <div class="checkbox-list">
                                         <template for:each={recordPdfOptionsWithState} for:item="pdf">
                                             <div key={pdf.value} class="checkbox-item">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={pdf.checked}
-                                                    value={pdf.value}
-                                                    onchange={handlePdfSelectionInternal}
-                                                />
-                                                <span>{pdf.label}</span>
+                                                <label class="pdf-picker-choice">
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={pdf.checked}
+                                                        value={pdf.value}
+                                                        onchange={handlePdfSelectionInternal}
+                                                    />
+                                                    <span class="pdf-picker-text">
+                                                        <span>{pdf.label}</span>
+                                                        <span lwc:if={pdf.details} class="pdf-picker-details"
+                                                            >{pdf.details}</span
+                                                        >
+                                                    </span>
+                                                </label>
+                                                <button
+                                                    lwc:if={pdf.contentDocumentId}
+                                                    type="button"
+                                                    class="pdf-picker-preview"
+                                                    data-docid={pdf.contentDocumentId}
+                                                    title={pdf.previewLabel}
+                                                    aria-label={pdf.previewLabel}
+                                                    onclick={handlePreviewPdf}
+                                                >
+                                                    Preview
+                                                </button>
                                             </div>
                                         </template>
                                     </div>
@@ -241,7 +259,7 @@
                                         label="Pick PDFs already on this record"
                                         source-label="Available"
                                         selected-label="Append to packet"
-                                        options={recordPdfOptions}
+                                        options={recordPdfListboxOptions}
                                         value={packetExistingPdfIds}
                                         onchange={handlePacketExistingPdfSelection}
                                     >
@@ -287,7 +305,7 @@
                                 label="Merge Order"
                                 source-label="Available"
                                 selected-label="Combine"
-                                options={recordPdfOptions}
+                                options={recordPdfListboxOptions}
                                 value={mergeOnlyCvIds}
                                 onchange={handleMergeOnlySelection}
                                 variant="label-hidden"
@@ -362,13 +380,31 @@
                                         <p class="slds-text-title_bold">{group.childRecordName}</p>
                                         <template for:each={group.pdfs} for:item="pdf">
                                             <div key={pdf.value} class="checkbox-item slds-var-m-left_small">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={pdf.checked}
-                                                    data-cvid={pdf.value}
-                                                    onchange={handleChildPdfCheckbox}
-                                                />
-                                                <span>{pdf.label}</span>
+                                                <label class="pdf-picker-choice">
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={pdf.checked}
+                                                        data-cvid={pdf.value}
+                                                        onchange={handleChildPdfCheckbox}
+                                                    />
+                                                    <span class="pdf-picker-text">
+                                                        <span>{pdf.label}</span>
+                                                        <span lwc:if={pdf.details} class="pdf-picker-details"
+                                                            >{pdf.details}</span
+                                                        >
+                                                    </span>
+                                                </label>
+                                                <button
+                                                    lwc:if={pdf.contentDocumentId}
+                                                    type="button"
+                                                    class="pdf-picker-preview"
+                                                    data-docid={pdf.contentDocumentId}
+                                                    title={pdf.previewLabel}
+                                                    aria-label={pdf.previewLabel}
+                                                    onclick={handlePreviewPdf}
+                                                >
+                                                    Preview
+                                                </button>
                                             </div>
                                         </template>
                                     </div>

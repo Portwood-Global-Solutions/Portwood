@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **PDFs with the same name can be told apart before you append them (#668).** Generating
+  again with the same template and title format saves a second file with the same name. The
+  PDF lists on the record page showed only that name, so two confirmations with different
+  phone numbers looked identical, and choosing the wrong one put old details in the packet.
+  Each PDF under **Combine with existing PDFs on this record** now shows when it was saved,
+  to the second, in your time zone, and its size, with a **Preview** link that opens the file.
+  The **Document Packet** and **Combine PDFs** lists show the same saved time and size after
+  the name. Same-named files are listed newest first.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage

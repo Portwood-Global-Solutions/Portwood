@@ -55,6 +55,8 @@ import OUT_FMT_FIELD from '@salesforce/schema/DocGen_Template__c.Output_Format__
 import TYPE_FIELD from '@salesforce/schema/DocGen_Template__c.Type__c';
 import IS_DEFAULT_FIELD from '@salesforce/schema/DocGen_Template__c.Is_Default__c';
 import CATEGORY_FIELD from '@salesforce/schema/DocGen_Template__c.Category__c';
+import USER_LOCALE from '@salesforce/i18n/locale';
+import USER_TIME_ZONE from '@salesforce/i18n/timeZone';
 
 // #95 — Custom Labels so the runner UI follows the user's Salesforce language
 // (Spanish translations shipped in translations/es.translation-meta.xml).
@@ -597,8 +599,79 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     get recordPdfOptionsWithState() {
         return this.recordPdfOptions.map((pdf) => ({
             ...pdf,
+            ...this._pdfPickerDetails(pdf),
             checked: this.selectedPdfCvIds.includes(pdf.value)
         }));
+    }
+
+    /**
+     * Record PDFs for the Document Packet and Combine PDFs list boxes. A
+     * lightning-dual-listbox option is only a label and a value, so the saved
+     * time and size go into the label (#668).
+     */
+    get recordPdfListboxOptions() {
+        return this.recordPdfOptions.map((pdf) => {
+            const { details } = this._pdfPickerDetails(pdf);
+            return { label: details ? `${pdf.label} (${details})` : pdf.label, value: pdf.value };
+        });
+    }
+
+    /**
+     * What a picker row shows besides the file name (#668). Regenerating with the
+     * same template and title format gives files with identical names, so the row
+     * adds when the file was saved (to the second, since two generations can land
+     * in the same minute) and its size, and a preview link for checking content.
+     */
+    _pdfPickerDetails(pdf) {
+        const parts = [];
+        if (pdf.modifiedDate) {
+            const saved = new Date(pdf.modifiedDate);
+            if (!Number.isNaN(saved.getTime())) {
+                parts.push(this._formatPickerDate(saved));
+            }
+        }
+        const bytes = Number(pdf.size);
+        if (pdf.size && Number.isFinite(bytes)) {
+            parts.push(this._formatPickerSize(bytes));
+        }
+        return {
+            details: parts.join(' · '),
+            previewLabel: `Preview ${pdf.label}`
+        };
+    }
+
+    _formatPickerDate(date) {
+        const options = { dateStyle: 'medium', timeStyle: 'medium' };
+        try {
+            return new Intl.DateTimeFormat(USER_LOCALE, { ...options, timeZone: USER_TIME_ZONE }).format(date);
+        } catch {
+            // A locale or time zone the browser does not know: fall back to its own.
+            return new Intl.DateTimeFormat(undefined, options).format(date);
+        }
+    }
+
+    _formatPickerSize(bytes) {
+        if (bytes < 1024) {
+            return `${bytes} B`;
+        }
+        if (bytes < 1024 * 1024) {
+            return `${Math.round(bytes / 1024)} KB`;
+        }
+        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    /** Opens the standard Salesforce file preview for a picker row (#668). */
+    handlePreviewPdf(event) {
+        event.preventDefault();
+        const contentDocumentId = event.currentTarget.dataset.docid;
+        if (!contentDocumentId) {
+            return;
+        }
+        this[NavigationMixin.Navigate]({
+            type: 'standard__namedPage',
+            attributes: { pageName: 'filePreview' },
+            state: { selectedRecordId: contentDocumentId }
+        });
     }
 
     get isGenerateDisabled() {
@@ -884,6 +957,7 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
             ...group,
             pdfs: group.pdfs.map((pdf) => ({
                 ...pdf,
+                ...this._pdfPickerDetails(pdf),
                 checked: this.selectedChildPdfCvIds.includes(pdf.value)
             }))
         }));

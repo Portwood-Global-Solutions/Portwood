@@ -2221,10 +2221,102 @@ private class DocGenControllerTests {
                 if (pdf.get('label') == 'TestPdf.pdf') {
                     foundPdf = true;
                     System.assertNotEquals(null, pdf.get('value'), 'Value should contain LatestPublishedVersionId');
+                    System.assertEquals(pdfDocId, pdf.get('contentDocumentId'), 'Row needs its document Id (#668)');
+                    System.assertEquals(
+                        String.valueOf(Blob.valueOf('Fake PDF content').size()),
+                        pdf.get('size'),
+                        'Row needs its size in bytes (#668)'
+                    );
+                    System.assert(
+                        Pattern.matches('\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z', pdf.get('modifiedDate')),
+                        'Saved time should be ISO-8601 UTC (#668), got ' + pdf.get('modifiedDate')
+                    );
                     break;
                 }
             }
             System.assert(foundPdf, 'Should find the test PDF in results');
+        }
+    }
+
+    // #668: two PDFs with the same title (same template, same title format) must
+    // come back as two rows the person can tell apart: different file Ids, a
+    // saved time to the second, a size, and the newest first.
+    @IsTest
+    static void testGetRecordPdfsSameTitleRowsAreDistinguishable() {
+        User u = [SELECT Id FROM User WHERE Id = :UserInfo.getUserId()];
+        System.runAs(u) {
+            Account acc = TestDataFactory.getTestAccount();
+            String title = 'Service confirmation - QA East Service';
+            Datetime olderSave = Datetime.newInstanceGmt(2026, 12, 28, 8, 22, 8);
+            Datetime newerSave = Datetime.newInstanceGmt(2026, 12, 28, 8, 22, 9);
+
+            ContentVersion older = new ContentVersion(
+                Title = title,
+                PathOnClient = title + '.pdf',
+                VersionData = Blob.valueOf('phone 555-0101'),
+                ContentModifiedDate = olderSave
+            );
+            ContentVersion newer = new ContentVersion(
+                Title = title,
+                PathOnClient = title + '.pdf',
+                VersionData = Blob.valueOf('phone 555-0102, a longer body'),
+                ContentModifiedDate = newerSave
+            );
+            insert new List<ContentVersion>{ older, newer };
+            Map<Id, ContentVersion> saved = new Map<Id, ContentVersion>(
+                [
+                    SELECT Id, ContentDocumentId, ContentSize
+                    FROM ContentVersion
+                    WHERE Id IN :new List<Id>{ older.Id, newer.Id }
+                ]
+            );
+            insert new List<ContentDocumentLink>{
+                new ContentDocumentLink(
+                    LinkedEntityId = acc.Id,
+                    ContentDocumentId = saved.get(older.Id).ContentDocumentId,
+                    ShareType = 'V'
+                ),
+                new ContentDocumentLink(
+                    LinkedEntityId = acc.Id,
+                    ContentDocumentId = saved.get(newer.Id).ContentDocumentId,
+                    ShareType = 'V'
+                )
+            };
+
+            Test.startTest();
+            List<Map<String, String>> pdfs = DocGenController.getRecordPdfs(acc.Id);
+            Test.stopTest();
+
+            System.assertEquals(2, pdfs.size(), 'Both same-titled PDFs should be listed');
+            System.assertEquals(pdfs[0].get('label'), pdfs[1].get('label'), 'Labels stay the file name');
+            System.assertEquals(newer.Id, pdfs[0].get('value'), 'Newest save should be listed first');
+            System.assertEquals(older.Id, pdfs[1].get('value'), 'Older save should be listed second');
+            System.assertEquals(
+                saved.get(newer.Id).ContentDocumentId,
+                pdfs[0].get('contentDocumentId'),
+                'Row carries its own document Id for preview'
+            );
+            System.assertEquals(
+                saved.get(older.Id).ContentDocumentId,
+                pdfs[1].get('contentDocumentId'),
+                'Row carries its own document Id for preview'
+            );
+            System.assertEquals(
+                '2026-12-28T08:22:09Z',
+                pdfs[0].get('modifiedDate'),
+                'Saved time is UTC, to the second'
+            );
+            System.assertEquals(
+                '2026-12-28T08:22:08Z',
+                pdfs[1].get('modifiedDate'),
+                'Saved time is UTC, to the second'
+            );
+            System.assertEquals(
+                String.valueOf(saved.get(newer.Id).ContentSize),
+                pdfs[0].get('size'),
+                'Size is the file size in bytes'
+            );
+            System.assertNotEquals(pdfs[0].get('size'), pdfs[1].get('size'), 'Different files, different sizes');
         }
     }
 
@@ -2282,6 +2374,10 @@ private class DocGenControllerTests {
                     List<Map<String, String>> pdfs = (List<Map<String, String>>) grp.get('pdfs');
                     System.assert(!pdfs.isEmpty(), 'Child should have at least one PDF');
                     System.assertEquals('ChildPdf.pdf', pdfs[0].get('label'), 'PDF label should match');
+                    // #668: the child picker carries the same details as the record picker.
+                    System.assertEquals(pdfDocId, pdfs[0].get('contentDocumentId'), 'Child row needs its document Id');
+                    System.assertNotEquals(null, pdfs[0].get('modifiedDate'), 'Child row needs a saved time');
+                    System.assertNotEquals(null, pdfs[0].get('size'), 'Child row needs a size');
                     break;
                 }
             }
