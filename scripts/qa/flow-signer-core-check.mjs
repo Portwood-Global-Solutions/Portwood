@@ -11,6 +11,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { runInNewContext } from 'node:vm';
+import { fileURLToPath } from 'node:url';
 import { toClassic } from '../build-pdfjs-classic.mjs';
 
 const root = new URL('../../', import.meta.url);
@@ -20,7 +21,8 @@ writeFileSync(corePath, readFileSync(new URL('force-app/main/default/lwc/docGenF
 const core = await import('file:///' + corePath.replace(/\\/g, '/') + '?v=' + Date.now());
 
 const require = createRequire(import.meta.url);
-const PDFLib = require(new URL('force-app/main/default/staticresources/pdflib/pdf-lib.min.js', root).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+// fileURLToPath, not URL.pathname: a checkout path with spaces arrives as %20 in pathname.
+const PDFLib = require(fileURLToPath(new URL('force-app/main/default/staticresources/pdflib/pdf-lib.min.js', root)));
 
 let pass = 0;
 let fail = 0;
@@ -232,6 +234,17 @@ check('isWinAnsiSafe: smart quotes + euro', core.isWinAnsiSafe('“quoted” €
 check('isWinAnsiSafe: CJK is not', !core.isWinAnsiSafe('李小龍'));
 check('isWinAnsiSafe: emoji is not', !core.isWinAnsiSafe('ok 😀'));
 eq('captionSafe: replaces only the unencodable characters', core.captionSafe('Ana 李 Ruiz'), 'Ana ? Ruiz');
+// #632: Korean can be placed (Nanum Gothic is embedded for it); other non-Latin scripts still cannot.
+check('isPdfTextSafe: Korean name', core.isPdfTextSafe('김민준'));
+check('isPdfTextSafe: Korean mixed with Latin and accents', core.isPdfTextSafe('Kim 김민준 — José'));
+check('isPdfTextSafe: Hangul compatibility jamo', core.isPdfTextSafe('ㄱㄴㄷ'));
+check('isPdfTextSafe: Chinese is still refused', !core.isPdfTextSafe('李小龍'));
+check('isPdfTextSafe: Japanese kana is still refused', !core.isPdfTextSafe('みんじゅん'));
+check('isPdfTextSafe: emoji is still refused', !core.isPdfTextSafe('김민준 😀'));
+check('needsKoreanFont: Korean text', core.needsKoreanFont('Signed by 김민준'));
+check('needsKoreanFont: Latin text does not', !core.needsKoreanFont('Jordan Rivera, José'));
+eq('captionSafe: keeps Korean when the Korean font is embedded', core.captionSafe('김민준 李 Kim', true), '김민준 ? Kim');
+eq('captionSafe: without the Korean font, Korean becomes ?', core.captionSafe('김 Kim'), '? Kim');
 const big = new Uint8Array(1500000).map((_, i) => i % 251);
 const roundTrip = core.b64ToBytes(core.bytesToB64(big));
 check('base64: 1.5MB round trip (no stack overflow)', roundTrip.length === big.length && roundTrip[123456] === big[123456]);
@@ -360,6 +373,66 @@ check('composite: a field that cannot be placed throws (fail closed)', threw && 
 out = await core.compositeSignedPdf({ PDFLib, sourceBytes: src, spots: spotsFor(mark), pagesByNum, signerName: '李小龍 Lee', cert: {} });
 check('composite: a non-Latin signer name does not break the caption', (await PDFLib.PDFDocument.load(out)).getPageCount() === 2);
 
+// ---- #632: a typed Korean name embeds Nanum Gothic from DocGenKoreanSigningFont, as the signing page does
+const koreanFontDir = new URL('force-app/main/default/staticresources/DocGenKoreanSigningFont/', root);
+const koreanFontkit = require(fileURLToPath(new URL('fontkit.umd.min.js', koreanFontDir)));
+const koreanFontBytes = readFileSync(new URL('NanumGothic-Regular.ttf', koreanFontDir));
+let koreanLoads = 0;
+const loadKoreanFont = async () => {
+    koreanLoads++;
+    return { fontkit: koreanFontkit, fontBytes: koreanFontBytes };
+};
+async function baseFonts(bytes) {
+    const d = await PDFLib.PDFDocument.load(bytes);
+    const names = [];
+    for (const [, obj] of d.context.enumerateIndirectObjects()) {
+        if (obj instanceof PDFLib.PDFDict) {
+            const bf = obj.get(PDFLib.PDFName.of('BaseFont'));
+            if (bf) names.push(bf.toString());
+        }
+    }
+    return names;
+}
+{
+    const korean = { a: { value: '김' }, b: { value: '김민준' }, c: { value: 'December 29, 2026' } };
+    const kOut = await core.compositeSignedPdf({ PDFLib, sourceBytes: src, spots: spotsFor(korean), pagesByNum, signerName: '김민준', cert: {}, loadKoreanFont });
+    check('korean: a typed Korean name composes', (await PDFLib.PDFDocument.load(kOut)).getPageCount() === 2);
+    eq('korean: the Korean font is loaded once for the document', koreanLoads, 1);
+    check('korean: Nanum Gothic is embedded', (await baseFonts(kOut)).some((n) => /NanumGothic/.test(n)), JSON.stringify(await baseFonts(kOut)));
+
+    koreanLoads = 0;
+    const latinOut = await core.compositeSignedPdf({ PDFLib, sourceBytes: src, spots: spotsFor(mark), pagesByNum, signerName: 'Jordan Rivera', cert: {}, loadKoreanFont });
+    eq('korean: an English-only document never loads the Korean font', koreanLoads, 0);
+    check('korean: an English-only document keeps the standard fonts', !(await baseFonts(latinOut)).some((n) => /NanumGothic/.test(n)));
+
+    const kCert = await core.compositeSignedPdf({
+        PDFLib,
+        sourceBytes: src,
+        spots: spotsFor(mark),
+        pagesByNum,
+        signerName: 'Jordan Rivera',
+        cert: { othersAllSigned: true, documentTitle: '계약서', requestId: 'r', signers: [{ name: '김민준', role: '고객', isMe: true }] },
+        loadKoreanFont
+    });
+    check('korean: a Korean name on the certificate only also embeds the font', (await PDFLib.PDFDocument.load(kCert)).getPageCount() === 3 && (await baseFonts(kCert)).some((n) => /NanumGothic/.test(n)));
+
+    let kThrew = null;
+    try {
+        await core.compositeSignedPdf({ PDFLib, sourceBytes: src, spots: spotsFor(korean), pagesByNum, signerName: 'J', cert: {} });
+    } catch (e) {
+        kThrew = e.message;
+    }
+    check('korean: without a font loader, Korean text fails closed', kThrew && /Korean font/.test(kThrew), String(kThrew));
+
+    kThrew = null;
+    try {
+        await core.compositeSignedPdf({ PDFLib, sourceBytes: src, spots: spotsFor({ b: { value: '김민준 李' }, a: { value: 'K' }, c: { value: 'x' } }), pagesByNum, signerName: 'J', cert: {}, loadKoreanFont });
+    } catch (e) {
+        kThrew = e.message;
+    }
+    check('korean: Korean mixed with Chinese is still refused', kThrew && /draw/i.test(kThrew), String(kThrew));
+}
+
 // ---- form-field answers + DatePick on a real pdf-lib document
 {
     const ffDefs = [
@@ -438,6 +511,15 @@ check('composite: a non-Latin signer name does not break the caption', (await PD
         ffThrew = e.message;
     }
     check('formFields: an answer the PDF cannot encode throws instead of being altered', ffThrew && /cannot be placed/.test(ffThrew), String(ffThrew));
+    // #632: a Korean answer is stamped with the embedded Korean font instead of being refused.
+    const koreanAnswer = await core.compositeSignedPdf({
+        ...common,
+        formValues: { po: '발주-7781', ack: true },
+        cert: { othersAllSigned: true, documentTitle: 'D', requestId: 'r', signers: [{ name: 'Jordan Rivera', isMe: true }] },
+        loadKoreanFont
+    });
+    check('formFields: a Korean answer is stamped and listed on the certificate', (await PDFLib.PDFDocument.load(koreanAnswer)).getPageCount() === 2 && (await baseFonts(koreanAnswer)).some((n) => /NanumGothic/.test(n)));
+    check('formFields: validateFormValues accepts a Korean answer', core.validateFormValues(ffDefs, { po: '발주-7781', ack: true }).valid);
     const emptyAnswers = await core.compositeSignedPdf({ ...common, formValues: {}, cert: {} });
     check('formFields: unanswered optional fields are simply not stamped', (await PDFLib.PDFDocument.load(emptyAnswers)).getPageCount() === 1);
 }
