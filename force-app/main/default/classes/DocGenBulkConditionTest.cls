@@ -278,6 +278,169 @@ private class DocGenBulkConditionTest {
         }
     }
 
+    // ── #811: plain filters Salesforce would reject fail at submit ─────────
+
+    private static String submitError(Id templateId, String condition) {
+        try {
+            DocGenBulkController.submitJobInternal(templateId, condition, null, false, 1, false);
+        } catch (DocGenException e) {
+            return e.getMessage();
+        }
+        return null;
+    }
+
+    @IsTest
+    static void submitRejectsUnknownFieldBeforeCreatingAJob() {
+        System.runAs(me()) {
+            DocGen_Template__c t = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+            String error = submitError(t.Id, 'Not_A_Real_Field__c = \'x\'');
+            System.assertNotEquals(null, error, 'A filter on a field that does not exist must fail at submit.');
+            System.assert(error.contains('Not_A_Real_Field__c'), 'The error must name the field: ' + error);
+            System.assertEquals(0, [SELECT COUNT() FROM DocGen_Job__c], 'No job may be created for it.');
+        }
+    }
+
+    @IsTest
+    static void submitRejectsUnknownFieldInTemplateRecordFilter() {
+        System.runAs(me()) {
+            DocGen_Template__c t = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+            t.Record_Filter__c = 'Not_A_Real_Field__c = 1';
+            Database.update(t, AccessLevel.SYSTEM_MODE);
+            String error = submitError(t.Id, 'Industry = \'Education\'');
+            System.assertNotEquals(null, error, 'A Record Filter the batch cannot run must fail at submit.');
+            System.assert(error.contains('Not_A_Real_Field__c'), 'The error must name the field: ' + error);
+            System.assertEquals(0, [SELECT COUNT() FROM DocGen_Job__c], 'No job may be created for it.');
+        }
+    }
+
+    @IsTest
+    static void submitRejectsValueOfTheWrongType() {
+        System.runAs(me()) {
+            DocGen_Template__c t = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+            String error = submitError(t.Id, 'AnnualRevenue = \'abc\'');
+            System.assertNotEquals(null, error, 'A text value on a number field must fail at submit.');
+            System.assert(error.contains('AnnualRevenue'), 'The error must name the field: ' + error);
+            System.assertEquals(0, [SELECT COUNT() FROM DocGen_Job__c], 'No job may be created for it.');
+        }
+    }
+
+    @IsTest
+    static void runnableCheckAcceptsEveryFilterSoqlAccepts() {
+        // SOQL runs every one. DocGenBulkController.validateWhereClauseFields rejects the
+        // first five, so it is not what submit checks with.
+        List<String> filters = new List<String>{
+            'CALENDAR_YEAR(CreatedDate) = ' + Date.today().year(),
+            'CreatedDate = THIS_FISCAL_YEAR',
+            'CreatedDate < N_DAYS_AGO:1',
+            'AnnualRevenue > 0.5',
+            'NumberOfEmployees > -1',
+            'Owner.IsActive = true',
+            MAIL_CONTACTS
+        };
+        System.runAs(me()) {
+            for (String f : filters) {
+                try {
+                    DocGenBulkCondition.assertRunnable(
+                        'Account',
+                        DocGenBulkCondition.combineRouted('Account', f, null)
+                    );
+                } catch (DocGenException e) {
+                    System.assert(false, 'A filter SOQL accepts must pass submit: ' + f + ' — ' + e.getMessage());
+                }
+            }
+        }
+    }
+
+    @IsTest
+    static void submitAcceptsDateFunctionFilter() {
+        System.runAs(me()) {
+            DocGen_Template__c t = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+            Test.startTest();
+            Id jobId = DocGenBulkController.submitJobInternal(
+                t.Id,
+                'CALENDAR_YEAR(CreatedDate) = ' + Date.today().year() + ' AND Industry = \'Banking\'',
+                null,
+                false,
+                200,
+                false
+            );
+            Test.stopTest();
+            DocGen_Job__c job = [SELECT Total_Records__c FROM DocGen_Job__c WHERE Id = :jobId];
+            System.assertEquals(1, job.Total_Records__c, 'The batch must run the date-function filter.');
+        }
+    }
+
+    @IsTest
+    static void flowActionReportsUnknownFieldInsteadOfStartingAJob() {
+        System.runAs(me()) {
+            DocGenBulkFlowAction.Request request = new DocGenBulkFlowAction.Request();
+            request.templateId = [SELECT Id FROM DocGen_Template__c LIMIT 1].Id;
+            request.queryCondition = 'Not_A_Real_Field__c = \'x\'';
+
+            DocGenBulkFlowAction.Response result = DocGenBulkFlowAction.generateBulkDocuments(
+                new List<DocGenBulkFlowAction.Request>{ request }
+            )[0];
+
+            System.assertEquals(false, result.success, 'The Flow must get success = false, not a Job ID.');
+            System.assertEquals(null, result.jobId);
+            System.assert(
+                result.errorMessage != null && result.errorMessage.contains('Not_A_Real_Field__c'),
+                'The Flow error must name the field: ' + result.errorMessage
+            );
+            System.assertEquals(0, [SELECT COUNT() FROM DocGen_Job__c], 'No job may be created for it.');
+        }
+    }
+
+    @IsTest
+    static void runnableCheckStepsAsideWhenTheSoqlBudgetIsNearlySpent() {
+        String bad = 'Not_A_Real_Field__c = \'x\'';
+        System.runAs(me()) {
+            Boolean threwWithBudget = false;
+            try {
+                DocGenBulkCondition.assertRunnable('Account', bad);
+            } catch (DocGenException e) {
+                threwWithBudget = true;
+            }
+            System.assert(threwWithBudget, 'With queries to spare, an unknown field must be rejected.');
+
+            // Spend the budget down to the reserve. The check must then not run at all,
+            // so it can never be the query that hits the uncatchable SOQL limit.
+            while (Limits.getLimitQueries() - Limits.getQueries() > DocGenBulkCondition.SOQL_RESERVE) {
+                Integer spend = [SELECT COUNT() FROM Account WHERE Name = 'SJ Mail'];
+            }
+            Integer before = Limits.getQueries();
+            DocGenBulkCondition.assertRunnable('Account', bad);
+            System.assertEquals(before, Limits.getQueries(), 'The check must use no query when the budget is low.');
+        }
+    }
+
+    @IsTest
+    static void contextQueryErrorsAreNotTreatedAsBadFilters() {
+        // Raised inside a record save on large objects, or under load. The batch runs the
+        // filter later in its own transaction, so these must not block the submit.
+        System.assert(
+            DocGenBulkCondition.isContextError(
+                'Non-selective query against large object type (more than 200000 rows). ' +
+                'Consider an indexed filter or contact salesforce.com about custom indexing.'
+            )
+        );
+        System.assert(DocGenBulkCondition.isContextError('Your query request was running for too long.'));
+        System.assert(
+            DocGenBulkCondition.isContextError('QUERY_TIMEOUT: Your query request was running for too long.')
+        );
+        // Errors caused by the filter itself are still rejected.
+        System.assert(
+            !DocGenBulkCondition.isContextError('No such column \'Not_A_Real_Field__c\' on entity \'Account\'.')
+        );
+        System.assert(!DocGenBulkCondition.isContextError('unexpected token: \'LIMIT\''));
+        System.assert(
+            !DocGenBulkCondition.isContextError(
+                'value of filter criterion for field \'AnnualRevenue\' must be of type double'
+            )
+        );
+        System.assert(!DocGenBulkCondition.isContextError(null));
+    }
+
     @IsTest
     static void flowCombinesSemiJoinWithRecordIds() {
         System.runAs(me()) {

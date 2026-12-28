@@ -2956,6 +2956,8 @@ If a scheduled Flow starts once per matching record, adding a bulk action that a
 
 Store **Success**, **Error Message**, and **Job ID**. Add a Decision for an unsuccessful response and a fault connector for an unexpected action failure.
 
+The action checks the **WHERE Condition** and the template's record filter before it creates a job. If Salesforce cannot run them, for example because the condition names a field the object does not have or compares a number field with text, **Success** is **False**, **Error Message** gives Salesforce's reason, and no job is created. Correct the condition and run the Flow again. This applies to every output, including **Merge in Browser**.
+
 The action submits background work and returns. Follow the job in Portwood job history; do not email a completion notice just because submission returned successfully.
 
 When producing a combined PDF for double-sided printing, the action's **Duplex Padding** input applies the same behavior as the bulk UI.
