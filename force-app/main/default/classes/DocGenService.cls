@@ -3921,6 +3921,31 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     }
 
     /**
+     * Saves a document merged from a caller-supplied data map when there is no record
+     * at all (#624). The template's type and output format, or outputFormatOverride,
+     * decide the file exactly as they do when a record is given: an Excel template
+     * saves an .xlsx, a Word template a .docx or PDF, a PowerPoint template a .pptx.
+     * The file is standalone (no attachment); honours saveAsNewVersionOf.
+     * @return ContentDocumentId of the saved file
+     */
+    public static Id generateAndSaveFromDataWithoutRecord(
+        Id templateId,
+        Map<String, Object> dataMap,
+        String outputFormatOverride,
+        String documentTitle
+    ) {
+        if (dataMap == null) {
+            throw new DocGenException('dataMap cannot be null.');
+        }
+        preloadedRecordDataOverride = dataMap;
+        try {
+            return generateDocument(templateId, null, outputFormatOverride, documentTitle, null);
+        } finally {
+            preloadedRecordDataOverride = null;
+        }
+    }
+
+    /**
      * Combines document XML with header/footer XML from processedXmlEntries.
      * Headers are prepended and footers are appended so the HTML renderer
      * processes all template content (not just the main body).
