@@ -25,6 +25,9 @@ export const E2E_SEQUENCE = [
     ['e2e-03d-html-output.apex', 'HTML output', SEVERITY.MAJOR],
     ['e2e-04-generate-docx.apex', 'DOCX generation', SEVERITY.BLOCKER],
     ['e2e-05-generate-bulk.apex', 'Bulk generation', SEVERITY.MAJOR],
+    // 05b (#811) — a bulk filter Salesforce cannot run fails at submit, in every
+    // output mode, and no job is created. Standalone; rolls back.
+    ['e2e-05b-bulk-filter-validation.apex', 'Bulk filter validation', SEVERITY.MAJOR],
     ['e2e-06-signatures.apex', 'Signatures', SEVERITY.BLOCKER],
     ['e2e-06b-signature-lifecycle.apex', 'Signature lifecycle', SEVERITY.MAJOR],
     // 06c is the redemption half — 06/06b stop at "the email goes out".
