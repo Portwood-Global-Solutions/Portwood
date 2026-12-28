@@ -3786,6 +3786,35 @@ With quotes, `depot-a` does not match `'Depot-A'`, and `12` does not match `'001
 
 You are done when the matching record shows the first branch and the near-miss record shows the `{:else}` branch.
 
+#### Compare two fields
+
+Put a field name on both sides to compare one value with another on the same record.
+
+```
+{#IF Amount > ExpectedRevenue}
+  Needs approval: the amount is above expected revenue.
+{:else}
+  Within expected revenue.
+{/IF}
+
+{#IF BillingCity = ShippingCity}
+  Bills and ships to the same city.
+{/IF}
+```
+
+1. Write the field name on the right without quotes. Use the same API name you would put in a merge tag, such as `ExpectedRevenue` or `Account.AnnualRevenue`.
+2. Make sure both fields are selected in the template's data, so Portwood has both values.
+3. In an HTML template, write `>` as `&gt;` and `<` as `&lt;` if your editor requires it.
+
+How the right-hand side is read:
+
+- A name that matches a selected field is compared as that field's value.
+- A word in quotes, such as `'ExpectedRevenue'`, is always compared as text.
+- A word that is not a selected field, such as `Prospecting` in `{#IF StageName = Prospecting}`, is compared as text, as before.
+- If either field is blank, `>`, `<`, `>=` and `<=` are false. `=` is true only when both are blank, and `!=` is true when one has a value.
+
+You are done when a record where the first field is bigger shows the first branch, a record where both fields are equal shows the `=` branch, and a record with one field blank shows the `{:else}` branch for `>`.
+
 #### AND / OR / NOT
 
 Combine comparisons with boolean operators. Both word-form (`AND`, `OR`, `NOT` — case-insensitive) and symbolic form (`&&`, `||`, `!`) work. Parentheses control precedence.

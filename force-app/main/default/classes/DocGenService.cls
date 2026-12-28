@@ -6294,6 +6294,16 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         ) {
             valuePart = valuePart.substring(1, valuePart.length() - 1);
             quotedValue = true;
+        } else if (isFieldOperand(data, valuePart)) {
+            // Issue #646: an unquoted field name on the right ({#IF Amount > ExpectedRevenue})
+            // was compared as the literal text "ExpectedRevenue", so every field-to-field
+            // comparison took the wrong branch. Resolve it like the left side.
+            Object otherVal = resolveValue(data, valuePart);
+            if ((fieldVal == null || otherVal == null) && op != '=' && op != '==' && op != '!=') {
+                // Nothing to order against: a blank field is neither bigger nor smaller.
+                return false;
+            }
+            valuePart = otherVal != null ? String.valueOf(otherVal) : '';
         }
 
         Boolean equalityOp = op == '=' || op == '==' || op == '!=';
@@ -6530,6 +6540,43 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
 
     private static Object resolveValue(Map<String, Object> data, String path) {
         return resolveValue(data, path, true);
+    }
+
+    private static final Pattern FIELD_OPERAND_PATTERN = Pattern.compile(
+        '[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*'
+    );
+
+    /**
+     * True when the unquoted right-hand side of an {#IF} comparison names a field in the
+     * data (#646). It must look like a field path, must not be a number or true/false/null,
+     * and must either resolve to a value or have its first segment present in the data
+     * (a queried field that is blank). Anything else stays a literal, so existing rules
+     * such as {#IF StageName = Prospecting} keep comparing against the text.
+     */
+    @TestVisible
+    private static Boolean isFieldOperand(Map<String, Object> data, String token) {
+        if (data == null || String.isBlank(token)) {
+            return false;
+        }
+        String t = token.trim();
+        if (
+            t.equalsIgnoreCase('true') ||
+            t.equalsIgnoreCase('false') ||
+            t.equalsIgnoreCase('null') ||
+            !FIELD_OPERAND_PATTERN.matcher(t).matches()
+        ) {
+            return false;
+        }
+        if (resolveValue(data, t) != null) {
+            return true;
+        }
+        String first = t.split('\\.')[0];
+        for (String key : data.keySet()) {
+            if (key != null && key.equalsIgnoreCase(first)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Object resolveValue(Map<String, Object> data, String path, Boolean inferBaseObject) {

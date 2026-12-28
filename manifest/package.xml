@@ -110,6 +110,7 @@
         <members>DocGenHtmlRendererTest</members>
         <members>DocGenHtmlTemplateTest</members>
         <members>DocGenIfComparisonTest</members>
+        <members>DocGenIfFieldOperandTest</members>
         <members>DocGenImageTagTests</members>
         <members>DocGenInlineImageTest</members>
         <members>DocGenJobCancel</members>

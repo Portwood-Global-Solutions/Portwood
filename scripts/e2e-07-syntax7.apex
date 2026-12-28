@@ -273,6 +273,40 @@ try {
     fail++;
     System.debug('IF QUOTED TEXT EXACT (#645) FAIL: ' + e.getMessage());
 }
+// #646: a field name on the right of an {#IF} comparison is read as that field's value.
+try {
+    String cmp646 =
+        '{#IF Amount > ExpectedRevenue}GT{:else}notGT{/IF}|{#IF Amount = ExpectedRevenue}EQ{:else}notEQ{/IF}|' +
+        '{#IF Amount >= Threshold}GE{:else}notGE{/IF}|{#IF StageName = Prospecting}LIT{:else}notLIT{/IF}';
+    System.assertEquals(
+        'GT|notEQ|GE|LIT',
+        DocGenService.processXmlForTest(
+            cmp646,
+            new Map<String, Object>{
+                'Amount' => 1032.87,
+                'ExpectedRevenue' => 774.6525,
+                'Threshold' => 11,
+                'StageName' => 'Prospecting'
+            }
+        )
+    );
+    System.assertEquals(
+        'notGT|EQ|GE|notLIT',
+        DocGenService.processXmlForTest(
+            cmp646,
+            new Map<String, Object>{
+                'Amount' => 27500,
+                'ExpectedRevenue' => 27500.00,
+                'Threshold' => 11,
+                'StageName' => 'Closed Won'
+            }
+        )
+    );
+    pass++;
+} catch (Exception e) {
+    fail++;
+    System.debug('IF FIELD OPERAND (#646) FAIL: ' + e.getMessage());
+}
 Database.rollback(sp);
 System.debug(
     'E2E-07-SYNTAX7 — PASS: ' + pass + '  FAIL: ' + fail + (fail == 0 ? '  ALL TESTS PASSED' : '  FAILURES DETECTED')
