@@ -41,6 +41,20 @@ const record = (name, ok, detail = '') => {
     results.push({ name, ok, detail });
     process.stdout.write(`${ok ? '  PASS' : '  FAIL'}  ${name}${detail ? ` — ${detail}` : ''}\n`);
 };
+// A check whose precondition is not met: printed, but kept out of `results`, so it
+// neither passes nor fails the run. Same line shape the QA harness already parses.
+const skip = (name, detail = '') => console.log(`  SKIP  ${name}${detail ? ` — ${detail}` : ''}`);
+
+/** The message inside a failed `sf ... --json` call, rather than Node's generic "Command failed". */
+const sfError = (e) => {
+    try {
+        const j = JSON.parse(String(e.stdout || ''));
+        const msg = [j.name, j.message].filter(Boolean).join(': ').replace(/\s+/g, ' ').trim();
+        return msg || e.message;
+    } catch {
+        return e.message;
+    }
+};
 
 function frontDoorUrl(org) {
     // shell: true — on Windows, execFileSync spawns 'sf' directly and never
@@ -63,7 +77,7 @@ function frontDoorUrl(org) {
  * against the standard QA org, which is how a class of dead interactions ships
  * unnoticed. Resolve the prefix from the org instead of assuming it.
  */
-function tabPath(org) {
+function packageNamespace(org) {
     // Three shapes, and org namespace alone does not distinguish them:
     //   source-deployed, no namespace   -> DocGen_Template_Manager
     //   namespaced scratch org          -> portwoodglobal__DocGen_Template_Manager
@@ -82,16 +96,19 @@ function tabPath(org) {
         }
     };
     const own = (run(['org', 'display', '--target-org', org, '--json']) || {}).namespace || null;
-    if (own) return `/lightning/n/${own}__DocGen_Template_Manager`;
+    if (own) return own;
 
     const installed = run(['package', 'installed', 'list', '--target-org', org, '--json']) || [];
     const pkg = (Array.isArray(installed) ? installed : []).find(
         (p) => String(p.SubscriberPackageNamespace || '').length > 0
     );
-    if (pkg) return `/lightning/n/${pkg.SubscriberPackageNamespace}__DocGen_Template_Manager`;
-
-    return '/lightning/n/DocGen_Template_Manager';
+    return pkg ? pkg.SubscriberPackageNamespace : '';
 }
+
+/** API-name prefix for this org: 'portwoodglobal__' where the package namespace applies, '' otherwise. */
+const nsPrefix = (namespace) => (namespace ? `${namespace}__` : '');
+
+const tabPath = (namespace) => `/lightning/n/${nsPrefix(namespace)}DocGen_Template_Manager`;
 
 /**
  * Piercing query: the Designer lives inside LWC shadow roots, so a plain
@@ -148,6 +165,13 @@ async function ensureTagRail(page, inPageFn, tries = 6) {
 async function main() {
     console.log(`\nDesigner UI smoke — org: ${ORG}\n`);
     const url = frontDoorUrl(ORG);
+    // '' in a source-deployed org; the package namespace in a namespaced or subscriber org.
+    // Used for the tab URL and for every object/field name this script queries or writes.
+    const namespace = packageNamespace(ORG);
+    const P = nsPrefix(namespace);
+    // Id of the template the Designer is opened on (from the --template row), so the
+    // checks that read the saved record read THAT record, not a fixed fixture name.
+    let openedTemplateId = null;
     const browser = await chromium.launch({ headless: !HEADED });
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await ctx.newPage();
@@ -185,7 +209,7 @@ async function main() {
         });
 
         const base = new URL(url).origin.replace('.my.salesforce.com', '.lightning.force.com');
-        await page.goto(`${base}${tabPath(ORG)}?smoke=${Date.now()}`, {
+        await page.goto(`${base}${tabPath(namespace)}?smoke=${Date.now()}`, {
             waitUntil: 'domcontentloaded'
         });
         await page.waitForTimeout(6000);
@@ -194,6 +218,9 @@ async function main() {
         await page.locator('[role="tab"]:has-text("Your Templates")').first().click();
         await page.waitForTimeout(2500);
         const row = page.locator(`tr:has-text("${TEMPLATE_HINT}")`).first();
+        // lightning-datatable (key-field="Id") stamps each row with its record Id.
+        const rowKey = await row.getAttribute('data-row-key-value').catch(() => null);
+        openedTemplateId = /^[a-zA-Z0-9]{15}(?:[a-zA-Z0-9]{3})?$/.test(rowKey || '') ? rowKey : null;
         await row.locator('button[aria-haspopup="true"]').first().click();
         await page.waitForTimeout(800);
         await page.locator('[role="menuitem"]:has-text("Design")').first().click();
@@ -2172,7 +2199,7 @@ async function main() {
         // template every other assertion depends on.
         // Reload the app so the Designer tab starts with nothing open — the state a
         // person actually arrives in.
-        await page.goto(`${base}${tabPath(ORG)}?empty=${Date.now()}`, {
+        await page.goto(`${base}${tabPath(namespace)}?empty=${Date.now()}`, {
             waitUntil: 'domcontentloaded'
         });
         await page.waitForTimeout(7000);
@@ -2581,36 +2608,45 @@ async function main() {
         // Header_Html__c silently kept its PRE-insert value — proven against a real
         // saved record with scripts/qa's SOQL, not DOM state, which is what let it
         // ship unnoticed. This check is the regression guard for that fix.
+        //
+        // #643: it reads the template the Designer was opened on (by Id, from the
+        // --template row) with the org's object/field names — namespace-prefixed in a
+        // subscriber org, where the bare names return INVALID_TYPE. When it cannot
+        // read that record it SKIPs with the reason: an unmet precondition is not a
+        // failed save, and only a header read back without the tag is a FAIL.
         {
+            const HEADER_CHECK = 'header persistence: chip insert (no keystroke) survives Save';
+            const HEADER_FIELD = `${P}Header_Html__c`;
+            const TEMPLATE_OBJECT = `${P}DocGen_Template__c`;
             const soqlHeader = () => {
                 try {
                     // shell: true for the sf.cmd/sf.ps1 resolution reason noted on
                     // frontDoorUrl above. With shell: true, Node concatenates args
                     // rather than quoting each one, so the query — which has spaces —
                     // is wrapped in its own quotes here rather than relying on the
-                    // array boundary.
-                    const q =
-                        "SELECT Id, Header_Html__c FROM DocGen_Template__c WHERE Name = 'Verify — Designer (pill-dense)'";
+                    // array boundary. openedTemplateId is format-checked where it is
+                    // read, so it is safe to place in the query.
+                    const q = `SELECT Id, ${HEADER_FIELD} FROM ${TEMPLATE_OBJECT} WHERE Id = '${openedTemplateId}'`;
                     const raw = execFileSync('sf', ['data', 'query', '--target-org', ORG, '-q', `"${q}"`, '--json'], {
                         encoding: 'utf8',
+                        stdio: ['ignore', 'pipe', 'pipe'],
                         shell: true
                     });
-                    const rec = (JSON.parse(raw).result || {}).records || [];
-                    return rec[0] || null;
+                    const rec = ((JSON.parse(raw).result || {}).records || [])[0];
+                    return rec ? { rec } : { error: `no ${TEMPLATE_OBJECT} with Id ${openedTemplateId}` };
                 } catch (e) {
-                    return null;
+                    return { error: sfError(e) };
                 }
             };
 
             let before = null;
             try {
-                before = soqlHeader();
-                if (!before) {
-                    record(
-                        'header persistence: chip insert (no keystroke) survives Save',
-                        false,
-                        'could not read the fixture record via SOQL'
-                    );
+                const read = openedTemplateId ? soqlHeader() : null;
+                before = read && read.rec;
+                if (!openedTemplateId) {
+                    skip(HEADER_CHECK, 'could not tell which template the Designer opened (no row Id)');
+                } else if (!before) {
+                    skip(HEADER_CHECK, `could not read the opened template via SOQL — ${read.error}`);
                 } else {
                     const focusHeader = inPage(`
             const b = __dgFind('.dg-chrome-band_header');
@@ -2629,40 +2665,36 @@ async function main() {
                     const snippet = focused ? await page.evaluate(clickFirstChipIn) : null;
 
                     if (!snippet) {
-                        record(
-                            'header persistence: chip insert (no keystroke) survives Save',
-                            false,
-                            'could not focus the header band or find a chip to insert'
-                        );
+                        record(HEADER_CHECK, false, 'could not focus the header band or find a chip to insert');
                     } else {
                         await page.waitForTimeout(600);
                         const saveBtn = page.locator('button:has-text("Save as New Version")').first();
                         if (!(await saveBtn.count())) {
-                            record(
-                                'header persistence: chip insert (no keystroke) survives Save',
-                                false,
-                                'no "Save as New Version" button found'
-                            );
+                            record(HEADER_CHECK, false, 'no "Save as New Version" button found');
                         } else {
                             await saveBtn.click();
                             await page.waitForTimeout(4000);
                             const after = soqlHeader();
-                            const persisted = (after && after.Header_Html__c) || '';
-                            record(
-                                'header persistence: chip insert (no keystroke) survives Save',
-                                persisted.indexOf(snippet) !== -1,
-                                `snippet=${snippet}; persisted=${persisted.slice(0, 160)}`
-                            );
-                            record(
-                                'header persistence: no editor pill markup leaks into saved source',
-                                persisted.indexOf('data-dg-tag') === -1,
-                                persisted.slice(0, 160)
-                            );
+                            if (!after.rec) {
+                                skip(HEADER_CHECK, `saved, but could not read the template back — ${after.error}`);
+                            } else {
+                                const persisted = after.rec[HEADER_FIELD] || '';
+                                record(
+                                    HEADER_CHECK,
+                                    persisted.indexOf(snippet) !== -1,
+                                    `template=${openedTemplateId}; snippet=${snippet}; persisted=${persisted.slice(0, 160)}`
+                                );
+                                record(
+                                    'header persistence: no editor pill markup leaks into saved source',
+                                    persisted.indexOf('data-dg-tag') === -1,
+                                    persisted.slice(0, 160)
+                                );
+                            }
                         }
                     }
                 }
             } catch (e) {
-                record('header persistence: chip insert (no keystroke) survives Save', false, e.message);
+                record(HEADER_CHECK, false, e.message);
             } finally {
                 // Restore the fixture so repeated runs of this suite stay idempotent —
                 // this is the one check here that mutates a real saved record. Goes
@@ -2672,14 +2704,20 @@ async function main() {
                 // the outer quoting a Windows shell needs for a value containing spaces.
                 // An Apex string literal only has to escape \ and ', which Apex itself
                 // then round-trips exactly — no shell involved at all.
-                if (before && typeof before.Header_Html__c === 'string') {
+                // Restores the record the check actually saved, with the org's names, and
+                // puts back an empty header as empty rather than leaving the inserted tag.
+                if (before) {
                     try {
-                        const escaped = before.Header_Html__c.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                        const original = before[HEADER_FIELD];
+                        const value =
+                            typeof original === 'string'
+                                ? `'${original.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
+                                : 'null';
                         const dir = mkdtempSync(join(tmpdir(), 'dgqa-'));
                         const file = join(dir, 'restore.apex');
                         writeFileSync(
                             file,
-                            `DocGen_Template__c t = [SELECT Id FROM DocGen_Template__c WHERE Id = '${before.Id}' LIMIT 1];\nt.Header_Html__c = '${escaped}';\nupdate t;\n`,
+                            `${TEMPLATE_OBJECT} t = [SELECT Id FROM ${TEMPLATE_OBJECT} WHERE Id = '${before.Id}' LIMIT 1];\nt.${HEADER_FIELD} = ${value};\nupdate t;\n`,
                             'utf8'
                         );
                         execFileSync('sf', ['apex', 'run', '--target-org', ORG, '-f', file], {
