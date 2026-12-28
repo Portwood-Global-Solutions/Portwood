@@ -55,6 +55,8 @@ import OUT_FMT_FIELD from '@salesforce/schema/DocGen_Template__c.Output_Format__
 import TYPE_FIELD from '@salesforce/schema/DocGen_Template__c.Type__c';
 import IS_DEFAULT_FIELD from '@salesforce/schema/DocGen_Template__c.Is_Default__c';
 import CATEGORY_FIELD from '@salesforce/schema/DocGen_Template__c.Category__c';
+import USER_LOCALE from '@salesforce/i18n/locale';
+import USER_TIME_ZONE from '@salesforce/i18n/timeZone';
 
 // #95 — Custom Labels so the runner UI follows the user's Salesforce language
 // (Spanish translations shipped in translations/es.translation-meta.xml).
@@ -595,10 +597,120 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
         return this.recordPdfOptions.length > 0;
     }
     get recordPdfOptionsWithState() {
+        const latest = this._latestSameNamePdfIds(this.recordPdfOptions);
         return this.recordPdfOptions.map((pdf) => ({
             ...pdf,
+            ...this._pdfPickerDetails(pdf),
+            isLatest: latest.has(pdf.value),
             checked: this.selectedPdfCvIds.includes(pdf.value)
         }));
+    }
+
+    /**
+     * Record PDFs for the Document Packet and Combine PDFs list boxes. A
+     * lightning-dual-listbox option is only a label and a value, so the saved
+     * time, size and Latest marker go into the label (#668).
+     */
+    get recordPdfListboxOptions() {
+        const latest = this._latestSameNamePdfIds(this.recordPdfOptions);
+        return this.recordPdfOptions.map((pdf) => {
+            const { details } = this._pdfPickerDetails(pdf);
+            const parts = details ? [details] : [];
+            if (latest.has(pdf.value)) {
+                parts.push('Latest');
+            }
+            return { label: parts.length ? `${pdf.label} (${parts.join(' · ')})` : pdf.label, value: pdf.value };
+        });
+    }
+
+    /**
+     * Value of the newest PDF in each group of two or more PDFs with the same
+     * name, for the Latest badge (#668). A file whose name is unique gets no
+     * badge, and neither does a group whose newest save time is shared, since
+     * then there is no single latest file to point at.
+     */
+    _latestSameNamePdfIds(pdfs) {
+        const groups = new Map();
+        for (const pdf of pdfs) {
+            if (!groups.has(pdf.label)) {
+                groups.set(pdf.label, []);
+            }
+            groups.get(pdf.label).push(pdf);
+        }
+        const latest = new Set();
+        for (const group of groups.values()) {
+            if (group.length < 2) {
+                continue;
+            }
+            const times = group.map((pdf) => Date.parse(pdf.modifiedDate));
+            if (times.some((t) => Number.isNaN(t))) {
+                continue;
+            }
+            const newest = Math.max(...times);
+            const newestIndexes = times.flatMap((t, i) => (t === newest ? [i] : []));
+            if (newestIndexes.length === 1) {
+                latest.add(group[newestIndexes[0]].value);
+            }
+        }
+        return latest;
+    }
+
+    /**
+     * What a picker row shows besides the file name (#668). Regenerating with the
+     * same template and title format gives files with identical names, so the row
+     * adds when the file was saved (to the second, since two generations can land
+     * in the same minute) and its size, and a preview link for checking content.
+     */
+    _pdfPickerDetails(pdf) {
+        const parts = [];
+        if (pdf.modifiedDate) {
+            const saved = new Date(pdf.modifiedDate);
+            if (!Number.isNaN(saved.getTime())) {
+                parts.push(this._formatPickerDate(saved));
+            }
+        }
+        const bytes = Number(pdf.size);
+        if (pdf.size && Number.isFinite(bytes)) {
+            parts.push(this._formatPickerSize(bytes));
+        }
+        return {
+            details: parts.join(' · '),
+            previewLabel: `Preview ${pdf.label}`
+        };
+    }
+
+    _formatPickerDate(date) {
+        const options = { dateStyle: 'medium', timeStyle: 'medium' };
+        try {
+            return new Intl.DateTimeFormat(USER_LOCALE, { ...options, timeZone: USER_TIME_ZONE }).format(date);
+        } catch {
+            // A locale or time zone the browser does not know: fall back to its own.
+            return new Intl.DateTimeFormat(undefined, options).format(date);
+        }
+    }
+
+    _formatPickerSize(bytes) {
+        if (bytes < 1024) {
+            return `${bytes} B`;
+        }
+        if (bytes < 1024 * 1024) {
+            return `${Math.round(bytes / 1024)} KB`;
+        }
+        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    /** Opens the standard Salesforce file preview for a picker row (#668). */
+    handlePreviewPdf(event) {
+        event.preventDefault();
+        const contentDocumentId = event.currentTarget.dataset.docid;
+        if (!contentDocumentId) {
+            return;
+        }
+        this[NavigationMixin.Navigate]({
+            type: 'standard__namedPage',
+            attributes: { pageName: 'filePreview' },
+            state: { selectedRecordId: contentDocumentId }
+        });
     }
 
     get isGenerateDisabled() {
@@ -880,13 +992,18 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     }
 
     get childRecordGroupsWithState() {
-        return this.childRecordGroups.map((group) => ({
-            ...group,
-            pdfs: group.pdfs.map((pdf) => ({
-                ...pdf,
-                checked: this.selectedChildPdfCvIds.includes(pdf.value)
-            }))
-        }));
+        return this.childRecordGroups.map((group) => {
+            const latest = this._latestSameNamePdfIds(group.pdfs);
+            return {
+                ...group,
+                pdfs: group.pdfs.map((pdf) => ({
+                    ...pdf,
+                    ...this._pdfPickerDetails(pdf),
+                    isLatest: latest.has(pdf.value),
+                    checked: this.selectedChildPdfCvIds.includes(pdf.value)
+                }))
+            };
+        });
     }
 
     handleChildPdfCheckbox(event) {

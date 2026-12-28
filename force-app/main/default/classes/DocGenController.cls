@@ -6316,9 +6316,11 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
 
     /**
      * Returns PDF files attached to a record (for PDF merger).
-     * Each entry has a label (file title) and value (ContentVersion ID).
+     * Each entry has a label (file title) and value (ContentVersion ID), plus the
+     * details the picker shows so two files with the same title can be told apart
+     * (#668): see pdfPickerOption.
      * @param recordId The record ID to find attached PDFs for
-     * @return List of maps with 'label' (title) and 'value' (ContentVersion ID) keys
+     * @return List of maps with 'label', 'value', 'contentDocumentId', 'modifiedDate' and 'size' keys
      */
     @AuraEnabled
     public static List<Map<String, String>> getRecordPdfs(Id recordId) {
@@ -6327,23 +6329,42 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 ContentDocumentId,
                 ContentDocument.LatestPublishedVersionId,
                 ContentDocument.Title,
-                ContentDocument.FileExtension
+                ContentDocument.FileExtension,
+                ContentDocument.ContentModifiedDate,
+                ContentDocument.ContentSize
             FROM ContentDocumentLink
             WHERE LinkedEntityId = :recordId AND ContentDocument.FileExtension = 'pdf'
             WITH USER_MODE
-            ORDER BY ContentDocument.Title
+            ORDER BY ContentDocument.Title, ContentDocument.ContentModifiedDate DESC
         ];
 
         List<Map<String, String>> result = new List<Map<String, String>>();
         for (ContentDocumentLink link : links) {
-            result.add(
-                new Map<String, String>{
-                    'label' => link.ContentDocument.Title + '.pdf',
-                    'value' => link.ContentDocument.LatestPublishedVersionId
-                }
-            );
+            result.add(pdfPickerOption(link));
         }
         return result;
+    }
+
+    /**
+     * One row of a PDF picker. 'label' and 'value' keep their original meaning
+     * (file title + '.pdf', latest ContentVersion Id). The rest exist because
+     * regenerating with the same template and title format gives files with
+     * identical titles, and the picker showed nothing else (#668):
+     *   contentDocumentId — opens the standard file preview
+     *   modifiedDate      — ISO-8601 UTC, formatted in the user's locale and time zone by the browser
+     *   size              — bytes
+     */
+    private static Map<String, String> pdfPickerOption(ContentDocumentLink link) {
+        ContentDocument doc = link.ContentDocument;
+        return new Map<String, String>{
+            'label' => doc.Title + '.pdf',
+            'value' => doc.LatestPublishedVersionId,
+            'contentDocumentId' => link.ContentDocumentId,
+            'modifiedDate' => doc.ContentModifiedDate == null
+                ? null
+                : doc.ContentModifiedDate.formatGmt('yyyy-MM-dd\'T\'HH:mm:ss\'Z\''),
+            'size' => doc.ContentSize == null ? null : String.valueOf(doc.ContentSize)
+        };
     }
 
     /**
@@ -6427,11 +6448,13 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
                 ContentDocument.LatestPublishedVersionId,
                 ContentDocument.Title,
                 ContentDocument.FileExtension,
+                ContentDocument.ContentModifiedDate,
+                ContentDocument.ContentSize,
                 LinkedEntityId
             FROM ContentDocumentLink
             WHERE LinkedEntityId IN :childIds AND ContentDocument.FileExtension = 'pdf'
             WITH USER_MODE
-            ORDER BY ContentDocument.Title
+            ORDER BY ContentDocument.Title, ContentDocument.ContentModifiedDate DESC
         ];
 
         // Group by child record
@@ -6441,13 +6464,7 @@ public with sharing class DocGenController { // NOPMD ExcessivePublicCount — c
             if (!pdfsByChild.containsKey(childId)) {
                 pdfsByChild.put(childId, new List<Map<String, String>>());
             }
-            pdfsByChild.get(childId)
-                .add(
-                    new Map<String, String>{
-                        'label' => link.ContentDocument.Title + '.pdf',
-                        'value' => link.ContentDocument.LatestPublishedVersionId
-                    }
-                );
+            pdfsByChild.get(childId).add(pdfPickerOption(link));
         }
 
         // Build grouped result — include all child records (even those without PDFs)

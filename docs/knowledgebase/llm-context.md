@@ -1857,6 +1857,14 @@ This does not require a template. It is useful for collecting a finished proposa
 
 For a PDF template, use **Combine with existing PDFs on this record** if offered. Choose the PDFs to append, then generate. Turning **Combine with existing PDFs on this record** off or switching to a different template clears the checked attachment list so the checkboxes, Create button file count, and generated PDF pages always match.
 
+#### Tell apart PDFs with the same name
+
+Generating again with the same template gives a file with the same name, so a record can hold two PDFs called, for example, `Service confirmation - QA East Service.pdf`. Each PDF in these lists shows when it was saved, to the second, in your time zone, and its size. Same-named files are listed newest first, and the newest of them is marked **Latest**. A PDF whose name no other PDF shares has no marker.
+
+Under **Combine with existing PDFs on this record**, select **Preview** beside a PDF to open it before you check it. In **Document Packet** and **Combine PDFs**, the saved time, size and **Latest** follow the name in brackets.
+
+**You are done when:** the saved time or the preview confirms that the PDF you checked is the one you want to append.
+
 Packets and PDF combines are download workflows. If the result also belongs on the record, upload the finished packet to Files.
 
 For a packet that needs signatures, use the [template signing workflow](#sign-template) instead of treating a combined unsigned download as a completed signing request.
