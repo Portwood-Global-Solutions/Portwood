@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Generate Document** with **JSON Data** and no **Record ID** now returns the template's own file type. Before, an Excel template came back as an empty one-page PDF that was still reported as a success, a Word template came back as a PDF even with **Output Format Override = Word**, and a PowerPoint template failed. Now Excel gives a filled `.xlsx`, Word a `.docx` or the PDF the override asks for, and PowerPoint a `.pptx`. HTML templates still give a PDF. [Issue #624](https://github.com/Portwood-Global-Solutions/Portwood/issues/624)
+
+### Fixed
+
+- **JSON-only Generate Document ignored the template's output (#624).** In `DocGenFlowAction`, JSON Data with a Record ID went through `generateAndSaveFromData` → `generateDocument`, which honours the template type and `outputFormatOverride`. Without a Record ID the action always called `generatePdfBlobFromData` and saved `<title>.pdf`. An Excel template rendered through the PDF path produced a 789-byte blank page, Word was converted to PDF even with the `Word` override, and PowerPoint threw `Server-side PDF generation is only supported for Word, HTML, and PDF templates.` The JSON-only branch now calls new `DocGenService.generateAndSaveFromDataWithoutRecord`, which runs the same `generateDocument` with no merge record and no attachment target, and still supports **Save as New Version Of**. The title falls back to the data's `Name`, then `Generated_Document`, as before. HTML templates still produce a PDF. A template whose Output Format is HTML now fails the same way it does with a Record ID, because the Flow action cannot hand over an `.html` file (#718), where before it quietly returned a PDF. No `global` signatures changed.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage

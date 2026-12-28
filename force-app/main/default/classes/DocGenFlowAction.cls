@@ -146,40 +146,18 @@ global with sharing class DocGenFlowAction { // NOPMD AvoidGlobalModifier — gl
                             fileAttachmentTarget
                         );
                     } else {
-                        // No record context — render PDF and insert as a standalone ContentVersion.
-                        // Caller can pick it up via the returned ContentDocumentId / ContentVersionId.
-                        Map<String, Object> result = DocGenService.generatePdfBlobFromData(req.templateId, dataMap);
-                        Blob pdfBlob = (Blob) result.get('blob');
-                        String title = String.isNotBlank(req.documentTitle)
-                            ? req.documentTitle
-                            : (String) result.get('title');
-                        if (String.isBlank(title)) {
-                            title = 'Generated_Document';
-                        }
-                        ContentVersion cv = new ContentVersion();
-                        cv.Title = title;
-                        cv.PathOnClient = title + '.pdf';
-                        cv.VersionData = pdfBlob;
-                        if (versionOfDocId != null) {
-                            res.contentVersionId = DocGenService.insertAsNewVersion(cv, versionOfDocId);
-                            docId = versionOfDocId;
-                        } else {
-                            SObjectAccessDecision dec = Security.stripInaccessible(
-                                AccessType.CREATABLE,
-                                new List<ContentVersion>{ cv }
-                            );
-                            insert dec.getRecords(); // NOPMD ApexCRUDViolation - FLS enforced via stripInaccessible
-                            Id newCvId = ((ContentVersion) dec.getRecords()[0]).Id;
-                            ContentVersion saved = [
-                                SELECT Id, ContentDocumentId
-                                FROM ContentVersion
-                                WHERE Id = :newCvId
-                                WITH USER_MODE
-                                LIMIT 1
-                            ];
-                            docId = saved.ContentDocumentId;
-                            res.contentVersionId = saved.Id;
-                        }
+                        // No record context — save a standalone file the caller picks up via the
+                        // returned ContentDocumentId / ContentVersionId. #624: this always rendered
+                        // a PDF, ignoring the template's type and the output override: Excel came
+                        // back as an empty PDF, Word as PDF even with override Word, and PowerPoint
+                        // failed. It now goes through the same generation as the record branch.
+                        DocGenService.saveAsNewVersionOf = versionOfDocId;
+                        docId = DocGenService.generateAndSaveFromDataWithoutRecord(
+                            req.templateId,
+                            dataMap,
+                            req.outputFormatOverride,
+                            req.documentTitle
+                        );
                     }
                 } else {
                     // attachmentRecordId is null when saveToRecord != true — keeps the file out of the
