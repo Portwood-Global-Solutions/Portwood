@@ -83,6 +83,7 @@
         <members>DocGenFieldWritebackServiceTest</members>
         <members>DocGenFlowAction</members>
         <members>DocGenFlowActionVersionTest</members>
+        <members>DocGenFlowPdfAssembly</members>
         <members>DocGenFlowSigningController</members>
         <members>DocGenFlowSigningControllerTest</members>
         <members>DocGenFlsGuard</members>
@@ -140,6 +141,8 @@
         <members>DocGenPngEncoder</members>
         <members>DocGenRichTextBoundaryTest</members>
         <members>DocGenSarahFixesTest</members>
+        <members>DocGenSendRecordPdfsFlowAction</members>
+        <members>DocGenSendRecordPdfsFlowActionTest</members>
         <members>DocGenService</members>
         <members>DocGenSetupController</members>
         <members>DocGenSetupControllerTest</members>
@@ -150,6 +153,7 @@
         <members>DocGenSignatureDateFormatterTest</members>
         <members>DocGenSignatureEmailService</members>
         <members>DocGenSignatureExpiry</members>
+        <members>DocGenSignatureField</members>
         <members>DocGenSignatureFinalizer</members>
         <members>DocGenSignatureFlowAction</members>
         <members>DocGenSignatureFlowActionTest</members>
@@ -661,6 +665,7 @@
         <members>DocGenKoreanSigningFont</members>
         <members>DocGenLogo</members>
         <members>DocGenPdfGlyphs</members>
+        <members>DocGenSignatureAssembly</members>
         <members>DocGenSignaturePrepare</members>
         <members>pdfjs4</members>
         <members>pdfjs4classic</members>

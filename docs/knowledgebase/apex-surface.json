@@ -201,6 +201,35 @@
         ]
     },
     {
+        "name": "DocGenSendRecordPdfsFlowAction",
+        "package": "Core",
+        "file": "force-app/main/default/classes/DocGenSendRecordPdfsFlowAction.cls",
+        "declarations": [
+            "global with sharing class DocGenSendRecordPdfsFlowAction",
+            "global class Request",
+            "global Id relatedRecordId",
+            "global List<String> fileIds",
+            "global String documentTitle",
+            "global List<DocGenSigner> signerRecords",
+            "global List<DocGenSignatureField> fieldRecords",
+            "global Boolean sendEmails",
+            "global String emailMessage",
+            "global String emailSubject",
+            "global Boolean requireEmailVerification",
+            "global Boolean prefillSignerEmail",
+            "global Integer expirationDays",
+            "global class Result",
+            "global Id signatureRequestId",
+            "global List<String> signerUrls",
+            "global List<String> signerNames",
+            "global List<String> signerEmails",
+            "global String emailStatus",
+            "global Boolean success",
+            "global String errorMessage",
+            "global static List<Result> send(List<Request> requests)"
+        ]
+    },
+    {
         "name": "DocGenService",
         "package": "Core",
         "file": "force-app/main/default/classes/DocGenService.cls",
@@ -217,6 +246,23 @@
             "global static Id generateAndSaveFromData( Id templateId, Id attachmentRecordId, Map<String, Object> dataMap, String outputFormatOverride )",
             "global static Id generateAndSaveFromData( Id templateId, Id attachmentRecordId, Map<String, Object> dataMap, String outputFormatOverride, String documentTitle )",
             "global static Id generateAndSaveFromData( Id templateId, Id attachmentRecordId, Map<String, Object> dataMap, String outputFormatOverride, String documentTitle, Id fileAttachmentTarget )"
+        ]
+    },
+    {
+        "name": "DocGenSignatureField",
+        "package": "Core",
+        "file": "force-app/main/default/classes/DocGenSignatureField.cls",
+        "declarations": [
+            "global class DocGenSignatureField",
+            "global DocGenSignatureField()",
+            "global Integer signerNumber",
+            "global String fieldType",
+            "global Integer fileNumber",
+            "global Integer page",
+            "global Decimal x",
+            "global Decimal y",
+            "global Decimal width",
+            "global Decimal height"
         ]
     },
     {

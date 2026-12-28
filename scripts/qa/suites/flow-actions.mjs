@@ -75,6 +75,7 @@ const EXPECTED_INVOCABLES = [
     'DocGenGiantQueryFlowAction',
     'DocGenSignaturePdfFlowAction',
     'DocGenSignatureFlowAction',
+    'DocGenSendRecordPdfsFlowAction',
     'DocGenSignatureValidator',
     'DocGenSignatureSubmitter',
     'DocGenSignatureFinalizer',

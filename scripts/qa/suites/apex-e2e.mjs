@@ -42,6 +42,7 @@ export const E2E_SEQUENCE = [
     // the record, contiguous page ranges, the recorded source list and the certificate lines.
     // Standalone; rolls back.
     ['e2e-06g-combined-record-pdfs.apex', 'Combined record PDFs', SEVERITY.MAJOR],
+    ['e2e-06h-flow-record-pdfs.apex', 'Flow-sent record PDFs', SEVERITY.MAJOR],
     ['e2e-07-syntax1.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
     ['e2e-07-syntax2.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
     ['e2e-07-syntax3.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],

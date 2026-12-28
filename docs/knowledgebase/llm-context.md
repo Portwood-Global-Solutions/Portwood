@@ -2744,6 +2744,54 @@ Store **Signature Request Id**, **Signer URLs**, **Email Status**, **Success**, 
 
 Follow the request's status. Once everyone signs, the signing workflow creates the completed PDF and certificate. Do not add a separate Generate Document action expecting it to supply the signed version; that can create an extra unsigned file.
 
+#### Send PDFs that are already on the record
+
+Use **Portwood: Send Record PDFs for Signature** when the document is a PDF attached to the record rather than a Portwood template. It sends 1 to 10 PDFs as one document, signed in order. The first signer gets the invitation, and each later signer gets theirs when the person before them has signed.
+
+| Input                   | What to supply                                                                                                                                           |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Related Record Id**   | The record the PDFs are attached to; the signed PDF is attached here                                                                                     |
+| **Files**               | A Text collection of File IDs in document order: a ContentDocument ID (`069…`) sends the latest version, a ContentVersion ID (`068…`) sends that version |
+| **Signers**             | Your DocGenSigner collection, in signing order (up to 10)                                                                                                |
+| **Signing Fields**      | Optional. A collection of **DocGenSignatureField**, described below                                                                                      |
+| **Document Title**      | Optional. Defaults to the first file's title, for example `Master Agreement and 2 others`                                                                |
+| **Send Branded Emails** | Leave on when Portwood should send the first invitation                                                                                                  |
+
+The files must be PDFs attached to the record that the user running the Flow can open. Together they may total 2 MB and 50 pages, the same limits as **Prepare PDF**. Locked, digitally signed or damaged PDFs cannot be signed.
+
+To choose where fields go, create an **Apex-Defined** variable of type **DocGenSignatureField** for each field and add it to a collection, as you did for signers.
+
+| Field                 | Example and meaning                                                                          |
+| --------------------- | -------------------------------------------------------------------------------------------- |
+| **signerNumber**      | `1` for the first signer in **Signers**                                                      |
+| **fieldType**         | `Signature` (default), `Initials`, `Date`, `Date Picker` or `Title`                          |
+| **fileNumber**        | Optional. `2` counts **page** within the second file; blank counts across the whole document |
+| **page**              | Optional. Blank means the last page                                                          |
+| **x**, **y**          | Distance from the page's bottom-left corner in points (72 points = 1 inch)                   |
+| **width**, **height** | Optional. Defaults: Signature 180 × 44, Initials 60 × 30, Title 140 × 20, dates 100 × 20     |
+
+A signer who has no **Signature** field gets one at the bottom of the last page, so you can leave **Signing Fields** empty.
+
+In an **Assignment** element, set each value of one field variable, for example `field1.signerNumber` Equals `1`, `field1.page` Equals `4`, `field1.x` Equals `216` and `field1.y` Equals `374`. Then add the variable to your collection (`allFields` Add `field1`). Use a separate variable for each field, and leave out the **fileNumber** or **page** rows you want blank.
+
+- **Centre a field:** x = (page width − field width) ÷ 2 and y = (page height − field height) ÷ 2. A US Letter page is 612 × 792 points, so a signature centres at x `216`, y `374`. An A4 page is 595 × 842, so x `207`, y `399`.
+- **Several signatures on one page:** give each field its own position, at least 200 points apart side by side or 64 points apart top to bottom. For example, put four signers on the last page of file 5 at (36, 36), (300, 36), (36, 100) and (300, 100).
+- **Different signers on different pages:** add one field per box. Each signer sees and fills only their own fields. You can add up to 100 fields.
+
+The action sends only the files in **Files**, in that order. To send some of a record's PDFs, choose them in the Flow. In a Screen Flow, show the record's files in a **Data Table** and add the selected IDs. In an automated Flow, filter **Get Records** on ContentVersion by title, by date or by a checkbox you add to Files.
+
+The action also runs in autolaunched and record-triggered Flows:
+
+- **Trigger on an update,** such as a status changing to Ready for Signature, rather than on create. A new record usually has no files attached yet.
+- **Use the Run Asynchronously path.**
+- **Leave Send Branded Emails on.** There is no screen to show the links.
+- **Check Success** and record **Error Message** when it is false.
+- **Give the running user access.** The user whose change starts the Flow needs a Portwood permission set and access to the record and its files.
+
+Portwood builds the signing document when the first signer opens the link and checks every field then. If a field does not fit its page, the signer sees which field is wrong and nothing is signed: correct the Flow and send again. Send a test request to yourself whenever you change field positions. The Certificate of Completion lists the files when there is more than one. These requests are signed with the signing link, not in **Portwood: Sign in Flow**.
+
+You are done when your test request opens with each field where you expected it, and the signed PDF appears on the record after the last signer finishes.
+
 #### Sign inside the Flow screen
 
 Use the **Portwood: Sign in Flow** screen component when the signer is already signed in to Salesforce or to your Experience Cloud site and should sign without leaving the Flow. **Signing as an authenticated user requires a Portwood site license**, including when employees sign inside Salesforce or customers sign inside a portal. For a public recipient, send the private signing link through the licensed site guest user. [Get a site-license quote](https://calendar.app.google/HJLhcSFRFDoqxXEM9)
@@ -5269,6 +5317,35 @@ global static Blob mergePdfCvs(List<Id> partCvIds, Boolean padOddDocuments)
 global static Integer pageCount(Blob pdf)
 ```
 
+#### DocGenSendRecordPdfsFlowAction
+
+Core · [Source](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/force-app/main/default/classes/DocGenSendRecordPdfsFlowAction.cls)
+
+```apex
+global with sharing class DocGenSendRecordPdfsFlowAction
+global class Request
+global Id relatedRecordId
+global List<String> fileIds
+global String documentTitle
+global List<DocGenSigner> signerRecords
+global List<DocGenSignatureField> fieldRecords
+global Boolean sendEmails
+global String emailMessage
+global String emailSubject
+global Boolean requireEmailVerification
+global Boolean prefillSignerEmail
+global Integer expirationDays
+global class Result
+global Id signatureRequestId
+global List<String> signerUrls
+global List<String> signerNames
+global List<String> signerEmails
+global String emailStatus
+global Boolean success
+global String errorMessage
+global static List<Result> send(List<Request> requests)
+```
+
 #### DocGenService
 
 Core · [Source](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/force-app/main/default/classes/DocGenService.cls)
@@ -5286,6 +5363,23 @@ global static Map<String, Object> generatePdfBlobFromData(Id templateId, Map<Str
 global static Id generateAndSaveFromData( Id templateId, Id attachmentRecordId, Map<String, Object> dataMap, String outputFormatOverride )
 global static Id generateAndSaveFromData( Id templateId, Id attachmentRecordId, Map<String, Object> dataMap, String outputFormatOverride, String documentTitle )
 global static Id generateAndSaveFromData( Id templateId, Id attachmentRecordId, Map<String, Object> dataMap, String outputFormatOverride, String documentTitle, Id fileAttachmentTarget )
+```
+
+#### DocGenSignatureField
+
+Core · [Source](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/force-app/main/default/classes/DocGenSignatureField.cls)
+
+```apex
+global class DocGenSignatureField
+global DocGenSignatureField()
+global Integer signerNumber
+global String fieldType
+global Integer fileNumber
+global Integer page
+global Decimal x
+global Decimal y
+global Decimal width
+global Decimal height
 ```
 
 #### DocGenSignatureFinalizer

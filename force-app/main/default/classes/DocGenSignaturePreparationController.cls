@@ -630,6 +630,13 @@ global with sharing class DocGenSignaturePreparationController {
         assertRecordAccess(recordId);
     }
 
+    /** #778: the record and file checks the Flow send action shares with this page:
+     * readable PDFs of at most 2 MB each, attached to a record the running user can open. */
+    public static List<ContentVersion> assertSenderRecordPdfs(Id recordId, List<Id> versionIds) {
+        assertRecordAccess(recordId);
+        return recordPdfs(recordId, versionIds);
+    }
+
     @TestVisible
     private static Map<String, Object> validateConfig(
         String configJson,

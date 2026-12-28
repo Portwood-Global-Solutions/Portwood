@@ -23,6 +23,8 @@
                  final PDF at the located sign-spots (#163). Bundled static resource. -->
             <apex:includeScript value="{!URLFOR($Resource.pdflib, 'pdf-lib.min.js')}" />
             <apex:includeScript value="{!URLFOR($Resource.DocGenKoreanSigningFont, 'fontkit.umd.min.js')}" />
+            <!-- #778 — builds the document of a PDF request sent from Flow on its first open. -->
+            <apex:includeScript value="{!$Resource.DocGenSignatureAssembly}" />
 
             <style>
                 * {
@@ -2270,7 +2272,81 @@
                     }
 
                     // ===== AFTER VERIFICATION: SHOW PDF =====
+                    // #778 — a request sent from Flow arrives as Salesforce files, not a
+                    // finished PDF. The first signer's browser builds the document once
+                    // (DocGenSignatureAssembly), the server checks the fields and saves it,
+                    // and the page reloads as an ordinary prepared PDF.
+                    function flowCall(action, args) {
+                        return new Promise(function (resolve, reject) {
+                            var params = [action].concat(args);
+                            params.push(
+                                function (result, event) {
+                                    if (!event.status || !result) {
+                                        reject(
+                                            new Error('We could not prepare this document. Please reload the page.')
+                                        );
+                                    } else if (result.error) {
+                                        reject(new Error(result.error));
+                                    } else {
+                                        resolve(result);
+                                    }
+                                },
+                                { escape: false, buffer: false, timeout: 120000 }
+                            );
+                            Visualforce.remoting.Manager.invokeAction.apply(Visualforce.remoting.Manager, params);
+                        });
+                    }
+                    function prepareFlowDocument() {
+                        showState('loading');
+                        // Match the normal first load: a spinner only, no brand bar.
+                        var loadingHeader = document.getElementById('brand-header');
+                        if (loadingHeader) loadingHeader.style.display = 'none';
+                        flowCall('{!$RemoteAction.DocGenSignatureController.getFlowAssemblyPlan}', [token])
+                            .then(function (plan) {
+                                if (plan.ready) return null;
+                                var files = [];
+                                var chain = Promise.resolve();
+                                for (var i = 0; i < Number(plan.fileCount); i++) {
+                                    (function (index) {
+                                        chain = chain.then(function () {
+                                            return flowCall(
+                                                '{!$RemoteAction.DocGenSignatureController.getFlowAssemblySource}',
+                                                [token, index]
+                                            ).then(function (file) {
+                                                files.push(file);
+                                            });
+                                        });
+                                    })(i);
+                                }
+                                return chain
+                                    .then(function () {
+                                        return DocGenSignatureAssembly.assemble(PDFLib, files);
+                                    })
+                                    .then(function (built) {
+                                        return flowCall('{!$RemoteAction.DocGenSignatureController.saveFlowAssembly}', [
+                                            token,
+                                            built.base64 || '',
+                                            JSON.stringify(built.layout)
+                                        ]);
+                                    });
+                            })
+                            .then(function () {
+                                window.location.reload();
+                            })
+                            .catch(function (err) {
+                                showError(
+                                    err && err.message
+                                        ? err.message
+                                        : 'We could not prepare this document. Please reload the page.'
+                                );
+                            });
+                    }
+
                     function initAfterVerification(data) {
+                        if (data && data.needsAssembly) {
+                            prepareFlowDocument();
+                            return;
+                        }
                         applyBrand(data);
                         isMultiSigner = data.isSignerToken === true;
 
