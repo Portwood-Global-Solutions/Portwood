@@ -12,6 +12,18 @@ Send a finished PDF for signature without rebuilding it as a template.
 
 Use an unlocked, unsigned PDF of no more than **2 MB** and **50 pages**. Portwood keeps an original snapshot; choosing an existing Salesforce File does not replace that file.
 
+#### Combine several PDFs from the record
+
+When the record has two or more PDFs, **Salesforce file** also shows **Combine several PDFs**. Use it to send them as one document.
+
+1. Tick the PDFs to include, up to **10**.
+2. Use the arrows to set their order in the combined document.
+3. Click **Combine PDFs**.
+
+Portwood joins the files in your browser and opens the combined document for field placement. The files must total no more than **2 MB** and **50 pages**, and each one must be unlocked and unsigned. The record's own files are not changed. The signer sees and signs one document, and the Certificate of Completion lists each source file in order, with its version and page range. The request's **Source Files Manifest** field keeps the same list for your records.
+
+The certificate prints titles in a standard PDF font. Letters it cannot draw, such as Cyrillic or Japanese, appear as `?` there; the full names stay on the request. Long titles wrap onto further lines.
+
 #### 2. Add the people
 
 Enter each recipient's name and email, or choose a Contact. Add them in the order they should sign.

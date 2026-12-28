@@ -994,10 +994,13 @@
             "group": "automate",
             "audience": "Flow builders",
             "minutes": 10,
-            "summary": "Build signers, create the request, and sign in the Flow or with its signing links.",
+            "summary": "Build signers, create the request from a template or the record's PDFs, and sign in the Flow or with its signing links.",
             "sources": [
                 "force-app/main/default/classes/DocGenSignatureFlowAction.cls",
                 "force-app/main/default/classes/DocGenSigner.cls",
+                "force-app/main/default/classes/DocGenSendRecordPdfsFlowAction.cls",
+                "force-app/main/default/classes/DocGenSignatureField.cls",
+                "force-app/main/default/classes/DocGenFlowPdfAssembly.cls",
                 "force-app/main/default/lwc/docGenFlowSigner",
                 "force-app/main/default/classes/DocGenFlowSigningController.cls",
                 "force-app/main/default/permissionsets/DocGen_Portal_Signer.permissionset-meta.xml"

@@ -15,8 +15,9 @@
         documentId: null, title: '', recipients: [{ key: 'recipient-1', name: '', email: '' }],
         fields: [], pages: [], page: 1, owner: 'recipient-1', tool: null, selected: null,
         expirationDays: 30, requireVerification: null, prefill: true, subject: '', message: '',
-        delivery: 'preview', brandId: '', dirty: false
+        delivery: 'preview', brandId: '', dirty: false, combine: [], sources: []
     };
+    var MAX_PDF_BYTES = 2097152, MAX_COMBINED = 10;
     var context = { files: [], drafts: [] }, pdf, pdfjs, viewport, pageModel, renderTask, renderSequence = 0;
     var busy = false, documentBytes, contactTimer, lastWidth = 0, pendingSource = null;
 
@@ -92,9 +93,67 @@
             html = '<h3>Files on this record</h3><p class="small">Choose a PDF to prepare for signature.</p>';
             if (!context.files.length) html += '<p class="small">No PDFs are attached to this record. Use Change source above to upload a PDF.</p>';
             context.files.forEach(function (file) { html += '<button class="file-item" data-file="' + escapeHtml(file.Id) + '">' + escapeHtml(file.Title) + '<div class="small">' + Math.ceil(file.ContentSize / 1024) + ' KB</div></button>'; });
+            if (context.files.length > 1) html += combineControls();
         }
-        if (state.documentId) html += '<div class="selected-file"><strong>' + escapeHtml(state.title) + '</strong><span class="small">' + state.pages.length + ' pages · Original preserved</span></div>';
+        if (state.documentId) {
+            html += '<div class="selected-file"><strong>' + escapeHtml(state.title) + '</strong><span class="small">' + state.pages.length + ' pages · Original preserved</span>';
+            if (state.sources.length) {
+                html += '<p class="small">Combined from:</p><ol class="combine-list">';
+                state.sources.forEach(function (source) { html += '<li class="small">' + escapeHtml(source.title) + ' · ' + (source.pageStart === source.pageEnd ? 'page ' + source.pageStart : 'pages ' + source.pageStart + '–' + source.pageEnd) + '</li>'; });
+                html += '</ol>';
+            }
+            html += '</div>';
+        }
         return html;
+    }
+    // #777: combine several record PDFs, in a chosen order, into one document for signing.
+    function fileById(id) { return context.files.find(function (file) { return file.Id === id; }); }
+    function combinedBytes() { return state.combine.reduce(function (sum, id) { var file = fileById(id); return sum + (file ? file.ContentSize : 0); }, 0); }
+    function combineControls() {
+        var html = '<div class="combine"><h3>Combine several PDFs</h3><p class="small">Tick up to ' + MAX_COMBINED + ' files and set their order. They become one document for signing.</p>';
+        context.files.forEach(function (file) {
+            var checked = state.combine.indexOf(file.Id) >= 0;
+            html += '<label class="combine-option"><input type="checkbox" data-combine="' + escapeHtml(file.Id) + '" ' + (checked ? 'checked' : '') + ' ' + (!checked && state.combine.length >= MAX_COMBINED ? 'disabled' : '') + ' /><span>' + escapeHtml(file.Title) + '</span></label>';
+        });
+        if (state.combine.length) {
+            html += '<p class="small">Order in the combined document:</p><ol class="combine-list">';
+            state.combine.forEach(function (id, index) {
+                var file = fileById(id);
+                html += '<li><div class="combine-row"><span class="grow">' + escapeHtml(file ? file.Title : id) + '</span><button data-move="' + index + '" data-delta="-1" aria-label="Move ' + escapeHtml(file ? file.Title : '') + ' up" ' + (index === 0 ? 'disabled' : '') + '>↑</button><button data-move="' + index + '" data-delta="1" aria-label="Move ' + escapeHtml(file ? file.Title : '') + ' down" ' + (index === state.combine.length - 1 ? 'disabled' : '') + '>↓</button></div></li>';
+            });
+            html += '</ol>';
+        }
+        var total = combinedBytes(), tooLarge = total > MAX_PDF_BYTES;
+        html += '<p class="small">' + state.combine.length + ' selected · ' + Math.ceil(total / 1024) + ' KB of 2,048 KB</p>';
+        if (tooLarge) html += '<div class="notice">These files total more than 2 MB. Choose fewer or smaller PDFs.</div>';
+        return html + '<button id="combine" class="primary" ' + (state.combine.length < 2 || tooLarge ? 'disabled' : '') + '>Combine ' + (state.combine.length > 1 ? state.combine.length + ' PDFs' : 'PDFs') + '</button></div>';
+    }
+    async function combineSelected() {
+        if (busy || state.combine.length < 2) return;
+        clearError(); setBusy(true, 'Combining ' + state.combine.length + ' PDFs…');
+        try {
+            if (combinedBytes() > MAX_PDF_BYTES) throw new Error('These files total more than 2 MB. Choose fewer or smaller PDFs.');
+            if (state.draftId && state.dirty) await persistDraft();
+            var merged = await PDFLib.PDFDocument.create(), sources = [], titles = [], nextPage = 1;
+            for (var i = 0; i < state.combine.length; i++) {
+                var file = await rpc('recordPdf', [env.recordId, state.combine[i]]), doc, pageCount;
+                try { doc = await PDFLib.PDFDocument.load(base64ToBytes(file.base64)); pageCount = doc.getPageCount(); }
+                catch (_err) { throw new Error('"' + file.title + '" is encrypted or cannot be opened. Export an unlocked PDF and try again.'); }
+                if (hasDigitalSignature(doc)) throw new Error('"' + file.title + '" already has a digital signature. Choose an unsigned copy.');
+                if (!pageCount) throw new Error('"' + file.title + '" has no pages.');
+                if (nextPage - 1 + pageCount > 50) throw new Error('The combined PDF can have at most 50 pages. Choose fewer or shorter PDFs.');
+                var copied = await merged.copyPages(doc, doc.getPageIndices());
+                copied.forEach(function (page) { merged.addPage(page); });
+                sources.push({ id: file.id, pageStart: nextPage, pageEnd: nextPage + copied.length - 1 });
+                nextPage += copied.length; titles.push(file.title);
+            }
+            var bytes = await merged.save();
+            await validatePdf(bytes);
+            var title = titles[0] + ' and ' + (titles.length - 1) + (titles.length === 2 ? ' other' : ' others');
+            var result = await rpc('combine', [env.recordId, JSON.stringify(sources), title, bytesToBase64(bytes)]);
+            await applyDocument(result); state.combine = []; changed(); renderControls(); notify('saved');
+        } catch (err) { error(err); }
+        finally { setBusy(false); }
     }
     function switchSource(source) {
         state.source = source; state.step = 0; state.selected = null; state.tool = null;
@@ -152,14 +211,16 @@
         return btoa(text);
     }
     function base64ToBytes(base64) { var text = atob(base64), bytes = new Uint8Array(text.length); for (var i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i); return bytes; }
+    function hasDigitalSignature(doc) {
+        return doc.context.enumerateIndirectObjects().some(function (entry) { return entry[1] instanceof PDFLib.PDFDict && entry[1].has(PDFLib.PDFName.of('ByteRange')); });
+    }
     async function validatePdf(bytes) {
         if (bytes.length > 2097152) throw new Error('Choose a PDF no larger than 2 MB.');
         var doc;
         try { doc = await PDFLib.PDFDocument.load(bytes); }
         catch (_err) { throw new Error('This PDF is encrypted or cannot be opened. Export an unlocked PDF and try again.'); }
         if (doc.getPageCount() > 50) throw new Error('Choose a PDF with no more than 50 pages.');
-        var signed = doc.context.enumerateIndirectObjects().some(function (entry) { return entry[1] instanceof PDFLib.PDFDict && entry[1].has(PDFLib.PDFName.of('ByteRange')); });
-        if (signed) throw new Error('This PDF already has a digital signature. Choose an unsigned copy.');
+        if (hasDigitalSignature(doc)) throw new Error('This PDF already has a digital signature. Choose an unsigned copy.');
         return doc.getPages().map(function (page) { var box = page.getCropBox(); return { x: box.x, y: box.y, width: box.width, height: box.height, rotation: ((page.getRotation().angle % 360) + 360) % 360 }; });
     }
     async function applyDocument(result) {
@@ -168,6 +229,7 @@
         if (pdf) await pdf.destroy();
         pdf = await pdfjs.getDocument({ data: documentBytes.slice(), isEvalSupported: false }).promise;
         state.draftId = result.draftId; state.revision = Number(result.revision); state.documentId = result.documentId;
+        state.sources = result.sources || [];
         state.brandId = '';
         if (result.config) {
             var restored = JSON.parse(result.config);
@@ -292,6 +354,18 @@
             }
             catch (err) { error(err); } finally { setBusy(false); }
         }; });
+        document.querySelectorAll('[data-combine]').forEach(function (input) { input.onchange = function () {
+            var id = input.dataset.combine, at = state.combine.indexOf(id);
+            if (input.checked && at < 0 && state.combine.length < MAX_COMBINED) state.combine.push(id);
+            else if (!input.checked && at >= 0) state.combine.splice(at, 1);
+            renderControls();
+        }; });
+        document.querySelectorAll('[data-move]').forEach(function (button) { button.onclick = function () {
+            var from = Number(button.dataset.move), to = from + Number(button.dataset.delta);
+            if (to < 0 || to >= state.combine.length) return;
+            var moved = state.combine.splice(from, 1)[0]; state.combine.splice(to, 0, moved); renderControls();
+        }; });
+        if ($('combine')) $('combine').onclick = combineSelected;
         document.querySelectorAll('[data-person]').forEach(function (input) { input.oninput = function () { var person = state.recipients.find(function (p) { return p.key === input.dataset.person; }); person[input.dataset.property] = input.value; person.contactId = null; changed(); }; });
         document.querySelectorAll('[data-contact]').forEach(function (input) { input.oninput = function () {
             clearTimeout(contactTimer); var query = input.value, personKey = input.dataset.contact, resultBox = input.nextElementSibling;

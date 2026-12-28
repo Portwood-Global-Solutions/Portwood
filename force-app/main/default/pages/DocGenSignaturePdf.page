@@ -23,6 +23,8 @@
                  final PDF at the located sign-spots (#163). Bundled static resource. -->
             <apex:includeScript value="{!URLFOR($Resource.pdflib, 'pdf-lib.min.js')}" />
             <apex:includeScript value="{!URLFOR($Resource.DocGenKoreanSigningFont, 'fontkit.umd.min.js')}" />
+            <!-- #778 — builds the document of a PDF request sent from Flow on its first open. -->
+            <apex:includeScript value="{!$Resource.DocGenSignatureAssembly}" />
 
             <style>
                 * {
@@ -2270,7 +2272,81 @@
                     }
 
                     // ===== AFTER VERIFICATION: SHOW PDF =====
+                    // #778 — a request sent from Flow arrives as Salesforce files, not a
+                    // finished PDF. The first signer's browser builds the document once
+                    // (DocGenSignatureAssembly), the server checks the fields and saves it,
+                    // and the page reloads as an ordinary prepared PDF.
+                    function flowCall(action, args) {
+                        return new Promise(function (resolve, reject) {
+                            var params = [action].concat(args);
+                            params.push(
+                                function (result, event) {
+                                    if (!event.status || !result) {
+                                        reject(
+                                            new Error('We could not prepare this document. Please reload the page.')
+                                        );
+                                    } else if (result.error) {
+                                        reject(new Error(result.error));
+                                    } else {
+                                        resolve(result);
+                                    }
+                                },
+                                { escape: false, buffer: false, timeout: 120000 }
+                            );
+                            Visualforce.remoting.Manager.invokeAction.apply(Visualforce.remoting.Manager, params);
+                        });
+                    }
+                    function prepareFlowDocument() {
+                        showState('loading');
+                        // Match the normal first load: a spinner only, no brand bar.
+                        var loadingHeader = document.getElementById('brand-header');
+                        if (loadingHeader) loadingHeader.style.display = 'none';
+                        flowCall('{!$RemoteAction.DocGenSignatureController.getFlowAssemblyPlan}', [token])
+                            .then(function (plan) {
+                                if (plan.ready) return null;
+                                var files = [];
+                                var chain = Promise.resolve();
+                                for (var i = 0; i < Number(plan.fileCount); i++) {
+                                    (function (index) {
+                                        chain = chain.then(function () {
+                                            return flowCall(
+                                                '{!$RemoteAction.DocGenSignatureController.getFlowAssemblySource}',
+                                                [token, index]
+                                            ).then(function (file) {
+                                                files.push(file);
+                                            });
+                                        });
+                                    })(i);
+                                }
+                                return chain
+                                    .then(function () {
+                                        return DocGenSignatureAssembly.assemble(PDFLib, files);
+                                    })
+                                    .then(function (built) {
+                                        return flowCall('{!$RemoteAction.DocGenSignatureController.saveFlowAssembly}', [
+                                            token,
+                                            built.base64 || '',
+                                            JSON.stringify(built.layout)
+                                        ]);
+                                    });
+                            })
+                            .then(function () {
+                                window.location.reload();
+                            })
+                            .catch(function (err) {
+                                showError(
+                                    err && err.message
+                                        ? err.message
+                                        : 'We could not prepare this document. Please reload the page.'
+                                );
+                            });
+                    }
+
                     function initAfterVerification(data) {
+                        if (data && data.needsAssembly) {
+                            prepareFlowDocument();
+                            return;
+                        }
                         applyBrand(data);
                         isMultiSigner = data.isSignerToken === true;
 
@@ -2971,6 +3047,16 @@
                     var CERT_LINE_WIDTH = 612 - CERT_LEFT * 2;
 
                     /**
+                     * #777 — text taken from file and document titles for the certificate.
+                     * The certificate's standard fonts encode only Latin-1 (WinAnsi), and
+                     * pdf-lib throws on anything else, which stopped signing. Characters it
+                     * cannot draw become "?"; the full title stays on the request record.
+                     */
+                    function certText(text) {
+                        return String(text == null ? '' : text).replace(/[^\u0020-\u007e\u00a0-\u00ff]/g, '?');
+                    }
+
+                    /**
                      * Draws text across as many lines as it needs and returns the new y.
                      *
                      * pdf-lib's drawText puts everything on one line at a fixed x and
@@ -3046,12 +3132,16 @@
                             color: brand
                         });
                         y -= 28;
-                        page.drawText('Document: ' + (cert.documentTitle || 'Document'), {
-                            x: 54,
-                            y: y,
-                            size: 10,
-                            font: helv
-                        });
+                        // Wrapped, so a long title stays on the page; drawWrappedText returns the
+                        // y one line below the last line it drew.
+                        y =
+                            drawWrappedText(page, 'Document: ' + certText(cert.documentTitle || 'Document'), {
+                                x: 54,
+                                y: y,
+                                size: 10,
+                                font: helv,
+                                lineHeight: 13
+                            }) + 13;
                         y -= 14;
                         page.drawText('Request ID: ' + (cert.requestId || ''), {
                             x: 54,
@@ -3060,6 +3150,30 @@
                             font: helv,
                             color: gray
                         });
+                        // #777 — the record PDFs combined into this document, in order.
+                        var certSources = (cert.sourceFiles || []).slice(0, 10);
+                        if (certSources.length) {
+                            y -= 16;
+                            page.drawText('Combined from ' + certSources.length + ' files:', {
+                                x: 54,
+                                y: y,
+                                size: 9,
+                                font: helvBold,
+                                color: gray
+                            });
+                            certSources.forEach(function (line) {
+                                y =
+                                    drawWrappedText(page, certText(line), {
+                                        x: 60,
+                                        y: y - 12,
+                                        size: 8.5,
+                                        font: helv,
+                                        color: gray,
+                                        lineHeight: 11,
+                                        maxWidth: CERT_LINE_WIDTH - 6
+                                    }) + 11;
+                            });
+                        }
                         y -= 28;
                         page.drawText('Signers', { x: 54, y: y, size: 12, font: helvBold });
                         y -= 18;

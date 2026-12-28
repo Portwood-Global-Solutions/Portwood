@@ -202,6 +202,14 @@
         <enabled>true</enabled>
     </classAccesses>
     <classAccesses>
+        <apexClass>DocGenSendRecordPdfsFlowAction</apexClass>
+        <enabled>true</enabled>
+    </classAccesses>
+    <classAccesses>
+        <apexClass>DocGenSignatureField</apexClass>
+        <enabled>true</enabled>
+    </classAccesses>
+    <classAccesses>
         <apexClass>DocGenTemplateManager</apexClass>
         <enabled>true</enabled>
     </classAccesses>
@@ -1203,6 +1211,11 @@
     <fieldPermissions>
         <editable>true</editable>
         <field>DocGen_Signature_Request__c.Brand__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>DocGen_Signature_Request__c.Source_Files_Manifest__c</field>
         <readable>true</readable>
     </fieldPermissions>
     <fieldPermissions><editable>true</editable><field>DocGen_Font_Face__c.API_Name__c</field><readable

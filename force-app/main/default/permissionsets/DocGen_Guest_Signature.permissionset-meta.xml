@@ -518,6 +518,11 @@
         <field>DocGen_Signature_Request__c.Brand__c</field>
         <readable>true</readable>
     </fieldPermissions>
+    <fieldPermissions>
+        <editable>false</editable>
+        <field>DocGen_Signature_Request__c.Source_Files_Manifest__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
     <hasActivationRequired>false</hasActivationRequired>
     <label>Portwood Guest Signature</label>
     <objectPermissions>
