@@ -236,6 +236,37 @@
                 .selected-file strong {
                     display: block;
                 }
+                .combine {
+                    margin-top: 22px;
+                    padding-top: 16px;
+                    border-top: 1px solid #d9e0e8;
+                }
+                label.combine-option {
+                    display: flex;
+                    gap: 8px;
+                    align-items: flex-start;
+                    font-size: 13px;
+                    color: #181e29;
+                    margin: 8px 0;
+                    overflow-wrap: anywhere;
+                }
+                .combine-list {
+                    margin: 6px 0 12px;
+                    padding-left: 20px;
+                }
+                .combine-list li {
+                    margin: 4px 0;
+                    overflow-wrap: anywhere;
+                }
+                .combine-row {
+                    display: flex;
+                    gap: 6px;
+                    align-items: center;
+                }
+                .combine-row button {
+                    padding: 2px 8px;
+                    min-height: 26px;
+                }
                 .recipient {
                     padding: 13px 0;
                     border-bottom: 1px solid #d9e0e8;
@@ -534,6 +565,8 @@
                         context: '{!$RemoteAction.DocGenSignaturePreparationController.getContext}',
                         upload: '{!$RemoteAction.DocGenSignaturePreparationController.uploadPdf}',
                         select: '{!$RemoteAction.DocGenSignaturePreparationController.selectPdf}',
+                        recordPdf: '{!$RemoteAction.DocGenSignaturePreparationController.getRecordPdf}',
+                        combine: '{!$RemoteAction.DocGenSignaturePreparationController.combinePdfs}',
                         load: '{!$RemoteAction.DocGenSignaturePreparationController.loadDraft}',
                         save: '{!$RemoteAction.DocGenSignaturePreparationController.saveDraft}',
                         send: '{!$RemoteAction.DocGenSignaturePreparationController.sendDraft}',

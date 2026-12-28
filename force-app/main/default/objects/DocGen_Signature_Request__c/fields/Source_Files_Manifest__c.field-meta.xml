@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Source_Files_Manifest__c</fullName>
+    <description
+    >Record PDFs combined into this request's signing document, in order, with each file's version, size, Salesforce checksum and page range. Blank for single-document requests.</description>
+    <externalId>false</externalId>
+    <label>Source Files Manifest</label>
+    <length>32768</length>
+    <type>LongTextArea</type>
+    <visibleLines>3</visibleLines>
+</CustomField>

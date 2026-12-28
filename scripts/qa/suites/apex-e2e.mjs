@@ -38,6 +38,10 @@ export const E2E_SEQUENCE = [
     // only their own inputs, mapped fields pre-fill, answers never overwrite each
     // other, and writeback runs with more than one signer. Standalone.
     ['e2e-06e-signer-inputs.apex', 'Signer inputs', SEVERITY.BLOCKER],
+    // 06g (#777) — several record PDFs combined into one signing document: only files on
+    // the record, contiguous page ranges, the recorded source list and the certificate lines.
+    // Standalone; rolls back.
+    ['e2e-06g-combined-record-pdfs.apex', 'Combined record PDFs', SEVERITY.MAJOR],
     ['e2e-07-syntax1.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
     ['e2e-07-syntax2.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
     ['e2e-07-syntax3.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],

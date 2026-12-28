@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+Senders can combine several PDFs from a record into one document and send it for signature. The signer signs once, and the Certificate of Completion lists every file that went in. Sending one PDF works as before.
+
+- Prepare PDF can combine up to 10 PDFs attached to the record, in the order you choose, into one signing document. [Issue #777](https://github.com/Portwood-Global-Solutions/Portwood/issues/777)
+
+### Added
+
+- **Combine record PDFs (#777).** When a record has two or more PDFs, **Salesforce file** in Prepare PDF shows **Combine several PDFs**. The sender ticks up to 10 files and sets their order, and the browser joins them with pdf-lib, keeping each page's size and rotation. Locked, digitally signed, empty or unreadable files are refused before anything is saved. Only PDFs attached to the open record can be used; together they may total 2 MB and 50 pages, the same limits as a single prepared PDF. The combined file becomes a private draft, and fields, sending, signing and saving work exactly as they do for one PDF.
+- **Source files on the request and certificate (#777).** The new **Source Files Manifest** field on the signature request records each source file in order: its file and version Ids, title, version number, size, Salesforce checksum and page range in the combined document. The file details come from Salesforce, not the browser. The Certificate of Completion lists the files, for example `1. Master Agreement (v2, pages 1-3)`. The field is empty for single-document requests, and it is included in the packaged permission sets and the Signature Request layout.
+- Apex tests in `DocGenCombinedRecordPdfTest`, the `scripts/e2e-06g-combined-record-pdfs.apex` e2e script, the offline check `scripts/qa/combine-record-pdfs-check.mjs`, and certificate assertions in `scripts/qa/byod-certificate-check.mjs`.
+
+### Fixed
+
+- **Certificate with non-Latin or long document titles.** Signing a prepared PDF whose title contained letters outside Latin-1, such as Cyrillic or Japanese, failed at the last step with `WinAnsi cannot encode`, because the certificate's standard font cannot draw them. Those characters now print as `?` on the certificate, and the full title stays on the request. A long document title, or a long source file name, now wraps onto further lines instead of running off the page. A signer name in such a script can still hit the same error; that is not changed here.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage

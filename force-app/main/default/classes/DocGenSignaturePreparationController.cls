@@ -4,6 +4,7 @@
 global with sharing class DocGenSignaturePreparationController {
     public static final Integer MAX_PDF_BYTES = 2097152;
     private static final Integer MAX_FIELDS = 100;
+    public static final Integer MAX_COMBINED_FILES = 10;
 
     @AuraEnabled
     public static String getPreparationUrl(Id recordId) {
@@ -94,6 +95,35 @@ global with sharing class DocGenSignaturePreparationController {
     @RemoteAction
     global static Map<String, Object> uploadPdf(Id recordId, String fileName, String base64Pdf) {
         assertRecordAccess(recordId);
+        return createDraft(recordId, fileName, decodePdf(base64Pdf), null);
+    }
+
+    /** #777: read one PDF attached to this record so the browser can combine it with others.
+     * Nothing is saved; the record link and the 2 MB cap are checked on the server. */
+    @RemoteAction
+    global static Map<String, Object> getRecordPdf(Id recordId, Id contentVersionId) {
+        assertRecordAccess(recordId);
+        ContentVersion source = recordPdfs(recordId, new List<Id>{ contentVersionId })[0];
+        ContentVersion data = [SELECT VersionData FROM ContentVersion WHERE Id = :source.Id WITH USER_MODE];
+        return new Map<String, Object>{
+            'id' => source.Id,
+            'title' => source.Title,
+            'base64' => EncodingUtil.base64Encode(data.VersionData)
+        };
+    }
+
+    /** #777: save a PDF the browser combined from record files as a new private draft.
+     * sourcesJson lists the files in order: [{"id":"068...","pageStart":1,"pageEnd":3}, ...].
+     * The combined file becomes the draft's original, so field placement, sending, signing and
+     * saving run exactly as they do for one PDF. The sources are recorded on the request. */
+    @RemoteAction
+    global static Map<String, Object> combinePdfs(Id recordId, String sourcesJson, String fileName, String base64Pdf) {
+        assertRecordAccess(recordId);
+        List<Map<String, Object>> manifest = sourceManifest(recordId, sourcesJson);
+        return createDraft(recordId, fileName, decodePdf(base64Pdf), JSON.serialize(manifest));
+    }
+
+    private static Blob decodePdf(String base64Pdf) {
         if (
             String.isBlank(base64Pdf) ||
             base64Pdf.length() > ((MAX_PDF_BYTES + 2) / 3) * 4 ||
@@ -108,7 +138,106 @@ global with sharing class DocGenSignaturePreparationController {
         }
         if (bytes.size() > MAX_PDF_BYTES)
             fail('This PDF is larger than 2 MB. Choose a smaller PDF.');
-        return createDraft(recordId, fileName, bytes);
+        return bytes;
+    }
+
+    /** Pinned record files, in the order given. Each must be a readable PDF of at most 2 MB
+     * that is attached to this record. */
+    private static List<ContentVersion> recordPdfs(Id recordId, List<Id> versionIds) {
+        if (versionIds == null || versionIds.isEmpty() || versionIds.contains(null))
+            fail('Choose a PDF attached to this record.');
+        Map<Id, ContentVersion> found = new Map<Id, ContentVersion>(
+            [
+                SELECT Id, Title, ContentSize, FileExtension, ContentDocumentId, VersionNumber, Checksum
+                FROM ContentVersion
+                WHERE Id IN :versionIds
+                WITH USER_MODE
+            ]
+        );
+        Set<Id> documentIds = new Set<Id>();
+        for (ContentVersion file : found.values())
+            documentIds.add(file.ContentDocumentId);
+        Set<Id> linked = new Set<Id>();
+        if (!documentIds.isEmpty()) {
+            for (ContentDocumentLink link : [
+                SELECT ContentDocumentId
+                FROM ContentDocumentLink
+                WHERE LinkedEntityId = :recordId AND ContentDocumentId IN :documentIds
+                WITH USER_MODE
+            ])
+                linked.add(link.ContentDocumentId);
+        }
+        List<ContentVersion> result = new List<ContentVersion>();
+        for (Id versionId : versionIds) {
+            ContentVersion file = found.get(versionId);
+            if (
+                file == null ||
+                String.isBlank(file.FileExtension) ||
+                file.FileExtension.toLowerCase() != 'pdf' ||
+                !linked.contains(file.ContentDocumentId)
+            )
+                fail('Choose PDFs that are attached to this record.');
+            if (file.ContentSize > MAX_PDF_BYTES)
+                fail('"' + file.Title + '" is larger than 2 MB. Choose a smaller PDF.');
+            result.add(file);
+        }
+        return result;
+    }
+
+    /** Validates the browser's ordered source list and builds the audit manifest from the
+     * server's own file details; only the order and page ranges come from the browser. */
+    @TestVisible
+    private static List<Map<String, Object>> sourceManifest(Id recordId, String sourcesJson) {
+        List<Object> entries;
+        try {
+            entries = (List<Object>) JSON.deserializeUntyped(sourcesJson);
+        } catch (Exception ex) {
+            fail('The list of PDFs to combine could not be read. Choose the files again.');
+        }
+        if (entries == null || entries.size() < 2 || entries.size() > MAX_COMBINED_FILES)
+            fail('Choose between 2 and ' + MAX_COMBINED_FILES + ' PDFs to combine.');
+        List<Id> versionIds = new List<Id>();
+        List<Integer> starts = new List<Integer>(), ends = new List<Integer>();
+        Integer expectedStart = 1;
+        for (Object entry : entries) {
+            if (!(entry instanceof Map<String, Object>))
+                fail('The list of PDFs to combine could not be read. Choose the files again.');
+            Map<String, Object> source = (Map<String, Object>) entry;
+            Id versionId;
+            try {
+                versionId = Id.valueOf(String.valueOf(source.get('id')));
+            } catch (Exception ex) {
+                fail('Choose PDFs that are attached to this record.');
+            }
+            if (versionIds.contains(versionId))
+                fail('Each PDF can be combined only once.');
+            Integer pageStart = integerValue(source, 'pageStart'), pageEnd = integerValue(source, 'pageEnd');
+            if (pageStart != expectedStart || pageEnd < pageStart || pageEnd > 50)
+                fail('The combined PDF can have at most 50 pages. Choose fewer or shorter PDFs.');
+            expectedStart = pageEnd + 1;
+            versionIds.add(versionId);
+            starts.add(pageStart);
+            ends.add(pageEnd);
+        }
+        List<ContentVersion> files = recordPdfs(recordId, versionIds);
+        List<Map<String, Object>> manifest = new List<Map<String, Object>>();
+        for (Integer i = 0; i < files.size(); i++) {
+            ContentVersion file = files[i];
+            manifest.add(
+                new Map<String, Object>{
+                    'order' => i + 1,
+                    'contentVersionId' => file.Id,
+                    'contentDocumentId' => file.ContentDocumentId,
+                    'title' => file.Title,
+                    'versionNumber' => file.VersionNumber,
+                    'size' => file.ContentSize,
+                    'checksum' => file.Checksum,
+                    'pageStart' => starts[i],
+                    'pageEnd' => ends[i]
+                }
+            );
+        }
+        return manifest;
     }
 
     @RemoteAction
@@ -117,10 +246,10 @@ global with sharing class DocGenSignaturePreparationController {
         ContentVersion source = readablePdf(contentVersionId);
         ContentVersion data = [SELECT VersionData FROM ContentVersion WHERE Id = :source.Id WITH USER_MODE];
         // A separate snapshot keeps the selected Salesforce file editable by its owner.
-        return createDraft(recordId, source.Title, data.VersionData);
+        return createDraft(recordId, source.Title, data.VersionData, null);
     }
 
-    private static Map<String, Object> createDraft(Id recordId, String fileName, Blob bytes) {
+    private static Map<String, Object> createDraft(Id recordId, String fileName, Blob bytes, String manifest) {
         String title = String.isBlank(fileName) ? 'Document' : fileName.replaceAll('(?i)\\.pdf$', '').left(200);
         ContentVersion source = new ContentVersion(
             Title = title + ' - Original',
@@ -140,27 +269,32 @@ global with sharing class DocGenSignaturePreparationController {
             Source_Document_Id__c = source.Id,
             Snapshot_Hash__c = EncodingUtil.convertToHex(Crypto.generateDigest('SHA-256', bytes))
         );
-        DocGenFlsGuard.assertCreateable(
-            draft,
-            new Set<String>{
-                'Related_Record_Id__c',
-                'Status__c',
-                'Document_Title_Format__c',
-                'Original_Document_CV_Id__c',
-                'Original_Content_Document_Id__c',
-                'PDF_Revision__c',
-                'Source_Document_Id__c',
-                'Snapshot_Hash__c'
-            }
-        );
+        Set<String> fields = new Set<String>{
+            'Related_Record_Id__c',
+            'Status__c',
+            'Document_Title_Format__c',
+            'Original_Document_CV_Id__c',
+            'Original_Content_Document_Id__c',
+            'PDF_Revision__c',
+            'Source_Document_Id__c',
+            'Snapshot_Hash__c'
+        };
+        if (manifest != null) {
+            draft.Source_Files_Manifest__c = manifest;
+            fields.add('Source_Files_Manifest__c');
+        }
+        DocGenFlsGuard.assertCreateable(draft, fields);
         Database.insert(draft, AccessLevel.SYSTEM_MODE);
-        return new Map<String, Object>{
+        Map<String, Object> result = new Map<String, Object>{
             'draftId' => draft.Id,
             'revision' => 0,
             'documentId' => source.Id,
             'title' => title,
             'base64' => EncodingUtil.base64Encode(bytes)
         };
+        if (manifest != null)
+            result.put('sources', JSON.deserializeUntyped(manifest));
+        return result;
     }
 
     @RemoteAction
@@ -175,7 +309,7 @@ global with sharing class DocGenSignaturePreparationController {
             config = [SELECT VersionData FROM ContentVersion WHERE Id = :configId WITH USER_MODE]
                 .VersionData.toString();
         }
-        return new Map<String, Object>{
+        Map<String, Object> result = new Map<String, Object>{
             'draftId' => draft.Id,
             'revision' => draft.PDF_Revision__c,
             'documentId' => source.Id,
@@ -183,6 +317,34 @@ global with sharing class DocGenSignaturePreparationController {
             'base64' => EncodingUtil.base64Encode(data.VersionData),
             'config' => config
         };
+        List<Object> sources = sourceFiles(draft.Id);
+        if (!sources.isEmpty())
+            result.put('sources', sources);
+        return result;
+    }
+
+    /** #777: the record PDFs combined into an owned draft, in order; empty for one document. */
+    private static List<Object> sourceFiles(Id requestId) {
+        DocGenFlsGuard.assertAccessible(
+            DocGen_Signature_Request__c.sObjectType,
+            new Set<String>{ 'Source_Files_Manifest__c' }
+        );
+        // Called only after ownedDraft() proved the user owns this draft; the field is guarded above.
+        /* code-analyzer-suppress ApexFlsViolation */
+        List<DocGen_Signature_Request__c> rows = [
+            SELECT Source_Files_Manifest__c
+            FROM DocGen_Signature_Request__c
+            WHERE Id = :requestId
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        if (rows.isEmpty() || String.isBlank(rows[0].Source_Files_Manifest__c))
+            return new List<Object>();
+        try {
+            return (List<Object>) JSON.deserializeUntyped(rows[0].Source_Files_Manifest__c);
+        } catch (Exception ex) {
+            return new List<Object>();
+        }
     }
 
     @RemoteAction
