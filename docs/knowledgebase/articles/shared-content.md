@@ -36,21 +36,42 @@ The snippet editor’s **Preview** shows the HTML formatting. You’ll still see
 
 **Using a snippet in a list?** Suppose your snippet contains `<p>Hello, {Name}.</p>`. Put its tag inside `{#Contacts}…{/Contacts}` on an Account template and select **Contacts → Name** in the template data. Each greeting uses that Contact’s name. Place the same tag outside the loop to use the Account’s name.
 
-#### Add a signature below a shared clause
+#### Reuse a signature block
 
-Keep the reusable wording and fields like `{Name}` in the snippet. Put the signing fields directly in the **main template**. For example, paste this into the template body where the customer should initial and sign the clause above:
+A snippet can hold signing fields as well as wording. Build the closing "accepted and agreed" block once and add it to every agreement. Portwood inserts the snippet before it looks for signing fields, so each tag inside it becomes a field at its own position. This works in HTML and Word templates and in multi-document packets.
 
-```html
-<div>{%snippet:guide-service-handoff}</div>
-<p>Customer initials</p>
-<p>{@Signature_Customer:1:Initials}</p>
-<p>Customer signature</p>
-<p>{@Signature_Customer:1:Full}</p>
-```
+1. In **Terms & snippets**, create a snippet with the key `signature-block`. In **HTML source**, paste this block and save it with **Active for document generation** selected.
 
-Choose **Customer** as the signer’s role. In a practice request, check that **INITIAL HERE** and **SIGN HERE** both appear under the clause.
+    ```html
+    <p><strong>ACCEPTED AND AGREED:</strong></p>
+    <table style="width:100%;">
+        <tr>
+            <td style="width:50%;"><strong>{Account.Name}</strong></td>
+            <td><strong>Your Company, LLC</strong></td>
+        </tr>
+        <tr>
+            <td>{@Signature_Customer:1:Full}</td>
+            <td>{@Signature_Company:1:Full}</td>
+        </tr>
+        <tr>
+            <td>Title: {@Signature_Customer:1:Title}</td>
+            <td></td>
+        </tr>
+        <tr>
+            <td>Date: {@Signature_Customer:1:Date}</td>
+            <td>Date: {@Signature_Company:1:Date}</td>
+        </tr>
+    </table>
+    ```
 
-Portwood counts signing fields before it inserts the snippet. If the only signing tags are inside the snippet, a default signature and signed date can still appear. Initials and date-picker tags can show up as plain text. If you are moving signing tags into the template, remove the originals from the snippet so the signing field lands in the intended place. [Send a template for signature](#sign-template)
+2. In each Opportunity agreement template, include **Account → Account Name** in the selected fields. Paste `{%snippet:signature-block}` where the block should appear.
+3. Send the template for signature with two signers whose roles are **Customer** and **Company**.
+
+**You are done when:** **Signature Placements Detected** lists **Customer: Full, Title, Date** and **Company: Full, Date**. In a practice request, the customer is asked for a signature and a title, and the signed PDF shows both under the account name.
+
+`{@Signature_Customer:1:Title}` asks the signer to type their job title or authority to sign. It needs no setup in each template. A signer input such as `{?signerTitle}` works only in templates where that input is set up under **Signer Inputs**. In any other template that reuses the snippet, the signer is not asked and the line prints blank. [Collect signer answers](#signer-inputs)
+
+Each role in the snippet must match a signer's role in the request. `{Account.Name}` needs a template whose base object relates to Account; on an Account template, use `{Name}`. [Send a template for signature](#sign-template)
 
 #### Try the clause as a teammate
 

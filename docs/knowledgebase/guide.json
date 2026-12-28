@@ -528,7 +528,7 @@
             "group": "data",
             "audience": "Template builders",
             "minutes": 6,
-            "summary": "Reuse a clause, fill in record fields, and place a signature beside it.",
+            "summary": "Reuse a clause, fill in record fields, and reuse a signature block.",
             "sources": [
                 "force-app/main/default/lwc/docGenSnippetAssets",
                 "force-app/main/default/classes/DocGenSnippetController.cls",
