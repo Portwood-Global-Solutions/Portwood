@@ -597,9 +597,11 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
         return this.recordPdfOptions.length > 0;
     }
     get recordPdfOptionsWithState() {
+        const latest = this._latestSameNamePdfIds(this.recordPdfOptions);
         return this.recordPdfOptions.map((pdf) => ({
             ...pdf,
             ...this._pdfPickerDetails(pdf),
+            isLatest: latest.has(pdf.value),
             checked: this.selectedPdfCvIds.includes(pdf.value)
         }));
     }
@@ -607,13 +609,50 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     /**
      * Record PDFs for the Document Packet and Combine PDFs list boxes. A
      * lightning-dual-listbox option is only a label and a value, so the saved
-     * time and size go into the label (#668).
+     * time, size and Latest marker go into the label (#668).
      */
     get recordPdfListboxOptions() {
+        const latest = this._latestSameNamePdfIds(this.recordPdfOptions);
         return this.recordPdfOptions.map((pdf) => {
             const { details } = this._pdfPickerDetails(pdf);
-            return { label: details ? `${pdf.label} (${details})` : pdf.label, value: pdf.value };
+            const parts = details ? [details] : [];
+            if (latest.has(pdf.value)) {
+                parts.push('Latest');
+            }
+            return { label: parts.length ? `${pdf.label} (${parts.join(' · ')})` : pdf.label, value: pdf.value };
         });
+    }
+
+    /**
+     * Value of the newest PDF in each group of two or more PDFs with the same
+     * name, for the Latest badge (#668). A file whose name is unique gets no
+     * badge, and neither does a group whose newest save time is shared, since
+     * then there is no single latest file to point at.
+     */
+    _latestSameNamePdfIds(pdfs) {
+        const groups = new Map();
+        for (const pdf of pdfs) {
+            if (!groups.has(pdf.label)) {
+                groups.set(pdf.label, []);
+            }
+            groups.get(pdf.label).push(pdf);
+        }
+        const latest = new Set();
+        for (const group of groups.values()) {
+            if (group.length < 2) {
+                continue;
+            }
+            const times = group.map((pdf) => Date.parse(pdf.modifiedDate));
+            if (times.some((t) => Number.isNaN(t))) {
+                continue;
+            }
+            const newest = Math.max(...times);
+            const newestIndexes = times.flatMap((t, i) => (t === newest ? [i] : []));
+            if (newestIndexes.length === 1) {
+                latest.add(group[newestIndexes[0]].value);
+            }
+        }
+        return latest;
     }
 
     /**
@@ -953,14 +992,18 @@ export default class DocGenRunner extends NavigationMixin(LightningElement) {
     }
 
     get childRecordGroupsWithState() {
-        return this.childRecordGroups.map((group) => ({
-            ...group,
-            pdfs: group.pdfs.map((pdf) => ({
-                ...pdf,
-                ...this._pdfPickerDetails(pdf),
-                checked: this.selectedChildPdfCvIds.includes(pdf.value)
-            }))
-        }));
+        return this.childRecordGroups.map((group) => {
+            const latest = this._latestSameNamePdfIds(group.pdfs);
+            return {
+                ...group,
+                pdfs: group.pdfs.map((pdf) => ({
+                    ...pdf,
+                    ...this._pdfPickerDetails(pdf),
+                    isLatest: latest.has(pdf.value),
+                    checked: this.selectedChildPdfCvIds.includes(pdf.value)
+                }))
+            };
+        });
     }
 
     handleChildPdfCheckbox(event) {

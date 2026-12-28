@@ -156,6 +156,11 @@
     overflow-wrap: anywhere;
 }
 
+.pdf-picker-latest {
+    margin-left: var(--slds-g-spacing-2, 0.5rem);
+    vertical-align: middle;
+}
+
 .pdf-picker-details {
     font-size: var(--slds-g-font-scale-neg-1, 0.75rem);
     color: var(--slds-g-color-on-surface-1, #5c5c5c);

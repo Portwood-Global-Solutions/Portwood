@@ -11,7 +11,8 @@
   Each PDF under **Combine with existing PDFs on this record** now shows when it was saved,
   to the second, in your time zone, and its size, with a **Preview** link that opens the file.
   The **Document Packet** and **Combine PDFs** lists show the same saved time and size after
-  the name. Same-named files are listed newest first.
+  the name. Same-named files are listed newest first, and the newest of them is marked
+  **Latest**.
 
 ## v3.68.0 — Large-document reliability and typed-name signing
 

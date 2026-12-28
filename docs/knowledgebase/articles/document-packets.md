@@ -29,9 +29,9 @@ For a PDF template, use **Combine with existing PDFs on this record** if offered
 
 #### Tell apart PDFs with the same name
 
-Generating again with the same template gives a file with the same name, so a record can hold two PDFs called, for example, `Service confirmation - QA East Service.pdf`. Each PDF in these lists shows when it was saved, to the second, in your time zone, and its size. Same-named files are listed newest first.
+Generating again with the same template gives a file with the same name, so a record can hold two PDFs called, for example, `Service confirmation - QA East Service.pdf`. Each PDF in these lists shows when it was saved, to the second, in your time zone, and its size. Same-named files are listed newest first, and the newest of them is marked **Latest**. A PDF whose name no other PDF shares has no marker.
 
-Under **Combine with existing PDFs on this record**, select **Preview** beside a PDF to open it before you check it. In **Document Packet** and **Combine PDFs**, the saved time follows the name in brackets.
+Under **Combine with existing PDFs on this record**, select **Preview** beside a PDF to open it before you check it. In **Document Packet** and **Combine PDFs**, the saved time, size and **Latest** follow the name in brackets.
 
 **You are done when:** the saved time or the preview confirms that the PDF you checked is the one you want to append.
 

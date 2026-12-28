@@ -167,7 +167,13 @@
                                                         onchange={handlePdfSelectionInternal}
                                                     />
                                                     <span class="pdf-picker-text">
-                                                        <span>{pdf.label}</span>
+                                                        <span class="pdf-picker-name"
+                                                            >{pdf.label}<span
+                                                                lwc:if={pdf.isLatest}
+                                                                class="slds-badge pdf-picker-latest"
+                                                                >Latest</span
+                                                            ></span
+                                                        >
                                                         <span lwc:if={pdf.details} class="pdf-picker-details"
                                                             >{pdf.details}</span
                                                         >
@@ -388,7 +394,13 @@
                                                         onchange={handleChildPdfCheckbox}
                                                     />
                                                     <span class="pdf-picker-text">
-                                                        <span>{pdf.label}</span>
+                                                        <span class="pdf-picker-name"
+                                                            >{pdf.label}<span
+                                                                lwc:if={pdf.isLatest}
+                                                                class="slds-badge pdf-picker-latest"
+                                                                >Latest</span
+                                                            ></span
+                                                        >
                                                         <span lwc:if={pdf.details} class="pdf-picker-details"
                                                             >{pdf.details}</span
                                                         >
