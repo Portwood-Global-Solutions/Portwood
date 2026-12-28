@@ -1,6 +1,6 @@
 // Database.RaisesPlatformEvents (#728): a chunk stopped by an error Apex can't catch
 // publishes a BatchApexErrorEvent with its record Ids; see DocGenBatchFailureLog.
-public with sharing class DocGenBatch implements Database.Batchable<SObject>, Database.Stateful, Database.AllowsCallouts, Database.RaisesPlatformEvents {
+public with sharing class DocGenBatch implements Database.Batchable<SObject>, Database.Stateful, Database.RaisesPlatformEvents {
     public Id jobId;
     public Id templateId;
     public String baseObject;

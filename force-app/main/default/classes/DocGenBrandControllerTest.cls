@@ -365,6 +365,55 @@ private class DocGenBrandControllerTest {
         System.assertEquals(1, [SELECT COUNT() FROM DocGen_Brand__c WITH USER_MODE], 'no brand was added');
     }
 
+    // ---- DocGen_Admin grants the DocGen_Admin_Access custom permission the save gate checks ----
+    @IsTest
+    static void portwoodAdminOnStandardProfile_canSaveBrand() {
+        User portwoodAdmin;
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            Profile std = [SELECT Id FROM Profile WHERE Name = 'Standard User' WITH USER_MODE LIMIT 1];
+            String uniq = 'dgbrda' + String.valueOf(Datetime.now().getTime());
+            portwoodAdmin = new User(
+                Alias = 'dgbrda',
+                Email = uniq + '@example.com',
+                EmailEncodingKey = 'UTF-8',
+                LastName = 'BrandAdmin',
+                LanguageLocaleKey = 'en_US',
+                LocaleSidKey = 'en_US',
+                ProfileId = std.Id,
+                TimeZoneSidKey = 'America/Los_Angeles',
+                Username = uniq + '@example.com.portwood'
+            );
+            Database.insert(portwoodAdmin, AccessLevel.SYSTEM_MODE);
+            PermissionSet ps = [
+                SELECT Id
+                FROM PermissionSet
+                WHERE Name IN ('DocGen_Admin', 'portwoodglobal__DocGen_Admin')
+                WITH USER_MODE
+                LIMIT 1
+            ];
+            Database.insert(
+                new PermissionSetAssignment(AssigneeId = portwoodAdmin.Id, PermissionSetId = ps.Id),
+                AccessLevel.SYSTEM_MODE
+            );
+        }
+
+        Boolean hasPermission;
+        Id savedId;
+        Test.startTest();
+        System.runAs(portwoodAdmin) {
+            hasPermission = FeatureManagement.checkPermission('DocGen_Admin_Access');
+            savedId = DocGenBrandController.saveBrand(newDto());
+        }
+        Test.stopTest();
+
+        System.assert(hasPermission, 'DocGen_Admin grants DocGen_Admin_Access');
+        System.assertNotEquals(
+            null,
+            savedId,
+            'a DocGen_Admin user saves brands without a System Administrator profile'
+        );
+    }
+
     // ---- saveBrand: permission gate ----
     @IsTest
     static void saveBrand_permissionDenied_gateExercised() {

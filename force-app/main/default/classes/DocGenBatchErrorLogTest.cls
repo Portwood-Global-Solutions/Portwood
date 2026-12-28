@@ -39,6 +39,24 @@ private class DocGenBatchErrorLogTest {
     }
 
     @isTest
+    static void reportMergeBatchSizeIsAcceptedForRetry() {
+        DocGen_Template__c tpl = new DocGen_Template__c(
+            Name = 'Batch Size Test Tpl',
+            Base_Object_API__c = 'Account',
+            Query_Config__c = 'Name'
+        );
+        Database.insert(tpl, AccessLevel.SYSTEM_MODE);
+        DocGen_Job__c job = new DocGen_Job__c(Template__c = tpl.Id, Status__c = 'Queued');
+        Database.insert(job, AccessLevel.SYSTEM_MODE);
+        Test.startTest();
+        DocGenBatch batch = new DocGenBatch(job.Id, true, true);
+        batch.setReportMergeBatchSize(25);
+        Test.stopTest();
+        System.assertEquals(true, batch.mergeMode, 'Merge-only implies merge mode');
+        System.assertEquals(true, batch.mergeOnly, 'Merge-only flag kept');
+    }
+
+    @isTest
     static void heapFailureIsFlaggedWithGiantQueryGuidance() {
         Id jobId = newJob();
         Id recId = anAccountId();

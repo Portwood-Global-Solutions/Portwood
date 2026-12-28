@@ -549,6 +549,7 @@
         <name>CustomObject</name>
     </types>
     <types>
+        <members>DocGen_Admin_Access</members>
         <members>Manage_DocGen_Fonts</members>
         <members>Migrate_DocGen_Configuration</members>
         <name>CustomPermission</name>

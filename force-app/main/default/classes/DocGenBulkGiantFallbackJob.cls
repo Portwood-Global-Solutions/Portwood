@@ -21,7 +21,7 @@
  * dispatched. Each per-record giant job reports its own completion separately; we do not
  * try to roll child results back into the parent's Success_Count__c.
  */
-public with sharing class DocGenBulkGiantFallbackJob implements Queueable, Database.AllowsCallouts {
+public with sharing class DocGenBulkGiantFallbackJob implements Queueable {
     private final Id jobId;
     private final Id templateId;
     private final List<Id> remaining;

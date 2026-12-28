@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <AuraDefinitionBundle xmlns="http://soap.sforce.com/2006/04/metadata">
     <apiVersion>66.0</apiVersion>
-    <description>Lightning Out App to expose Portwood LWC publicly.</description>
+    <description
+    >Retired Lightning Out app, kept because released package components cannot be deleted. Exposes no Portwood component.</description>
 </AuraDefinitionBundle>

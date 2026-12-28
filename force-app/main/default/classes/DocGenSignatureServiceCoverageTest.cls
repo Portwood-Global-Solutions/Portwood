@@ -757,4 +757,170 @@ private class DocGenSignatureServiceCoverageTest {
         System.assert(stamped.contains('<p></p>'), 'Untyped placement without a value renders empty');
         System.assertEquals('', DocGenSignatureService.stampSignaturesInHtml('', placements), 'Blank HTML unchanged');
     }
+    // =========================================================================
+    // Signer loop dates, frozen snapshot loaders, certificate form-field defs
+    // =========================================================================
+
+    private static User portwoodAdmin() {
+        User u;
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            Profile std = [SELECT Id FROM Profile WHERE Name = 'Standard User' WITH USER_MODE LIMIT 1];
+            String uniq = 'dgsvca' + String.valueOf(Datetime.now().getTime());
+            u = new User(
+                Alias = 'dgsvca',
+                Email = uniq + '@example.com',
+                EmailEncodingKey = 'UTF-8',
+                LastName = 'SignatureServiceAdmin',
+                LanguageLocaleKey = 'en_US',
+                LocaleSidKey = 'en_US',
+                ProfileId = std.Id,
+                TimeZoneSidKey = 'America/Los_Angeles',
+                Username = uniq + '@example.com.portwood'
+            );
+            Database.insert(u, AccessLevel.SYSTEM_MODE);
+            PermissionSet ps = [
+                SELECT Id
+                FROM PermissionSet
+                WHERE Name IN ('DocGen_Admin', 'portwoodglobal__DocGen_Admin')
+                WITH USER_MODE
+                LIMIT 1
+            ];
+            Database.insert(
+                new PermissionSetAssignment(AssigneeId = u.Id, PermissionSetId = ps.Id),
+                AccessLevel.SYSTEM_MODE
+            );
+        }
+        return u;
+    }
+
+    @IsTest
+    static void signerLoopDataUsesAuditDatesAndSignerDatePlacements() {
+        User admin = portwoodAdmin();
+        List<Map<String, Object>> rows;
+        Test.startTest();
+        System.runAs(admin) {
+            DocGen_Signature_Request__c req = new DocGen_Signature_Request__c(
+                Signer_Name__c = 'Loop Signer',
+                Signer_Email__c = 'loop@example.test',
+                Status__c = 'In Progress'
+            );
+            Database.insert(req, AccessLevel.SYSTEM_MODE);
+            DocGen_Signer__c signer = newSigner(req.Id, 'Loop Signer', 'Buyer', 'Signed', 1);
+            Database.insert(signer, AccessLevel.SYSTEM_MODE);
+            Database.insert(
+                new DocGen_Signature_Audit__c(
+                    Signature_Request__c = req.Id,
+                    Signer__c = signer.Id,
+                    Signer_Name__c = 'Loop Signer',
+                    Signer_Email__c = 'loop@example.test',
+                    Signed_Date__c = Datetime.newInstanceGmt(2026, 3, 4, 12, 0, 0)
+                ),
+                AccessLevel.SYSTEM_MODE
+            );
+            Database.insert(
+                new List<DocGen_Signature_Placement__c>{
+                    new DocGen_Signature_Placement__c(
+                        Signature_Request__c = req.Id,
+                        Signer__c = signer.Id,
+                        Placement_Type__c = 'Date',
+                        Signed_Value__c = '04/03/2026',
+                        Date_Format__c = 'dd/MM/yyyy',
+                        Sequence_Order__c = 1
+                    ),
+                    new DocGen_Signature_Placement__c(
+                        Signature_Request__c = req.Id,
+                        Signer__c = signer.Id,
+                        Placement_Type__c = 'Date',
+                        Signed_Value__c = 'March 4, 2026',
+                        Sequence_Order__c = 2
+                    )
+                },
+                AccessLevel.SYSTEM_MODE
+            );
+            rows = DocGenSignatureService.buildSignerLoopData(req.Id);
+        }
+        Test.stopTest();
+
+        System.assertEquals(1, rows.size(), 'One row per signer');
+        System.assertEquals(
+            'March 4, 2026',
+            rows[0].get('SignedDate'),
+            'The default-format Date placement wins over a locale-formatted one'
+        );
+    }
+
+    @IsTest
+    static void frozenSnapshotLoadsFromContentVersionAndLegacyField() {
+        User admin = portwoodAdmin();
+        List<Map<String, Object>> fromNullCv;
+        List<Map<String, Object>> fromCv;
+        List<Map<String, Object>> viaRequestCv;
+        List<Map<String, Object>> viaLegacyField;
+        Test.startTest();
+        System.runAs(admin) {
+            String frozenJson = DocGenSignatureService.buildFrozenDocumentJson(
+                new List<Map<String, Object>>{
+                    new Map<String, Object>{
+                        'combinedDocumentXml' => '<w:body><w:p/></w:body>',
+                        'templateType' => 'Word',
+                        'docTitle' => 'Frozen Agreement'
+                    }
+                },
+                new List<Id>()
+            );
+            Id cvId = DocGenSignatureService.saveFrozenSnapshotCv(frozenJson);
+            fromNullCv = DocGenSignatureService.loadFrozenMergeDataFromCv(null);
+            fromCv = DocGenSignatureService.loadFrozenMergeDataFromCv(cvId);
+            viaRequestCv = DocGenSignatureService.resolveFrozenMergeData(
+                new DocGen_Signature_Request__c(Frozen_Document_CV_Id__c = String.valueOf(cvId))
+            );
+            viaLegacyField = DocGenSignatureService.resolveFrozenMergeData(
+                new DocGen_Signature_Request__c(Frozen_Document__c = frozenJson)
+            );
+        }
+        Test.stopTest();
+
+        System.assertEquals(null, fromNullCv, 'No snapshot CV means no frozen data');
+        System.assertEquals(1, fromCv.size(), 'The snapshot CV holds one document');
+        System.assertEquals('Frozen Agreement', fromCv[0].get('docTitle'));
+        System.assertEquals(1, viaRequestCv.size(), 'The request resolves its snapshot CV');
+        System.assertEquals(1, viaLegacyField.size(), 'Older requests fall back to the inline field');
+    }
+
+    @IsTest
+    static void certificateFieldDefsComeFromSnapshotThenTemplate() {
+        User admin = portwoodAdmin();
+        String cfg = '{"formFields":[{"key":"po","label":"PO Number","type":"text","listOnCertificate":true}]}';
+        List<DocGenFieldWritebackService.FormFieldDef> noTemplate;
+        List<DocGenFieldWritebackService.FormFieldDef> fromSnapshot;
+        List<DocGenFieldWritebackService.FormFieldDef> fromTemplate;
+        Test.startTest();
+        System.runAs(admin) {
+            DocGen_Template__c tpl = new DocGen_Template__c(
+                Name = 'Cert Fields Template',
+                Type__c = 'Word',
+                Base_Object_API__c = 'Account',
+                Form_Fields_Config__c = cfg
+            );
+            Database.insert(tpl, AccessLevel.SYSTEM_MODE);
+            DocGen_Signature_Request__c withSnapshot = new DocGen_Signature_Request__c(
+                Status__c = 'In Progress',
+                Form_Fields_Snapshot__c = cfg
+            );
+            DocGen_Signature_Request__c withoutSnapshot = new DocGen_Signature_Request__c(Status__c = 'In Progress');
+            Database.insert(
+                new List<DocGen_Signature_Request__c>{ withSnapshot, withoutSnapshot },
+                AccessLevel.SYSTEM_MODE
+            );
+            noTemplate = DocGenSignatureService.loadCertFieldDefs(withSnapshot.Id, null);
+            fromSnapshot = DocGenSignatureService.loadCertFieldDefs(withSnapshot.Id, tpl.Id);
+            fromTemplate = DocGenSignatureService.loadCertFieldDefs(withoutSnapshot.Id, tpl.Id);
+        }
+        Test.stopTest();
+
+        System.assertEquals(0, noTemplate.size(), 'No template means no certificate fields');
+        System.assertEquals(1, fromSnapshot.size(), 'The send-time snapshot is used first');
+        System.assertEquals('po', fromSnapshot[0].key);
+        System.assertEquals(1, fromTemplate.size(), 'Without a snapshot the template config is used');
+    }
 }

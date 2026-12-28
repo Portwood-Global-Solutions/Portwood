@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomPermission xmlns="http://soap.sforce.com/2006/04/metadata"><description
+    >Portwood administrator access: manage brands, setup and browser-PDF administration without a System Administrator profile.</description><label
+    >Portwood Admin Access</label></CustomPermission>

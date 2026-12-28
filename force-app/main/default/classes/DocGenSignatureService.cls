@@ -483,6 +483,7 @@ public without sharing class DocGenSignatureService {
      * finalize context). Returns an empty list when the template has none or can't
      * be read — the certificate then renders without a Form Field Responses section.
      */
+    @TestVisible
     private static List<DocGenFieldWritebackService.FormFieldDef> loadCertFieldDefs(Id requestId, Id templateId) {
         if (templateId == null) {
             return new List<DocGenFieldWritebackService.FormFieldDef>();
@@ -796,6 +797,7 @@ public without sharing class DocGenSignatureService {
      * CV, ContentDocumentLink Visibility=InternalUsers → USER_MODE returns empty). Returns null
      * (→ legacy field / live-merge fallback) when the CV is missing or empty.
      */
+    @TestVisible
     private static List<Map<String, Object>> loadFrozenMergeDataFromCv(Id cvId) {
         if (cvId == null) {
             return null;
@@ -820,6 +822,7 @@ public without sharing class DocGenSignatureService {
      * no size cap) and falling back to the legacy inline Frozen_Document__c field for requests
      * created before the CV migration. Returns null when neither is present (→ live re-merge).
      */
+    @TestVisible
     private static List<Map<String, Object>> resolveFrozenMergeData(DocGen_Signature_Request__c reqData) {
         if (String.isNotBlank(reqData.Frozen_Document_CV_Id__c)) {
             List<Map<String, Object>> fromCv = loadFrozenMergeDataFromCv((Id) reqData.Frozen_Document_CV_Id__c);
@@ -1062,27 +1065,6 @@ public without sharing class DocGenSignatureService {
             'SignedDate' => signedDate != null ? signedDate.format('MMMM d, yyyy') : '',
             'Status' => String.isNotBlank(status) ? status : ''
         };
-    }
-
-    /**
-     * Builds the OOXML text run that replaces a {@Signature_Role} placeholder.
-     * Renders as: "Electronically signed by [Name] on [Date]"
-     * Uses italic styling with a subtle border to visually distinguish the signature block.
-     */
-    private static String buildSignatureTextXml(String typedName, Datetime signedDate) {
-        String safeName = escapeXml(typedName);
-        String dateStr = signedDate != null
-            ? signedDate.format('yyyy-MM-dd HH:mm:ss z')
-            : System.now().format('yyyy-MM-dd HH:mm:ss z');
-
-        return '</w:t></w:r>' +
-            '<w:r><w:rPr><w:i/><w:sz w:val="20"/></w:rPr>' +
-            '<w:t xml:space="preserve">Electronically signed by ' +
-            safeName +
-            ' on ' +
-            dateStr +
-            '</w:t></w:r>' +
-            '<w:r><w:t xml:space="preserve">';
     }
 
     /**
@@ -1400,7 +1382,7 @@ public without sharing class DocGenSignatureService {
      * Much simpler than the old 2-stage pipeline since there are no image blobs to manage.
      */
     // CxSAST: without sharing required for guest user signing context; access gated by cryptographic token
-    public class SignaturePdfQueueable implements Queueable, Database.AllowsCallouts {
+    public class SignaturePdfQueueable implements Queueable {
         private Id requestId;
 
         public SignaturePdfQueueable(Id requestId) {
@@ -1692,7 +1674,7 @@ public without sharing class DocGenSignatureService {
      * Merges template with record data, stamps typed-name signatures into XML, renders PDF.
      */
     // CxSAST: without sharing required for guest user signing context; access gated by cryptographic token
-    public class TemplateSignaturePdfQueueable implements Queueable, Database.AllowsCallouts {
+    public class TemplateSignaturePdfQueueable implements Queueable {
         private Id requestId;
 
         public TemplateSignaturePdfQueueable(Id requestId) {
