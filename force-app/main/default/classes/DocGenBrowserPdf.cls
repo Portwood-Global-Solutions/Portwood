@@ -118,6 +118,8 @@ public with sharing class DocGenBrowserPdf {
             throw new DocGenException('The template requires a valid Salesforce source object.');
         }
         String safeFilter = DocGenBulkCondition.combineRouted(objectName, condition, template.Record_Filter__c);
+        // #811 — fail here, before the job exists, rather than in DocGenBrowserPdfPlanner.
+        DocGenBulkCondition.assertRunnable(objectName, safeFilter);
         String safeSort = DocGenBulkController.normalizeSortOrder(objectName, sortOrder);
         String ordered = String.isBlank(safeSort) ? 'Id ASC' : safeSort;
         if (!Pattern.compile('(?i)(^|,\\s*)Id(\\s|$)').matcher(ordered).find()) {

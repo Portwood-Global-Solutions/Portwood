@@ -352,6 +352,23 @@ private class DocGenBrowserPdfTest {
     }
 
     @IsTest
+    static void submitRejectsUnknownFilterFieldBeforeCreatingAJob() {
+        // #811 — the planner used to hit "No such column" after the job existed.
+        Id templateId = [SELECT Id FROM DocGen_Template__c LIMIT 1].Id;
+        String error;
+        try {
+            DocGenBrowserPdf.submit(templateId, 'Not_A_Real_Field__c = \'x\'', 'Bad filter', 10, null, false);
+        } catch (DocGenException e) {
+            error = e.getMessage();
+        }
+        System.assert(
+            error != null && error.contains('Not_A_Real_Field__c'),
+            'Browser merge must reject the unknown field at submit: ' + error
+        );
+        System.assertEquals(0, [SELECT COUNT() FROM DocGen_Job__c], 'No job may be created for it.');
+    }
+
+    @IsTest
     static void submitWordOutputTemplateAcceptsWordAndIgnoresDuplexPadding() {
         DocGen_Template__c wordTpl = makeWordTemplate('Native');
         DocGen_Template__c unsupported = new DocGen_Template__c(

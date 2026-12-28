@@ -1777,9 +1777,9 @@ public with sharing class DocGenBulkController {
             // rather than errored.
             Boolean safeDuplex = isMergeMode && duplexPadding == true;
 
-            // #542/#600 — check the selection DocGenBatch.start() will run (job condition and
-            // the template's Record Filter together) here, so a filter it would reject fails
-            // at submit instead of leaving a job that never leaves Processing.
+            // #542/#600/#811 — check the selection DocGenBatch.start() will run (job condition
+            // and the template's Record Filter together) here, so a filter it would reject
+            // fails at submit instead of leaving a job that never leaves Processing.
             assertBulkSelectionValid(templateId, condition);
 
             // 1. Create Job Record
@@ -1852,11 +1852,14 @@ public with sharing class DocGenBulkController {
             LIMIT 1
         ];
         if (!templates.isEmpty()) {
-            DocGenBulkCondition.combineRouted(
-                templates[0].Base_Object_API__c,
+            String objectName = templates[0].Base_Object_API__c;
+            String whereClause = DocGenBulkCondition.combineRouted(
+                objectName,
                 condition,
                 templates[0].Record_Filter__c
             );
+            // #811 — combineRouted only checks field names for sub-select filters.
+            DocGenBulkCondition.assertRunnable(objectName, whereClause);
         }
     }
 

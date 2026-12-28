@@ -113,6 +113,42 @@ public with sharing class DocGenBulkCondition {
         return '(' + job + ') AND (' + tf + ')';
     }
 
+    /**
+     * Runs a bulk selection once, as the submitting user, so a filter Salesforce would
+     * reject fails at submit instead of inside DocGenBatch.start() or the browser-merge
+     * planner, after the job already exists (#811). combineRouted() checks field names
+     * only for sub-select filters, so a plain filter on a field that does not exist, a
+     * value of the wrong type or a field the user cannot read used to pass submit.
+     *
+     * Salesforce decides, not a token allowlist, so nothing SOQL accepts is refused.
+     * DocGenBulkController.validateWhereClauseFields rejects valid filters such as
+     * CALENDAR_YEAR(CreatedDate) = 2026, THIS_FISCAL_YEAR, 1000.5 and -1. LIMIT 1 compiles
+     * the same WHERE clause the job will run and reads at most one row.
+     *
+     * Throws DocGenException, never AuraHandledException: Flow and the browser-merge
+     * submit reach this outside an Aura request, where AuraHandledException becomes an
+     * uncatchable LimitException.
+     *
+     * @param objectName  the template's base object
+     * @param whereClause the selection as combineRouted() returns it
+     */
+    public static void assertRunnable(String objectName, String whereClause) {
+        if (String.isBlank(whereClause)) {
+            return;
+        }
+        SObjectType objectType = String.isBlank(objectName) ? null : Schema.getGlobalDescribe().get(objectName);
+        if (objectType == null) {
+            // Callers report an unknown base object themselves.
+            return;
+        }
+        String query = 'SELECT Id FROM ' + objectType.getDescribe().getName() + ' WHERE ' + whereClause + ' LIMIT 1';
+        try {
+            Database.query(query, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection - Schema object name, filter already through combineRouted, user-mode query
+        } catch (QueryException e) {
+            throw new DocGenException('Invalid filter condition: ' + e.getMessage());
+        }
+    }
+
     public static String validate(String objectName, String condition) {
         return combine(objectName, condition, null);
     }
