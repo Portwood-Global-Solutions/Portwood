@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Merging PDFs now keeps hidden layers hidden. Before, a PDF with a layer saved hidden, such as an alternate delivery route on a warehouse drawing, showed that layer in the merged File, in any order, with no error. This applies to the **Portwood: Merge PDFs** Flow action, print-ready bulk packets, and PDFs added before or after a generated document. [Issue #658](https://github.com/Portwood-Global-Solutions/Portwood/issues/658)
+
+### Fixed
+
+- **Merged PDFs dropped optional content (#658).** `DocGenPdfMerger` skips each source catalog and `finish()` writes a new one with only `/Pages` and `/AcroForm`, so `/OCProperties` was lost. The page content still marked the layer (`/OC … BDC`) and the `/OCG` object was copied, but with no `/OCProperties` listing it readers draw every layer, so a layer saved `OFF` became visible. New `mergeOptionalContent` collects each part's `/OCGs` and default configuration (`/D`) with references renumbered for the packet, and `finish()` writes one `/OCProperties` with `/BaseState /ON`, the combined `/OFF` list (a part with `/BaseState /OFF` contributes every layer it did not list `/ON`), and the combined `/Order`, `/Locked`, `/RBGroups` and `/AS`. Alternate configurations (`/Configs`) are not carried. A reference to a missing object is skipped instead of failing the merge. PDFs without layers get no `/OCProperties`. Covers the Merge PDFs Flow action, `DocGenMergeJob` packets and `DocGenPdfAttachments`. The runner's browser-side **Combine PDFs** is separate code and is unchanged.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
