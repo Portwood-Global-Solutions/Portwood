@@ -2971,6 +2971,16 @@
                     var CERT_LINE_WIDTH = 612 - CERT_LEFT * 2;
 
                     /**
+                     * #777 — text taken from file and document titles for the certificate.
+                     * The certificate's standard fonts encode only Latin-1 (WinAnsi), and
+                     * pdf-lib throws on anything else, which stopped signing. Characters it
+                     * cannot draw become "?"; the full title stays on the request record.
+                     */
+                    function certText(text) {
+                        return String(text == null ? '' : text).replace(/[^\u0020-\u007e\u00a0-\u00ff]/g, '?');
+                    }
+
+                    /**
                      * Draws text across as many lines as it needs and returns the new y.
                      *
                      * pdf-lib's drawText puts everything on one line at a fixed x and
@@ -3046,12 +3056,16 @@
                             color: brand
                         });
                         y -= 28;
-                        page.drawText('Document: ' + (cert.documentTitle || 'Document'), {
-                            x: 54,
-                            y: y,
-                            size: 10,
-                            font: helv
-                        });
+                        // Wrapped, so a long title stays on the page; drawWrappedText returns the
+                        // y one line below the last line it drew.
+                        y =
+                            drawWrappedText(page, 'Document: ' + certText(cert.documentTitle || 'Document'), {
+                                x: 54,
+                                y: y,
+                                size: 10,
+                                font: helv,
+                                lineHeight: 13
+                            }) + 13;
                         y -= 14;
                         page.drawText('Request ID: ' + (cert.requestId || ''), {
                             x: 54,
@@ -3060,6 +3074,30 @@
                             font: helv,
                             color: gray
                         });
+                        // #777 — the record PDFs combined into this document, in order.
+                        var certSources = (cert.sourceFiles || []).slice(0, 10);
+                        if (certSources.length) {
+                            y -= 16;
+                            page.drawText('Combined from ' + certSources.length + ' files:', {
+                                x: 54,
+                                y: y,
+                                size: 9,
+                                font: helvBold,
+                                color: gray
+                            });
+                            certSources.forEach(function (line) {
+                                y =
+                                    drawWrappedText(page, certText(line), {
+                                        x: 60,
+                                        y: y - 12,
+                                        size: 8.5,
+                                        font: helv,
+                                        color: gray,
+                                        lineHeight: 11,
+                                        maxWidth: CERT_LINE_WIDTH - 6
+                                    }) + 11;
+                            });
+                        }
                         y -= 28;
                         page.drawText('Signers', { x: 54, y: y, size: 12, font: helvBold });
                         y -= 18;

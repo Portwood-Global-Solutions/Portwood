@@ -305,6 +305,8 @@
             "global static List<Contact> searchContacts(Id recordId, String search)",
             "global static Map<String, Object> getContext(Id recordId)",
             "global static Map<String, Object> uploadPdf(Id recordId, String fileName, String base64Pdf)",
+            "global static Map<String, Object> getRecordPdf(Id recordId, Id contentVersionId)",
+            "global static Map<String, Object> combinePdfs(Id recordId, String sourcesJson, String fileName, String base64Pdf)",
             "global static Map<String, Object> selectPdf(Id recordId, Id contentVersionId)",
             "global static Map<String, Object> loadDraft(Id recordId, Id draftId)",
             "global static Integer saveDraft(Id recordId, Id draftId, Integer expectedRevision, String configJson)",

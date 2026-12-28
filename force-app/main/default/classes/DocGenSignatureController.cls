@@ -4225,6 +4225,10 @@ public without sharing class DocGenSignatureController {
             DocGen_Signer__c.sObjectType,
             new Set<String>{ 'Signature_Request__c', 'Secure_Token__c' }
         );
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Signature_Request__c.sObjectType,
+            new Set<String>{ 'Source_Files_Manifest__c' }
+        );
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signer__c> me = [
             SELECT
@@ -4234,7 +4238,8 @@ public without sharing class DocGenSignatureController {
                 Signature_Request__r.Original_Document_CV_Id__c,
                 Signature_Request__r.Document_Title_Format__c,
                 Signature_Request__r.Template__r.Form_Fields_Config__c,
-                Signature_Request__r.Form_Fields_Snapshot__c
+                Signature_Request__r.Form_Fields_Snapshot__c,
+                Signature_Request__r.Source_Files_Manifest__c
             FROM DocGen_Signer__c
             WHERE Secure_Token__c = :token
             WITH SYSTEM_MODE
@@ -4243,6 +4248,7 @@ public without sharing class DocGenSignatureController {
         if (me.isEmpty()) {
             throw new AuraHandledException('Signer not found.');
         }
+        List<String> sourceFiles = certificateSourceFiles(me[0].Signature_Request__r.Source_Files_Manifest__c);
         Id reqId = me[0].Signature_Request__c;
         Id myId = me[0].Id;
         String docTitle = (me[0].Signature_Request__r != null &&
@@ -4368,12 +4374,52 @@ public without sharing class DocGenSignatureController {
             'requestId' => reqId,
             'othersAllSigned' => othersUnsigned == 0,
             'signers' => roster,
+            // #777 — the record PDFs combined into the signed document, in order.
+            'sourceFiles' => sourceFiles,
             // Verify-page URL (token-gated) so the drawn/guided Certificate of
             // Completion carries the SAME verify link as the typed/server certificate.
             // Null when no Site URL is configured or the request has no token — the
             // cert then omits the link (file-drop verification still works).
             'verifyUrl' => DocGenSignatureService.buildVerifyUrl(reqId)
         };
+    }
+
+    /**
+     * #777 — one certificate line per record PDF combined into the signed document:
+     * "1. Title (v2, pages 1-3)". Empty for a single-document request or unreadable data.
+     * The full title (Salesforce allows 255 characters) is kept; the certificate wraps it.
+     */
+    @TestVisible
+    private static List<String> certificateSourceFiles(String manifestJson) {
+        List<String> lines = new List<String>();
+        if (String.isBlank(manifestJson)) {
+            return lines;
+        }
+        try {
+            for (Object entry : (List<Object>) JSON.deserializeUntyped(manifestJson)) {
+                Map<String, Object> source = (Map<String, Object>) entry;
+                Object title = source.get('title');
+                String line =
+                    (lines.size() + 1) +
+                    '. ' +
+                    (title == null ? 'Document' : String.valueOf(title).left(255));
+                List<String> details = new List<String>();
+                if (source.get('versionNumber') != null) {
+                    details.add('v' + source.get('versionNumber'));
+                }
+                if (source.get('pageStart') != null && source.get('pageEnd') != null) {
+                    details.add(
+                        source.get('pageStart') == source.get('pageEnd')
+                            ? 'page ' + source.get('pageStart')
+                            : 'pages ' + source.get('pageStart') + '-' + source.get('pageEnd')
+                    );
+                }
+                lines.add(details.isEmpty() ? line : line + ' (' + String.join(details, ', ') + ')');
+            }
+        } catch (Exception ex) {
+            return new List<String>();
+        }
+        return lines;
     }
 
     /**

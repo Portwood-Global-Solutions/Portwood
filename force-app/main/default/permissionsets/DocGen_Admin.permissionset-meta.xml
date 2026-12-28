@@ -1205,6 +1205,11 @@
         <field>DocGen_Signature_Request__c.Brand__c</field>
         <readable>true</readable>
     </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>DocGen_Signature_Request__c.Source_Files_Manifest__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
     <fieldPermissions><editable>true</editable><field>DocGen_Font_Face__c.API_Name__c</field><readable
         >true</readable></fieldPermissions>
     <fieldPermissions><editable>true</editable><field>DocGen_Font_Face__c.License_Text__c</field><readable
