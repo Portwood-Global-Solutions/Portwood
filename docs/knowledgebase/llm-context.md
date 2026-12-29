@@ -6518,6 +6518,18 @@ The page shows the same layers as the source did. A hidden layer can still be tu
 
 You are done when the page in the merged File shows exactly the layers the source showed when it first opened.
 
+#### Check contents links and bookmarks
+
+Links inside a PDF that jump to another page, and its bookmarks, keep working after the merge. They point at the same page, even though that page has a new page number in the merged File. Links to websites are not changed.
+
+1. Merge a cover page and a guide whose contents page links to later sections.
+2. Open the merged File and click each contents link.
+3. Open your PDF reader's bookmarks panel and click each bookmark.
+
+If two merged PDFs use the same name for a section, both still jump to the right page. The section in the later PDF gets a new name, with the PDF's position in the merge added to it.
+
+You are done when every contents link and bookmark opens the page it opened in the source PDF.
+
 For an interactive desktop download, see [Document packets](#document-packets).
 
 The [sandbox-generated duplex packet](https://github.com/Portwood-Global-Solutions/Portwood/blob/main/docs/knowledgebase/examples/acceptance/duplex-packet.pdf) uses two one-page sources. The welcome letter is on page 1, the flattened acceptance form is on page 3, and pages 2 and 4 are blank.

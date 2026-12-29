@@ -36,6 +36,11 @@ public class DocGenPdfDocument {
     public Value catalog;
     public Value pages;
     public List<Value> pageList = new List<Value>();
+    // #659: resolved catalog /Dests, /Names /Dests tree and /Outlines, or null when
+    // absent or unreadable. Everything they reference has been read.
+    public Value destsDictionary;
+    public Value destsNameTree;
+    public Value outlines;
     private Map<Integer, Location> locations = new Map<Integer, Location>();
     private Set<Integer> xrefs = new Set<Integer>();
     private Set<Integer> readingXrefs = new Set<Integer>();
@@ -75,6 +80,7 @@ public class DocGenPdfDocument {
         Value form = catalog.entries.get('AcroForm');
         if (form != null)
             collect(form, new Set<String>(), 0);
+        collectNavigation();
         source = null;
         sourceHex = null;
     }
@@ -346,6 +352,59 @@ public class DocGenPdfDocument {
         return total;
     }
 
+    /**
+     * #659: named destinations (/Dests, /Names /Dests) and bookmarks (/Outlines)
+     * are not reachable from the pages, so they were never read and were lost in a
+     * merge. Read them here, iteratively: a long bookmark chain must not hit the
+     * nesting limit. Structure elements (/SE) are removed from bookmarks rather
+     * than followed, and the /Names dictionary itself is not kept (only its /Dests
+     * tree is), so no unread reference is copied. Navigation is
+     * optional, so if any of it cannot be read, it is all left out and the PDF
+     * merges as before.
+     */
+    private void collectNavigation() {
+        Set<String> before = new Set<String>(objects.keySet());
+        try {
+            List<Value> work = new List<Value>();
+            work.add(catalog.entries.get('Dests'));
+            work.add(catalog.entries.get('Outlines'));
+            Value namesRef = catalog.entries.get('Names');
+            Value names = resolve(namesRef);
+            Value tree = names != null && names.kind == 'dict' ? names.entries.get('Dests') : null;
+            work.add(tree);
+            if (namesRef != null && namesRef.kind == 'ref' && !before.contains(namesRef.key))
+                objects.remove(namesRef.key);
+            while (!work.isEmpty()) {
+                Value v = work.remove(work.size() - 1);
+                if (v == null)
+                    continue;
+                if (v.kind == 'ref') {
+                    if (objects.containsKey(v.key))
+                        continue;
+                    if (objects.size() >= MAX_OBJECTS)
+                        fail('Too many PDF objects.');
+                    work.add(load(v.key).value);
+                } else if (v.kind == 'dict') {
+                    v.entries.remove('SE');
+                    work.addAll(v.entries.values());
+                } else if (v.kind == 'array') {
+                    work.addAll(v.items);
+                }
+            }
+            destsDictionary = resolve(catalog.entries.get('Dests'));
+            destsNameTree = resolve(tree);
+            outlines = resolve(catalog.entries.get('Outlines'));
+        } catch (Exception e) {
+            for (String key : new List<String>(objects.keySet())) {
+                if (!before.contains(key))
+                    objects.remove(key);
+            }
+            destsDictionary = null;
+            destsNameTree = null;
+            outlines = null;
+        }
+    }
+
     private void collect(Value v, Set<String> seen, Integer depth) {
         if (v == null)
             return;
@@ -539,9 +598,8 @@ public class DocGenPdfDocument {
         return Integer.valueOf(v.text);
     }
 
-    public static Value renameAppearance(Value v, Map<String, String> names) {
-        if (v == null || v.kind != 'string')
-            fail('Invalid PDF form default appearance.');
+    /** The bytes of a PDF literal (...) or hex <...> string, with escapes decoded. */
+    public static String stringText(Value v) {
         String s;
         if (v.text.startsWith('<')) {
             String hex = v.text.substring(1, v.text.length() - 1).replaceAll('\\s', '').toLowerCase();
@@ -587,6 +645,13 @@ public class DocGenPdfDocument {
                 }
             }
         }
+        return s;
+    }
+
+    public static Value renameAppearance(Value v, Map<String, String> names) {
+        if (v == null || v.kind != 'string')
+            fail('Invalid PDF form default appearance.');
+        String s = stringText(v);
         String out = '';
         Integer pos = 0;
         while (pos < s.length()) {
