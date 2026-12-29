@@ -1369,6 +1369,18 @@ An asset key is a reusable name. `{%asset:company-logo}` points to that image wi
 
 Keep logos small enough for their intended print size. A very large photograph can increase file size without improving a small printed logo.
 
+#### Keep a large photo together on one PDF page
+
+A standalone photo that fits on a fresh page but not in the remaining space on the current page can be clipped by Salesforce's PDF renderer; later content can disappear too. Changing the image's file size does not fix this layout problem.
+
+In the HTML Designer's **Images** panel, use **Copy photo block** for a standalone photo, then paste the copied markup between existing blocks in **Code** view. For hand-authored HTML, wrap a sized image tag in its own block:
+
+```html
+<div style="page-break-inside: avoid">{%asset:site-photo:500x}</div>
+```
+
+Replace the example asset key and width with your own. A direct `<img>` with a relative Salesforce File URL can use the same wrapper. Keep each photo small enough to fit within the printable page area, including margins and any running header/footer. Do not wrap small inline logos or images inside tables automatically, and do not put this block inside a paragraph. Generate the actual PDF and check that all photos and the text after them are present. Existing templates do not change until you edit them.
+
 #### Use a picture stored on a record
 
 Portwood also supports image fields and attached record images through image merge tags. Use the template's copy-paste tag tools to get the correct form for your data. Include the image field in the query when the tag reads a field.

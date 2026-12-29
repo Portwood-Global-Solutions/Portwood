@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Large photo blocks in HTML Designer (#846).** The Images panel can copy a keep-together photo block for Code view. This is opt-in: existing images, logos and table layouts are unchanged.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage
