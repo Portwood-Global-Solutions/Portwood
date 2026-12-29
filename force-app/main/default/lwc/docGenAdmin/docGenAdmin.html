@@ -3675,24 +3675,37 @@
                                             <p class="slds-text-body_small slds-var-m-bottom_x-small">
                                                 Every image lives in the shared <strong>Asset Library</strong> and is
                                                 placed by merge tag — the engine renders these natively. Add or update
-                                                images under the Assets tab.
+                                                images under the Assets tab. For a large standalone photo, copy its
+                                                photo block and paste it between blocks in Code view. Size the photo to
+                                                fit the printable page. For logos, inline images and table cells, insert
+                                                the original tag as usual.
                                             </p>
                                             <template if:true={hasFilteredAssets}>
                                                 <div class="dg-image-grid">
                                                     <template for:each={filteredAssets} for:item="asset">
-                                                        <div
-                                                            key={asset.id}
-                                                            class="dg-image-thumb"
-                                                            data-snippet={asset.mergeTag}
-                                                            onmousedown={handleChipDragMouseDown}
-                                                            onclick={handleInsertTagSnippet}
-                                                            title={asset.mergeTag}
-                                                        >
-                                                            <template if:true={asset.previewUrl}>
-                                                                <img src={asset.previewUrl} alt={asset.name} />
-                                                            </template>
-                                                            <span class="dg-image-thumb-name">{asset.name}</span>
-                                                            <span class="dg-asset-thumb-tag">{asset.mergeTag}</span>
+                                                        <div key={asset.id}>
+                                                            <div
+                                                                class="dg-image-thumb"
+                                                                data-snippet={asset.mergeTag}
+                                                                onmousedown={handleChipDragMouseDown}
+                                                                onclick={handleInsertTagSnippet}
+                                                                title={asset.mergeTag}
+                                                            >
+                                                                <template if:true={asset.previewUrl}>
+                                                                    <img src={asset.previewUrl} alt={asset.name} />
+                                                                </template>
+                                                                <span class="dg-image-thumb-name">{asset.name}</span>
+                                                                <span class="dg-asset-thumb-tag">{asset.mergeTag}</span>
+                                                            </div>
+                                                            <button
+                                                                type="button"
+                                                                class="slds-button slds-button_reset slds-text-link slds-var-m-top_xx-small"
+                                                                data-tag={asset.photoBlock}
+                                                                onclick={handleCopyEditTag}
+                                                                aria-label={asset.photoBlockLabel}
+                                                            >
+                                                                Copy photo block
+                                                            </button>
                                                         </div>
                                                     </template>
                                                 </div>

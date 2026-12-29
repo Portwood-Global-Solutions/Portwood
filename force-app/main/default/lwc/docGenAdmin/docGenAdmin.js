@@ -15966,9 +15966,14 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
     get filteredAssets() {
         const q = (this.panelSearch || '').toLowerCase().trim();
         const assets = this.wizardAssets || [];
-        return q
+        const filtered = q
             ? assets.filter((a) => (a.name + ' ' + a.assetKey + ' ' + a.mergeTag).toLowerCase().includes(q))
             : assets;
+        return filtered.map((asset) => ({
+            ...asset,
+            photoBlock: '<div style="page-break-inside: avoid">' + asset.mergeTag + '</div>',
+            photoBlockLabel: 'Copy photo block for ' + asset.name
+        }));
     }
     get hasFilteredAssets() {
         return this.filteredAssets.length > 0;
