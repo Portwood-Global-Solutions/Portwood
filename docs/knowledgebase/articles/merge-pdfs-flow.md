@@ -10,6 +10,15 @@ Combine an approval letter and a schedule already stored in Salesforce Files. Th
 
 One one-page letter followed by one two-page schedule produces three pages normally, or four with padding. Flip through the result and verify the first page of the schedule comes after the blank.
 
+#### Check blank pages behind large drawings
+
+Each blank page added for double-sided printing is the same paper size and orientation as the page in front of it. This includes drawings saved with a page scale, such as plans exported from CAD tools.
+
+1. Merge a one-page drawing and another PDF with **Add blank pages for double-sided printing** selected.
+2. Open the result and check the page size of the drawing and of the blank after it, for example in your PDF reader's document properties.
+
+You are done when the blank after the drawing has the same size and orientation as the drawing.
+
 The action accepts 2–100 source versions and checks their combined input size before reading them. The budget is at most 384 KiB synchronously and 768 KiB asynchronously. Available Apex heap can lower it. Each repeated input counts again. Encrypted or signed PDFs, XFA, and scripted/calculation forms are rejected. For a signed agreement, assemble its final contents before requesting signatures.
 
 #### Merge drawings with hidden layers

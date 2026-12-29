@@ -163,6 +163,16 @@ global with sharing class DocGenPdfMerger {
                 if (inheritedValue != null)
                     lastAttributes.put(attribute, inheritedValue);
             }
+            // #660: /UserUnit scales every box on the page (MediaBox [0 0 396 306] with
+            // UserUnit 2 is 11 x 8.5 in). Without it the blank used the same numbers at
+            // the default unit and came out half as wide and half as tall. UserUnit is
+            // not inherited, so read it from the last page itself.
+            DocGenPdfDocument.Value lastPage = doc.resolve(doc.pageList[doc.pageList.size() - 1]);
+            if (lastPage != null && lastPage.kind == 'dict') {
+                DocGenPdfDocument.Value userUnit = doc.resolve(lastPage.entries.get('UserUnit'));
+                if (userUnit != null && userUnit.kind == 'numeric')
+                    lastAttributes.put('UserUnit', userUnit);
+            }
         }
         DocGenPdfDocument.Value pageRoot = doc.resolve(doc.pages);
         pageRoot.entries.put('Parent', outputRef(1));
