@@ -59,7 +59,7 @@ Choose expiration, reminders, email verification, email pre-fill, and whether De
 | Off                   | On                            | On that template only |
 | Off                   | Off                           | No                    |
 
-Signature requests with no template, such as a prepared or uploaded PDF, follow **Allow Signer Comments** alone. Like Decline, the setting is read each time a signing page opens, so it also reaches requests that were already sent.
+Signature requests with no template, such as a prepared or uploaded PDF, show the comment box when **Allow Signer Comments** is on, or when the sender ticks **Allow comment box** in Prepare PDF. That checkbox appears only while the organization switch is off. Like Decline, the setting is read each time a signing page opens, so it also reaches requests that were already sent.
 
 #### 6. Test the public path
 

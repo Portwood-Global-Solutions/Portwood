@@ -409,6 +409,7 @@
         <members>DocGen_Signature_Request__c.Require_Email_Verification__c</members>
         <members>DocGen_Signature_Request__c.Secure_Token__c</members>
         <members>DocGen_Signature_Request__c.Signature_Data__c</members>
+        <members>DocGen_Signature_Request__c.Signer_Comment_Enabled__c</members>
         <members>DocGen_Signature_Request__c.Signer_Email__c</members>
         <members>DocGen_Signature_Request__c.Signer_Name__c</members>
         <members>DocGen_Signature_Request__c.Signing_Order__c</members>

@@ -84,6 +84,14 @@
                     font-size: 12px;
                     color: #5a6879;
                 }
+                .check-option {
+                    display: flex;
+                    align-items: center;
+                    gap: 8px;
+                    font-size: 13px;
+                    color: #18202b;
+                    margin-top: 14px;
+                }
                 .draft {
                     font-size: 11px;
                     background: #f1f4f7;

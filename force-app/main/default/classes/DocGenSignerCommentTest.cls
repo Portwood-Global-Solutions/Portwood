@@ -2,8 +2,9 @@
  * Tests for the optional signer comment box (#776): an org-wide "Allow Signer
  * Comments" switch and a per-template "Signer Comment Box" switch, both unchecked by
  * default, so nothing changes on upgrade. The org switch shows the box on every
- * template; while it is off, a template can turn the box on for itself. A request
- * with no template follows the org switch alone. Resolved live on every validateToken call, and
+ * template; while it is off, a template can turn the box on for itself, and a request
+ * with no template (Prepare PDF) can turn it on through its own Signer_Comment_Enabled__c,
+ * set from the sender's "Allow comment box" checkbox. Resolved live on every validateToken call, and
  * re-checked server-side by saveSignerComment.
  */
 @IsTest
@@ -104,7 +105,7 @@ private class DocGenSignerCommentTest {
     }
 
     @IsTest
-    static void noTemplate_orgSwitchAloneDecides() {
+    static void noTemplate_requestOff_orgSwitchDecides() {
         String token = insertSignerFor(null);
 
         Test.startTest();
@@ -115,6 +116,122 @@ private class DocGenSignerCommentTest {
 
         System.assertEquals(false, before, 'no template and org off → hidden');
         System.assertEquals(true, after, 'no template and org on → shown');
+    }
+
+    // ---- Request switch: a no-template request turns the box on for itself ----
+    @IsTest
+    static void noTemplate_requestSwitchShowsBoxWhileOrgOff() {
+        String onToken = insertSignerFor(null);
+        DocGen_Signature_Request__c onReq = [
+            SELECT Id
+            FROM DocGen_Signature_Request__c
+            WHERE Id IN (SELECT Signature_Request__c FROM DocGen_Signer__c WHERE Secure_Token__c = :onToken)
+        ];
+        onReq.Signer_Comment_Enabled__c = true;
+        update onReq;
+        String offToken = insertSignerFor(null);
+
+        Test.startTest();
+        Boolean onShown = DocGenSignatureController.validateToken(onToken).commentEnabled;
+        Boolean offShown = DocGenSignatureController.validateToken(offToken).commentEnabled;
+        Map<String, Object> saved = DocGenSignatureController.saveSignerComment(onToken, 'request only');
+        Map<String, Object> refused = DocGenSignatureController.saveSignerComment(offToken, 'not here');
+        Test.stopTest();
+
+        System.assertEquals(true, onShown, 'the request switch shows the box while the org switch is off');
+        System.assertEquals(false, offShown, 'other no-template requests stay without the box');
+        System.assertEquals(true, saved.get('success'), 'the server accepts the comment on that request');
+        System.assertEquals('request only', savedComment(onToken));
+        System.assertEquals(false, refused.get('success'), 'the server still refuses on a request with it off');
+        System.assertEquals(null, savedComment(offToken));
+    }
+
+    // ---- Prepare PDF: the sender's "Allow comment box" choice is stamped on send ----
+    private static Map<String, Object> sendPreparedPdf(Id recordId, Boolean allowComment) {
+        Map<String, Object> draft = DocGenSignaturePreparationController.uploadPdf(
+            recordId,
+            'Agreement.pdf',
+            EncodingUtil.base64Encode(Blob.valueOf('%PDF-1.4\nunit transport fixture\n%%EOF'))
+        );
+        Map<String, Object> config = new Map<String, Object>{
+            'documentId' => draft.get('documentId'),
+            'title' => 'Prepared Agreement',
+            'expirationDays' => 30,
+            'delivery' => 'preview',
+            'requireVerification' => false,
+            'prefill' => true,
+            'recipients' => new List<Object>{
+                new Map<String, Object>{
+                    'key' => 'first',
+                    'name' => 'First Signer',
+                    'email' => 'first@example.invalid'
+                }
+            },
+            'pages' => new List<Object>{
+                new Map<String, Object>{ 'x' => 0, 'y' => 0, 'width' => 612, 'height' => 792, 'rotation' => 0 }
+            },
+            'fields' => new List<Object>{
+                new Map<String, Object>{
+                    'id' => 'a',
+                    'recipientKey' => 'first',
+                    'type' => 'Full',
+                    'page' => 1,
+                    'x' => 50,
+                    'y' => 150,
+                    'width' => 160,
+                    'height' => 40
+                }
+            }
+        };
+        if (allowComment != null) {
+            config.put('allowComment', allowComment);
+        }
+        Id requestId = (Id) draft.get('draftId');
+        DocGenSignaturePreparationController.sendDraft(recordId, requestId, 0, JSON.serialize(config));
+        DocGen_Signature_Request__c row = [
+            SELECT Signer_Comment_Enabled__c
+            FROM DocGen_Signature_Request__c
+            WHERE Id = :requestId
+        ];
+        String token = [SELECT Secure_Token__c FROM DocGen_Signer__c WHERE Signature_Request__c = :requestId LIMIT 1]
+        .Secure_Token__c;
+        return new Map<String, Object>{
+            'stamped' => row.Signer_Comment_Enabled__c,
+            'shown' => DocGenSignatureController.validateToken(token).commentEnabled
+        };
+    }
+
+    @IsTest
+    static void preparePdf_allowCommentIsStampedOnSend() {
+        Account record = new Account(Name = 'Prepared Comment Test');
+        insert record;
+
+        Test.startTest();
+        Map<String, Object> ticked = sendPreparedPdf(record.Id, true);
+        Map<String, Object> unticked = sendPreparedPdf(record.Id, false);
+        Map<String, Object> olderDraft = sendPreparedPdf(record.Id, null);
+        Test.stopTest();
+
+        System.assertEquals(true, ticked.get('stamped'), 'the ticked checkbox is saved on the request');
+        System.assertEquals(true, ticked.get('shown'), 'and the signer sees the comment box');
+        System.assertEquals(false, unticked.get('stamped'), 'unticked saves false');
+        System.assertEquals(false, unticked.get('shown'), 'no box while the org switch is off');
+        System.assertEquals(false, olderDraft.get('stamped'), 'a draft saved before this option reads as off');
+    }
+
+    @IsTest
+    static void preparePdf_contextReportsTheOrgSwitch() {
+        Account record = new Account(Name = 'Prepared Comment Context');
+        insert record;
+
+        Test.startTest();
+        Object before = DocGenSignaturePreparationController.getContext(record.Id).get('commentAllowed');
+        DocGenSetupController.saveCommentSettings(true);
+        Object after = DocGenSignaturePreparationController.getContext(record.Id).get('commentAllowed');
+        Test.stopTest();
+
+        System.assertEquals(false, before, 'org off: Prepare PDF offers the per-request checkbox');
+        System.assertEquals(true, after, 'org on: Prepare PDF says the box is on for every request');
     }
 
     @IsTest

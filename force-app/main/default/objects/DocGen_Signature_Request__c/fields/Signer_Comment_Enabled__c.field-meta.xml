@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Signer_Comment_Enabled__c</fullName>
+    <defaultValue>false</defaultValue>
+    <description
+    >Per-request "Signer Comment Box" switch (#776), for requests with no template (Prepare PDF: uploaded PDF or Salesforce file). Set by the sender at send time. Unchecked (the default) - the request follows the org-wide switch (Signature_Allow_Comment__c on DocGen_Settings__c) and its template, if any. Checked - signers on this request see the optional comment box even while the org switch is off. Read live on every signing-page load (DocGenSignatureController.validateToken).</description>
+    <externalId>false</externalId>
+    <label>Signer Comment Box</label>
+    <type>Checkbox</type>
+</CustomField>

@@ -318,7 +318,7 @@ const F = {
     SignerConsentText:
         QUERY_CONFIG_FIELD.fieldApiName.slice(0, QUERY_CONFIG_FIELD.fieldApiName.length - 'Query_Config__c'.length) +
         'Signer_Consent_Text__c',
-    // #776 — per-template signer comment box (needs the org switch too)
+    // #776 — per-template signer comment box (on for this template even while the org switch is off)
     SignerCommentEnabled:
         QUERY_CONFIG_FIELD.fieldApiName.slice(0, QUERY_CONFIG_FIELD.fieldApiName.length - 'Query_Config__c'.length) +
         'Signer_Comment_Enabled__c',

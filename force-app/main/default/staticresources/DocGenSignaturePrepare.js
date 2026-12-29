@@ -15,7 +15,7 @@
         documentId: null, title: '', recipients: [{ key: 'recipient-1', name: '', email: '' }],
         fields: [], pages: [], page: 1, owner: 'recipient-1', tool: null, selected: null,
         expirationDays: 30, requireVerification: null, prefill: true, subject: '', message: '',
-        delivery: 'preview', brandId: '', dirty: false
+        delivery: 'preview', brandId: '', dirty: false, allowComment: false
     };
     var context = { files: [], drafts: [] }, pdf, pdfjs, viewport, pageModel, renderTask, renderSequence = 0;
     var busy = false, documentBytes, contactTimer, lastWidth = 0, pendingSource = null;
@@ -46,7 +46,7 @@
         return { version: 1, documentId: state.documentId, title: state.title, recipients: state.recipients,
             fields: state.fields, pages: state.pages, expirationDays: Number(state.expirationDays),
             requireVerification: state.requireVerification, prefill: state.prefill, subject: state.subject,
-            message: state.message, delivery: state.delivery, brandId: state.brandId };
+            message: state.message, delivery: state.delivery, brandId: state.brandId, allowComment: state.allowComment === true };
     }
     function namespaceValue(row, name) { return row[name] == null ? row['portwoodglobal__' + name] : row[name]; }
     function missingSignatures() {
@@ -142,6 +142,9 @@
         if (context.publicSite) html += '<option value="links" ' + (state.delivery === 'links' ? 'selected' : '') + '>Create public signing links</option>';
         if (context.canEmail) html += '<option value="email" ' + (state.delivery === 'email' ? 'selected' : '') + '>Email invitations</option>';
         html += '</select>';
+        // #776 — the per-request comment box, offered while Allow Signer Comments is off in Signature Settings.
+        if (context.commentAllowed) html += '<p class="small">Comment box: on for every request (Allow Signer Comments in Signature Settings).</p>';
+        else html += '<label class="check-option"><input id="allowComment" type="checkbox" ' + (state.allowComment ? 'checked' : '') + ' /><span>Allow comment box</span></label><p class="small">Signers can add an optional comment (up to 500 characters) before they sign. It is printed on the Certificate of Completion.</p>';
         if (!context.publicSite) html += '<div class="notice">A public signing site is not configured. Preview links work for signed-in Salesforce users. Configure the signing site in Signature Settings before sending to external recipients.</div>';
         if (state.delivery === 'email') html += '<label for="subject">Email subject</label><input id="subject" data-setting="subject" maxlength="255" value="' + escapeHtml(state.subject) + '" /><label for="message">Message</label><textarea id="message" data-setting="message" maxlength="2000" rows="3">' + escapeHtml(state.message) + '</textarea>';
         return html;
@@ -169,9 +172,10 @@
         pdf = await pdfjs.getDocument({ data: documentBytes.slice(), isEvalSupported: false }).promise;
         state.draftId = result.draftId; state.revision = Number(result.revision); state.documentId = result.documentId;
         state.brandId = '';
+        state.allowComment = false;
         if (result.config) {
             var restored = JSON.parse(result.config);
-            ['title', 'brandId', 'recipients', 'fields', 'expirationDays', 'requireVerification', 'prefill', 'subject', 'message', 'delivery'].forEach(function (key) { if (restored[key] !== undefined) state[key] = restored[key]; });
+            ['title', 'brandId', 'recipients', 'fields', 'expirationDays', 'requireVerification', 'prefill', 'subject', 'message', 'delivery', 'allowComment'].forEach(function (key) { if (restored[key] !== undefined) state[key] = restored[key]; });
         } else { state.title = result.title; state.fields = []; state.brandId = ''; }
         state.pages = geometry; state.page = 1; state.selected = null; state.tool = null; state.dirty = false;
         state.owner = state.recipients[0].key;
@@ -314,6 +318,7 @@
         ['width', 'height'].forEach(function (axis) { var input = $('field-' + axis); if (input) input.oninput = function () { var field = selectedField(), rect = screenRect(field); rect[axis] = Number(input.value); assignScreenRect(field, rect); renderFields(); changed(); }; });
         document.querySelectorAll('[data-setting]').forEach(function (input) { input.oninput = function () { state[input.dataset.setting] = input.value; changed(); }; });
         if ($('verification')) $('verification').onchange = function (event) { state.requireVerification = event.target.value === 'inherit' ? null : event.target.value === 'yes'; changed(); };
+        if ($('allowComment')) $('allowComment').onchange = function (event) { state.allowComment = event.target.checked; changed(); };
         if ($('delivery')) $('delivery').onchange = function (event) { state.delivery = event.target.value; changed(); renderControls(); };
     }
     async function persistDraft() {

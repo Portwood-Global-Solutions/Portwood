@@ -5,7 +5,7 @@
 //
 // Rule under test: the box shows when the org switch (Allow Signer Comments) is on,
 // for every template, OR when a template's own Signer Comment Box is on. A request
-// with no template follows the org switch alone. saveSignerComment re-checks it.
+// with no template follows the org switch or its own request switch. saveSignerComment re-checks it.
 
 Savepoint sp = Database.setSavepoint();
 Integer pass = 0;
@@ -66,6 +66,17 @@ try {
     } else {
         fail++;
         System.debug('FAIL 1 org off: templateOn=' + a + ' templateOffHidden=' + b + ' noTemplateHidden=' + c);
+    }
+
+    // ===== 1b. Org switch OFF: the no-template request's own switch shows the box =====
+    update new DocGen_Signature_Request__c(Id = reqs[2].Id, Signer_Comment_Enabled__c = true);
+    Boolean g = DocGenSignatureController.validateToken(noTplTok).commentEnabled == true;
+    update new DocGen_Signature_Request__c(Id = reqs[2].Id, Signer_Comment_Enabled__c = false);
+    if (g && DocGenSignatureController.validateToken(noTplTok).commentEnabled != true) {
+        pass++;
+    } else {
+        fail++;
+        System.debug('FAIL 1b request switch: on=' + g);
     }
 
     // ===== 2. Server gate: a save is refused where the box is hidden =====

@@ -520,8 +520,8 @@ public with sharing class DocGenSetupController {
      * signing-page load (DocGenSignatureController.validateToken), like Decline.
      * Checked shows the comment box on every template's signing pages. Unchecked (the
      * default) shows it only on templates that turned it on themselves via
-     * Signer_Comment_Enabled__c; source-document sends with no template follow this
-     * switch alone.
+     * Signer_Comment_Enabled__c, and on Prepare PDF requests whose sender turned on the
+     * request's own Signer_Comment_Enabled__c.
      * @param allowComment true shows the signer comment box everywhere; false (the default) leaves it to each template.
      */
     @AuraEnabled

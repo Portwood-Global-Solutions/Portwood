@@ -303,8 +303,9 @@ public without sharing class DocGenSignatureController {
         public String consentHash;
         // #776 — optional signer comment box. Shown when the org switch
         // (Signature_Allow_Comment__c) is on — for every template — OR, for a template
-        // send, that template's own Signer_Comment_Enabled__c is on. Resolved live, like
-        // Decline. Saved through saveSignerComment, which re-checks the same gate.
+        // send, that template's own Signer_Comment_Enabled__c is on, OR the request's own
+        // Signer_Comment_Enabled__c is on (set at send for Prepare PDF requests). Resolved
+        // live, like Decline. Saved through saveSignerComment, which re-checks the same gate.
         @AuraEnabled
         public Boolean commentEnabled;
         @AuraEnabled
@@ -631,7 +632,8 @@ public without sharing class DocGenSignatureController {
                 Signature_Request__r.Template__r.Hide_Signer_Decline__c,
                 Signature_Request__r.Template__r.Signature_Type_Only__c,
                 Signature_Request__r.Template__r.Signer_Consent_Text__c,
-                Signature_Request__r.Template__r.Signer_Comment_Enabled__c
+                Signature_Request__r.Template__r.Signer_Comment_Enabled__c,
+                Signature_Request__r.Signer_Comment_Enabled__c
             FROM DocGen_Signer__c
             WHERE Secure_Token__c = :token
             WITH SYSTEM_MODE
@@ -1243,15 +1245,22 @@ public without sharing class DocGenSignatureController {
             new Set<String>{ 'Signer_Comment_Enabled__c' }
         );
         DocGenFlsGuard.advisoryAssertAccessible(DocGen_Signer__c.sObjectType, new Set<String>{ 'Signer_Comment__c' });
+        DocGenFlsGuard.advisoryAssertAccessible(
+            DocGen_Signature_Request__c.sObjectType,
+            new Set<String>{ 'Signer_Comment_Enabled__c' }
+        );
     }
 
-    // #776 — off by default. The org switch turns the box on for every template; while
-    // it is off, a single template can still turn it on for itself. A request with no
-    // template (source-document or prepared-PDF send) follows the org switch alone.
+    // #776 — off by default. Any one switch turns the box on: the org switch for every
+    // request, a template's switch for that template's requests, or the request's own
+    // switch, which the sender sets in Prepare PDF for a request with no template.
     // Resolved live, like Decline.
     private static Boolean isSignerCommentEnabled(DocGen_Signature_Request__c request) {
         DocGen_Settings__c settings = DocGen_Settings__c.getOrgDefaults();
         if (settings != null && settings.Signature_Allow_Comment__c == true) {
+            return true;
+        }
+        if (request.Signer_Comment_Enabled__c == true) {
             return true;
         }
         return request.Template__c != null &&
@@ -1297,7 +1306,8 @@ public without sharing class DocGenSignatureController {
                 Signature_Request__r.Expires_At__c,
                 Signature_Request__r.Require_Email_Verification__c,
                 Signature_Request__r.Template__c,
-                Signature_Request__r.Template__r.Signer_Comment_Enabled__c
+                Signature_Request__r.Template__r.Signer_Comment_Enabled__c,
+                Signature_Request__r.Signer_Comment_Enabled__c
             FROM DocGen_Signer__c
             WHERE Secure_Token__c = :token
             WITH SYSTEM_MODE
