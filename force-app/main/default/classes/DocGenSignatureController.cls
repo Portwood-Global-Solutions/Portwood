@@ -131,6 +131,26 @@ public without sharing class DocGenSignatureController {
     }
 
     /**
+     * A declined or cancelled request is closed: nothing more may be signed on it.
+     * The read paths already refuse closed requests, but every save that finalizes
+     * a signer or a placement checks it again, after the signer lock is taken
+     * (assertSignerWritableFields / lockSignerRequest), so a decline committed in
+     * another tab or by another signer is seen here. Without this, a signer who had
+     * filled every placement could decline, then call the save directly and turn the
+     * declined request back into an open, signed one. The signer must carry
+     * Status__c and Signature_Request__r.Status__c.
+     */
+    private static void assertSignerRequestOpen(DocGen_Signer__c signer) {
+        if (signer.Status__c == 'Declined') {
+            throw DocGenService.ahe('You have declined this signature request.');
+        }
+        String requestStatus = signer.Signature_Request__r?.Status__c;
+        if (signer.Status__c == 'Cancelled' || requestStatus == 'Declined' || requestStatus == 'Cancelled') {
+            throw DocGenService.ahe('This signature request is no longer active.');
+        }
+    }
+
+    /**
      * Issue #407: a signer with placement records must complete every one before
      * any finalization endpoint can mark the signer Signed. A signer with no
      * placements is a legitimate legacy request and remains supported. The
@@ -1644,6 +1664,7 @@ public without sharing class DocGenSignatureController {
                 'Secure_Token__c'
             }
         );
+        DocGenFlsGuard.guestAssertAccessible(DocGen_Signature_Request__c.sObjectType, new Set<String>{ 'Status__c' });
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signer__c> signers = [
             SELECT
@@ -1653,6 +1674,7 @@ public without sharing class DocGenSignatureController {
                 Signer_Email__c,
                 Signature_Request__c,
                 Signature_Request__r.Expires_At__c,
+                Signature_Request__r.Status__c,
                 Signature_Request__r.Template__r.Signer_Consent_Text__c,
                 Role_Name__c,
                 Contact__c,
@@ -1676,6 +1698,7 @@ public without sharing class DocGenSignatureController {
         if (signer.Status__c == 'Signed') {
             throw new AuraHandledException('You have already signed this document.');
         }
+        assertSignerRequestOpen(signer);
 
         // Require PIN verification before allowing signature
         if (requestRequiresVerification(signer.Signature_Request__c) && signer.PIN_Verified_At__c == null) {
@@ -1926,7 +1949,12 @@ public without sharing class DocGenSignatureController {
             WITH SYSTEM_MODE
             LIMIT 1
         ];
-        if (requests.isEmpty() || requests[0].Status__c == 'Signed' || requests[0].Status__c == 'Cancelled') {
+        if (
+            requests.isEmpty() ||
+            requests[0].Status__c == 'Signed' ||
+            requests[0].Status__c == 'Cancelled' ||
+            requests[0].Status__c == 'Declined'
+        ) {
             // CxSAST: FLS enforced by Portwood permission sets; package-internal custom objects
             throw new AuraHandledException('Invalid request or document already signed.');
             // CxSAST: FLS enforced by Portwood permission sets; package-internal custom objects
@@ -1968,7 +1996,12 @@ public without sharing class DocGenSignatureController {
             LIMIT 1
         ];
 
-        if (requests.isEmpty() || requests[0].Status__c == 'Signed' || requests[0].Status__c == 'Cancelled') {
+        if (
+            requests.isEmpty() ||
+            requests[0].Status__c == 'Signed' ||
+            requests[0].Status__c == 'Cancelled' ||
+            requests[0].Status__c == 'Declined'
+        ) {
             throw new AuraHandledException('Invalid request or document already signed.');
         }
 
@@ -2651,6 +2684,7 @@ public without sharing class DocGenSignatureController {
             DocGen_Template__c.sObjectType,
             new Set<String>{ 'Signature_Type_Only__c' }
         );
+        DocGenFlsGuard.guestAssertAccessible(DocGen_Signature_Request__c.sObjectType, new Set<String>{ 'Status__c' });
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signer__c> signers = [
             SELECT
@@ -2660,6 +2694,7 @@ public without sharing class DocGenSignatureController {
                 Status__c,
                 Signature_Request__c,
                 Signature_Request__r.Expires_At__c,
+                Signature_Request__r.Status__c,
                 Signature_Request__r.Template__c,
                 Signature_Request__r.Template__r.Signature_Type_Only__c
             FROM DocGen_Signer__c
@@ -2676,6 +2711,7 @@ public without sharing class DocGenSignatureController {
         if (DocGenSignatureExpiry.isExpired(signer.Signature_Request__r.Expires_At__c, signer.CreatedDate)) {
             throw new AuraHandledException('This signature link has expired.');
         }
+        assertSignerRequestOpen(signer);
         if (requestRequiresVerification(signer.Signature_Request__c) && signer.PIN_Verified_At__c == null) {
             throw new AuraHandledException('Email verification is required.');
         }
@@ -3188,6 +3224,7 @@ public without sharing class DocGenSignatureController {
                 'Secure_Token__c'
             }
         );
+        DocGenFlsGuard.guestAssertAccessible(DocGen_Signature_Request__c.sObjectType, new Set<String>{ 'Status__c' });
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signer__c> signers = [
             SELECT
@@ -3197,6 +3234,7 @@ public without sharing class DocGenSignatureController {
                 Signer_Email__c,
                 Signature_Request__c,
                 Signature_Request__r.Expires_At__c,
+                Signature_Request__r.Status__c,
                 Signature_Request__r.Template__r.Signer_Consent_Text__c,
                 Role_Name__c,
                 Contact__c,
@@ -3220,6 +3258,7 @@ public without sharing class DocGenSignatureController {
         if (signer.Status__c == 'Signed') {
             throw new AuraHandledException('You have already signed this document.');
         }
+        assertSignerRequestOpen(signer);
 
         // Require PIN verification before allowing signature
         if (requestRequiresVerification(signer.Signature_Request__c) && signer.PIN_Verified_At__c == null) {
@@ -3436,6 +3475,7 @@ public without sharing class DocGenSignatureController {
                 'Secure_Token__c'
             }
         );
+        DocGenFlsGuard.guestAssertAccessible(DocGen_Signature_Request__c.sObjectType, new Set<String>{ 'Status__c' });
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signer__c> signers = [
             SELECT
@@ -3449,6 +3489,7 @@ public without sharing class DocGenSignatureController {
                 Signature_Request__r.Document_Title_Format__c,
                 Signature_Request__r.Original_Document_CV_Id__c,
                 Signature_Request__r.Expires_At__c,
+                Signature_Request__r.Status__c,
                 Signature_Request__r.Template__r.Signer_Consent_Text__c,
                 Role_Name__c,
                 Contact__c,
@@ -3474,6 +3515,7 @@ public without sharing class DocGenSignatureController {
         if (signer.Status__c == 'Signed') {
             throw new AuraHandledException('You have already signed this document.');
         }
+        assertSignerRequestOpen(signer);
         if (requestRequiresVerification(signer.Signature_Request__c) && signer.PIN_Verified_At__c == null) {
             throw new AuraHandledException('Email verification is required before signing.');
         }
