@@ -56,6 +56,8 @@ public with sharing class DocGenEmailTemplateController {
         DocGenEmailTemplateService.TYPE_SIGNER_COMPLETED => new List<String>{
             'SignerName',
             'RoleName',
+            // #776 — the signer's optional comment ('Comment: "..."', blank when none)
+            'SignerComment',
             'RequestId',
             'CompanyName',
             'LogoUrl'
@@ -528,7 +530,7 @@ public with sharing class DocGenEmailTemplateController {
 
     /** Realistic placeholder values so previews/tests look like a real send. */
     private static Map<String, String> sampleTokens(String type) {
-        return new Map<String, String>{
+        Map<String, String> samples = new Map<String, String>{
             'SignerName' => 'Jordan Rivera',
             'SignerEmail' => 'jordan.rivera@example.com',
             'RoleName' => 'Authorized Signer',
@@ -541,5 +543,11 @@ public with sharing class DocGenEmailTemplateController {
             'RequestId' => 'a0X000000000SAMPLE',
             'Message' => DocGenEmailTemplateService.defaultMessage(type)
         };
+        // #776 — only the per-signer email carries a comment; any other type would add the
+        // line to its preview, so the sample is limited to that one.
+        if (type == DocGenEmailTemplateService.TYPE_SIGNER_COMPLETED) {
+            samples.put('SignerComment', 'Comment: "Approved, please revise page 2."');
+        }
+        return samples;
     }
 }

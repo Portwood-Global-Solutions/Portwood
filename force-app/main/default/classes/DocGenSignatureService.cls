@@ -355,6 +355,20 @@ public without sharing class DocGenSignatureService {
                     }
                 }
             }
+            // #776 — the signer's optional comment, as plain text. Read defensively like
+            // Signature_Data__c, for callers that did not query the field.
+            String signerComment;
+            try {
+                signerComment = s.Signer_Comment__c;
+            } catch (System.SObjectException fieldNotQueried) {
+                signerComment = null;
+            }
+            if (String.isNotBlank(signerComment)) {
+                html +=
+                    '<span style="color:#555;">Comment: &quot;' +
+                    signerComment.trim().escapeHtml4().replace('\r\n', '\n').replace('\n', '<br/>') +
+                    '&quot;</span><br/>';
+            }
             if (s.PIN_Verified_At__c != null) {
                 html +=
                     '<span style="color:#2e844a;">&#10003; Email verified ' +
@@ -2225,6 +2239,11 @@ public without sharing class DocGenSignatureService {
                     'Field_Data_Json__c'
                 }
             );
+            // #776 — the signer comment arrived in an upgrade: advisory read.
+            DocGenFlsGuard.advisoryAssertAccessible(
+                DocGen_Signer__c.sObjectType,
+                new Set<String>{ 'Signer_Comment__c' }
+            );
             /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
             List<DocGen_Signer__c> fullSigners = [
                 SELECT
@@ -2233,7 +2252,8 @@ public without sharing class DocGenSignatureService {
                     Signer_Email__c,
                     Role_Name__c,
                     PIN_Verified_At__c,
-                    Field_Data_Json__c
+                    Field_Data_Json__c,
+                    Signer_Comment__c
                 FROM DocGen_Signer__c
                 WHERE Signature_Request__c = :reqId AND Status__c = 'Signed'
                 WITH SYSTEM_MODE
@@ -2448,6 +2468,11 @@ public without sharing class DocGenSignatureService {
                     'Field_Data_Json__c'
                 }
             );
+            // #776 — the signer comment arrived in an upgrade: advisory read.
+            DocGenFlsGuard.advisoryAssertAccessible(
+                DocGen_Signer__c.sObjectType,
+                new Set<String>{ 'Signer_Comment__c' }
+            );
             /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
             List<DocGen_Signer__c> fullSigners = [
                 SELECT
@@ -2456,7 +2481,8 @@ public without sharing class DocGenSignatureService {
                     Signer_Email__c,
                     Role_Name__c,
                     PIN_Verified_At__c,
-                    Field_Data_Json__c
+                    Field_Data_Json__c,
+                    Signer_Comment__c
                 FROM DocGen_Signer__c
                 WHERE Signature_Request__c = :reqId AND Status__c = 'Signed'
                 WITH SYSTEM_MODE

@@ -38,6 +38,9 @@ export const E2E_SEQUENCE = [
     // only their own inputs, mapped fields pre-fill, answers never overwrite each
     // other, and writeback runs with more than one signer. Standalone.
     ['e2e-06e-signer-inputs.apex', 'Signer inputs', SEVERITY.BLOCKER],
+    // 06f (#776) — signer comment box: org-or-template rule, server gate, 500 cap,
+    // certificate and sender-email line, locked after signing. Standalone; rolls back.
+    ['e2e-06f-signer-comments.apex', 'Signer comments', SEVERITY.MAJOR],
     ['e2e-07-syntax1.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
     ['e2e-07-syntax2.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],
     ['e2e-07-syntax3.apex', 'Merge-tag syntax', SEVERITY.BLOCKER],

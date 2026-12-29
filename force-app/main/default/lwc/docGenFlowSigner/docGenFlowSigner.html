@@ -272,6 +272,16 @@
                     onchange={handleLegacyName}
                     data-id="legacy-name"
                 ></lightning-input>
+                <template lwc:if={showComment}>
+                    <lightning-textarea
+                        label="Comment (optional)"
+                        value={signerComment}
+                        max-length={commentMaxLength}
+                        placeholder="Add a note for the sender, if you like"
+                        onchange={handleComment}
+                        data-id="legacy-comment"
+                    ></lightning-textarea>
+                </template>
                 <lightning-input
                     type="checkbox"
                     label={consentText}
@@ -420,6 +430,17 @@
                     <div class="pw-modal-body">
                         <template lwc:if={bannerText}>
                             <p class="field-error" role="alert" data-id="consent-error">{bannerText}</p>
+                        </template>
+                        <!-- #776 — optional signer comment -->
+                        <template lwc:if={showComment}>
+                            <lightning-textarea
+                                label="Comment (optional)"
+                                value={signerComment}
+                                max-length={commentMaxLength}
+                                placeholder="Add a note for the sender, if you like"
+                                onchange={handleComment}
+                                data-id="comment"
+                            ></lightning-textarea>
                         </template>
                         <div class="consent-row">
                             <input

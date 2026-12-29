@@ -15,7 +15,7 @@ If email verification is required, request the code, check the intended inbox, a
 3. At a signature or initials field, draw with your mouse/finger or type the value.
 4. Choose **Save** to return to the document or **Save & Next** to continue to the next field when offered.
 5. Complete any requested date fields.
-6. Review the final confirmation, give electronic-signature consent, and submit.
+6. Review the final confirmation, give electronic-signature consent, and submit. If a **Comment (optional)** box is shown, you can add a note for the sender before you submit. It appears on the Certificate of Completion, so everyone who receives the signed document can read it.
 
 On the signing page you can edit the typed name with ink still on the pad. The drawing takes precedence when ink is present. Clear the pad to use the typed name. If the org or template requires typed signatures, type both signatures and initials.
 

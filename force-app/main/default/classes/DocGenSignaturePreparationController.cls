@@ -87,7 +87,10 @@ global with sharing class DocGenSignaturePreparationController {
             'maxBytes' => MAX_PDF_BYTES,
             'publicSite' => publicSite,
             'canEmail' => publicSite && String.isNotBlank(settings.Signature_OWA_Id__c),
-            'verificationDefault' => settings.Signature_Skip_Email_Verification__c != true
+            'verificationDefault' => settings.Signature_Skip_Email_Verification__c != true,
+            // #776 — true when the org switch already shows the comment box on every request;
+            // the settings step then says so instead of offering the per-request checkbox.
+            'commentAllowed' => settings.Signature_Allow_Comment__c == true
         };
     }
 
@@ -321,7 +324,9 @@ global with sharing class DocGenSignaturePreparationController {
             Signing_Order__c = draft.Signing_Order__c,
             PDF_Internal_Preview__c = draft.PDF_Internal_Preview__c,
             Expires_At__c = draft.Expires_At__c,
-            Snapshot_Taken_At__c = draft.Snapshot_Taken_At__c
+            Snapshot_Taken_At__c = draft.Snapshot_Taken_At__c,
+            // #776 — signer comment box for this request (the org switch also turns it on).
+            Signer_Comment_Enabled__c = config.get('allowComment') == true
         );
         DocGenFlsGuard.assertUpdateable(
             sent,
@@ -331,7 +336,8 @@ global with sharing class DocGenSignaturePreparationController {
                 'Signing_Order__c',
                 'PDF_Internal_Preview__c',
                 'Expires_At__c',
-                'Snapshot_Taken_At__c'
+                'Snapshot_Taken_At__c',
+                'Signer_Comment_Enabled__c'
             }
         );
         Database.update(sent, AccessLevel.SYSTEM_MODE);

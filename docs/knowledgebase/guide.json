@@ -849,8 +849,8 @@
             ],
             "review": {
                 "version": "3.64.0",
-                "date": "2026-11-20",
-                "method": "org-and-source"
+                "date": "2026-12-24",
+                "method": "source"
             }
         },
         {
@@ -908,7 +908,8 @@
             "summary": "Configure the signing site, guest access, and email sender.",
             "sources": [
                 "force-app/main/default/lwc/docGenSignatureSettings",
-                "force-app/main/default/permissionsets/DocGen_Guest_Signature.permissionset-meta.xml"
+                "force-app/main/default/permissionsets/DocGen_Guest_Signature.permissionset-meta.xml",
+                "force-app/main/default/classes/DocGenSignatureController.cls"
             ],
             "related": ["user-licenses", "brands-and-emails", "sign-uploaded-pdf", "fix-signing"],
             "aliases": [
@@ -920,8 +921,8 @@
             ],
             "review": {
                 "version": "3.64.0",
-                "date": "2026-11-20",
-                "method": "org-and-source"
+                "date": "2026-12-24",
+                "method": "source"
             }
         },
         {
@@ -1847,7 +1848,7 @@
             "aliases": ["1014-email-templates-command-hub-tab", "changing-a-widgets-wording-or-styling"],
             "review": {
                 "version": "3.60.0",
-                "date": "2026-10-24",
+                "date": "2026-12-24",
                 "method": "source"
             }
         },

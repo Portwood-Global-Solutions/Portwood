@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Signer_Comment_Enabled__c</fullName>
+    <defaultValue>false</defaultValue>
+    <description
+    >Per-template "Signer Comment Box" switch (#776). Unchecked (the default) - this template's signing pages show no comment box. Check it to let signers add an optional comment (up to 500 characters) before they sign; the comment is saved on the signer and printed on the signing certificate. Use it to turn the box on for this template only while the org-wide switch (Signature_Allow_Comment__c on DocGen_Settings__c) is off; when that switch is on, every template shows the box.</description>
+    <externalId>false</externalId>
+    <label>Signer Comment Box</label>
+    <type>Checkbox</type>
+</CustomField>

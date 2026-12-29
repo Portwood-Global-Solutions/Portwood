@@ -16,6 +16,7 @@ import saveCompositedSignedPdf from '@salesforce/apex/DocGenSignatureController.
 import savePdfSignature from '@salesforce/apex/DocGenSignatureController.savePdfSignature';
 import declineSignature from '@salesforce/apex/DocGenSignatureController.declineSignature';
 import verifyConsentText from '@salesforce/apex/DocGenSignatureController.verifyConsentText';
+import saveSignerComment from '@salesforce/apex/DocGenSignatureController.saveSignerComment';
 import CONSENT_DEFAULT from '@salesforce/label/c.DocGenSigner_ConsentDefault';
 import {
     parseToken,
@@ -141,6 +142,8 @@ export default class DocGenFlowSigner extends LightningElement {
     padInked = false;
     consentChecked = false;
     consentOpen = false;
+    // #776 — optional signer comment (shown only while validateToken.commentEnabled)
+    signerComment = '';
     waitingOn = 0;
     // signer form fields
     formFields = [];
@@ -356,6 +359,13 @@ export default class DocGenFlowSigner extends LightningElement {
     get consentText() {
         return this._consentText || CONSENT_DEFAULT;
     }
+    get showComment() {
+        return !!(this._signerData && this._signerData.commentEnabled === true);
+    }
+    get commentMaxLength() {
+        const max = this._signerData && this._signerData.commentMaxLength;
+        return max > 0 ? max : 500;
+    }
     get submitDisabled() {
         return !this.consentChecked;
     }
@@ -459,6 +469,7 @@ export default class DocGenFlowSigner extends LightningElement {
             this._signerData = signerData;
             this._consentText = signerData.consentText || CONSENT_DEFAULT;
             this._consentHash = signerData.consentHash || null;
+            this.signerComment = signerData.signerComment || '';
             this.signerName = signerData.signerName || '';
             this.roleName = signerData.roleName || '';
             this.documentTitle = signerData.documentTitle || 'Document';
@@ -1222,6 +1233,29 @@ export default class DocGenFlowSigner extends LightningElement {
         this.legacyName = e.target.value;
     }
 
+    handleComment(e) {
+        this.signerComment = e.target.value || '';
+    }
+
+    /**
+     * #776 — saves the optional signer comment after the consent check and before the
+     * signature save. Returns false (with the reason in the banner) when the server refuses;
+     * the box being off, or nothing to save, goes straight on.
+     */
+    async _commentSaved() {
+        if (!this.showComment) return true;
+        const comment = (this.signerComment || '').trim();
+        if (!comment && !this._signerData.signerComment) return true;
+        const res = await saveSignerComment({ token: this._token, comment });
+        if (res && res.success === true) {
+            this._signerData = { ...this._signerData, signerComment: comment };
+            return true;
+        }
+        this.state = 'ready';
+        this.bannerText = (res && res.message) || 'We could not save your comment. Please try again.';
+        return false;
+    }
+
     /**
      * #719 — just before saving, confirms the consent text on screen is still the one the
      * server resolves. If an admin changed it after this signer opened the document, shows
@@ -1247,6 +1281,7 @@ export default class DocGenFlowSigner extends LightningElement {
         this.bannerText = '';
         try {
             if (!(await this._consentStillCurrent())) return;
+            if (!(await this._commentSaved())) return;
             // Fail closed: without the certificate roster we cannot know whether this signer
             // completes the request, and a completing signer's PDF must carry the certificate page.
             const cert = await getSignatureCertificate({ token: this._token });
@@ -1295,6 +1330,7 @@ export default class DocGenFlowSigner extends LightningElement {
         this.bannerText = '';
         try {
             if (!(await this._consentStillCurrent())) return;
+            if (!(await this._commentSaved())) return;
             const res = await savePdfSignature({
                 token: this._token,
                 typedName: this.legacyName.trim(),

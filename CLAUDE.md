@@ -176,6 +176,7 @@ sf apex run --target-org <org> -f scripts/e2e-05-generate-bulk.apex
 sf apex run --target-org <org> -f scripts/e2e-06-signatures.apex
 sf apex run --target-org <org> -f scripts/e2e-06b-signature-lifecycle.apex
 sf apex run --target-org <org> -f scripts/e2e-06e-signer-inputs.apex
+sf apex run --target-org <org> -f scripts/e2e-06f-signer-comments.apex
 sf apex run --target-org <org> -f scripts/e2e-07-syntax1.apex
 sf apex run --target-org <org> -f scripts/e2e-07-syntax2.apex
 sf apex run --target-org <org> -f scripts/e2e-07-syntax3.apex

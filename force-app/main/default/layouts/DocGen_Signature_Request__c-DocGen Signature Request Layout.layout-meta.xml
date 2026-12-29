@@ -44,6 +44,10 @@
                 <behavior>Readonly</behavior>
                 <field>Expires_At__c</field>
             </layoutItems>
+            <layoutItems>
+                <behavior>Readonly</behavior>
+                <field>Signer_Comment_Enabled__c</field>
+            </layoutItems>
         </layoutColumns>
         <style>TwoColumnsLeftToRight</style>
     </layoutSections>

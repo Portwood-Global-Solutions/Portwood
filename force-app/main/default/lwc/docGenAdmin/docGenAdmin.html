@@ -4173,6 +4173,17 @@
                                                 class="slds-var-m-top_medium"
                                             ></lightning-input>
                                         </template>
+                                        <!-- #776 — per-template signer comment box -->
+                                        <lightning-input
+                                            type="toggle"
+                                            label="Signer Comment Box"
+                                            checked={editTemplateCommentEnabled}
+                                            onchange={handleCommentEnabledChange}
+                                            message-toggle-active="Signers can add a comment before signing"
+                                            message-toggle-inactive="Uses the organization comment setting"
+                                            field-level-help="Off by default. Turn this on to show an optional comment box (up to 500 characters) on this template's signing pages. When Allow Signer Comments is on in Signature Settings, every template shows the box anyway. The comment is saved on the signer and printed on the signing certificate."
+                                            class="slds-var-m-top_medium"
+                                        ></lightning-input>
                                         <!-- #719 — per-template consent text -->
                                         <lightning-textarea
                                             label="Signer Consent Text"
