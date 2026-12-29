@@ -639,4 +639,225 @@ private class DocGenBulkFlowActionTest {
             System.assertEquals('test', res.errorMessage, 'errorMessage should match assigned value');
         }
     }
+
+    // ─── #815: many requests in one transaction ──────────────────────────
+    // These measure submission only. Each rolls back its queued jobs, because a test
+    // cannot run this many batches.
+
+    private static DocGenBulkFlowAction.Request requestFor(Id templateId) {
+        DocGenBulkFlowAction.Request req = new DocGenBulkFlowAction.Request();
+        req.templateId = templateId;
+        req.queryCondition = 'Name = \'Test Account 1\'';
+        return req;
+    }
+
+    @IsTest
+    static void manyRequestsInOneCallShareQueriesAndDml() {
+        DocGen_Template__c template = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        template.API_Name__c = 'Bulk_Shared_Template';
+        Database.update(template, AccessLevel.SYSTEM_MODE);
+        List<DocGenBulkFlowAction.Request> requests = new List<DocGenBulkFlowAction.Request>();
+        for (Integer index = 0; index < 21; index++) {
+            DocGenBulkFlowAction.Request req = requestFor(Math.mod(index, 2) == 0 ? template.Id : null);
+            req.templateApiName = 'BULK_shared_template';
+            req.sortOrder = 'Name ASC';
+            requests.add(req);
+        }
+
+        Savepoint beforeSubmit = Database.setSavepoint();
+        Integer queries = Limits.getQueries();
+        Integer dml = Limits.getDmlStatements();
+        List<DocGenBulkFlowAction.Response> responses = DocGenBulkFlowAction.generateBulkDocuments(requests);
+        queries = Limits.getQueries() - queries;
+        dml = Limits.getDmlStatements() - dml;
+        Database.rollback(beforeSubmit);
+
+        System.assertEquals(21, responses.size(), 'One response per request');
+        Set<Id> jobIds = new Set<Id>();
+        for (DocGenBulkFlowAction.Response response : responses) {
+            System.assertEquals(true, response.success, 'Request failed: ' + response.errorMessage);
+            jobIds.add(response.jobId);
+        }
+        System.assertEquals(21, jobIds.size(), 'Each request should have its own job');
+        System.assertEquals(1, queries, 'Templates should be read once for the whole call');
+        System.assert(dml < 21, 'Jobs should be inserted together, used ' + dml);
+    }
+
+    // A Flow loop calls the action once per item, so nothing can be shared between calls.
+    @IsTest
+    static void aFlowLoopUsesOneQueryPerCall() {
+        Id templateId = [SELECT Id FROM DocGen_Template__c LIMIT 1].Id;
+        Savepoint beforeSubmit = Database.setSavepoint();
+        Integer queries = Limits.getQueries();
+        List<DocGenBulkFlowAction.Response> responses = new List<DocGenBulkFlowAction.Response>();
+        for (Integer index = 0; index < 21; index++) {
+            responses.addAll(
+                DocGenBulkFlowAction.generateBulkDocuments(
+                    new List<DocGenBulkFlowAction.Request>{ requestFor(templateId) }
+                )
+            );
+        }
+        queries = Limits.getQueries() - queries;
+        Database.rollback(beforeSubmit);
+
+        for (DocGenBulkFlowAction.Response response : responses) {
+            System.assertEquals(true, response.success, 'Call failed: ' + response.errorMessage);
+        }
+        System.assertEquals(21, queries, 'Each call should read its template once and nothing else');
+    }
+
+    @IsTest
+    static void badRequestsFailAloneAndTheGoodJobRuns() {
+        DocGen_Template__c template = [SELECT Id FROM DocGen_Template__c LIMIT 1];
+        DocGen_Template__c deleted = new DocGen_Template__c(
+            Name = 'Deleted Template',
+            Base_Object_API__c = 'Account',
+            Type__c = 'Word'
+        );
+        Database.insert(deleted, AccessLevel.SYSTEM_MODE);
+        Database.delete(deleted, AccessLevel.SYSTEM_MODE);
+        DocGenBulkFlowAction.Request unknownName = requestFor(null);
+        unknownName.templateApiName = 'No_Such_Template';
+        DocGenBulkFlowAction.Request badSort = requestFor(template.Id);
+        badSort.sortOrder = 'NoSuchField__c ASC';
+
+        Test.startTest();
+        List<DocGenBulkFlowAction.Response> responses = DocGenBulkFlowAction.generateBulkDocuments(
+            new List<DocGenBulkFlowAction.Request>{
+                unknownName,
+                requestFor(deleted.Id),
+                null,
+                requestFor(template.Id),
+                badSort
+            }
+        );
+        Test.stopTest();
+
+        System.assertEquals(5, responses.size(), 'One response per request, in order');
+        for (Integer index : new List<Integer>{ 0, 1, 2, 4 }) {
+            System.assertEquals(false, responses[index].success, 'Request ' + index + ' should fail');
+            System.assertNotEquals(null, responses[index].errorMessage, 'Request ' + index + ' needs a reason');
+            System.assertEquals(null, responses[index].jobId, 'Request ' + index + ' should have no job');
+        }
+        System.assert(responses[0].errorMessage.contains('No_Such_Template'), responses[0].errorMessage);
+        System.assert(responses[1].errorMessage.contains('Template not found'), responses[1].errorMessage);
+        System.assertEquals(true, responses[3].success, 'The valid request should start: ' + responses[3].errorMessage);
+        System.assertEquals(1, [SELECT COUNT() FROM DocGen_Job__c], 'Only the valid request creates a job');
+        DocGen_Job__c job = [SELECT Total_Records__c FROM DocGen_Job__c WHERE Id = :responses[3].jobId];
+        System.assertEquals(1, job.Total_Records__c, 'The batch should run the submitted condition');
+        System.assertEquals(
+            4,
+            [SELECT COUNT() FROM DocGen_Error_Log__c WHERE Context__c = 'DocGenBulkFlowAction'],
+            'Each failure should be logged'
+        );
+    }
+
+    // One log insert per failure would pass the 150-statement DML limit, which faults the Flow.
+    @IsTest
+    static void aFullSaveOfFailingRequestsStillReturnsErrors() {
+        List<DocGenBulkFlowAction.Request> requests = new List<DocGenBulkFlowAction.Request>();
+        for (Integer index = 0; index < 200; index++) {
+            DocGenBulkFlowAction.Request req = requestFor(null);
+            req.templateApiName = 'No_Such_Template';
+            requests.add(req);
+        }
+        Test.startTest();
+        List<DocGenBulkFlowAction.Response> responses = DocGenBulkFlowAction.generateBulkDocuments(requests);
+        System.assertEquals(1, Limits.getDmlStatements(), 'All failures should be logged in one statement');
+        Test.stopTest();
+        System.assertEquals(200, responses.size(), 'One response per request');
+        System.assertEquals(false, responses[199].success, 'The last request should report its failure');
+    }
+
+    @IsTest
+    static void aJobWhoseBatchCannotStartIsMarkedFailed() {
+        Id templateId = [SELECT Id FROM DocGen_Template__c LIMIT 1].Id;
+        DocGenBulkController.failBatchStartForTest = true;
+        DocGenBulkFlowAction.Response response = DocGenBulkFlowAction.generateBulkDocuments(
+            new List<DocGenBulkFlowAction.Request>{ requestFor(templateId) }
+        )[0];
+
+        System.assertEquals(false, response.success, 'The request should report the failure');
+        System.assert(response.errorMessage.contains('batch could not start'), response.errorMessage);
+        DocGen_Job__c job = [SELECT Status__c, Error_Log__c FROM DocGen_Job__c];
+        System.assertEquals('Failed', job.Status__c, 'The job must not stay Queued forever');
+        System.assert(job.Error_Log__c.contains('batch could not start'), job.Error_Log__c);
+    }
+
+    private static DocGen_Template__c browserTemplate(String name) {
+        return new DocGen_Template__c(
+            Name = name,
+            Base_Object_API__c = 'Account',
+            Type__c = 'HTML',
+            Output_Format__c = 'PDF',
+            Is_Active__c = true
+        );
+    }
+
+    @IsTest
+    static void manyBrowserMergeRequestsReturnErrorsInsteadOfFaulting() {
+        DocGen_Template__c template = browserTemplate('Browser Template');
+        Database.insert(template, AccessLevel.SYSTEM_MODE);
+        Integer queueLimit = Limits.getLimitQueueableJobs();
+        List<DocGenBulkFlowAction.Request> requests = new List<DocGenBulkFlowAction.Request>();
+        for (Integer index = 0; index < queueLimit + 5; index++) {
+            DocGenBulkFlowAction.Request req = requestFor(template.Id);
+            req.browserMerge = true;
+            requests.add(req);
+        }
+
+        Savepoint beforeSubmit = Database.setSavepoint();
+        Integer queries = Limits.getQueries();
+        List<DocGenBulkFlowAction.Response> responses = DocGenBulkFlowAction.generateBulkDocuments(requests);
+        queries = Limits.getQueries() - queries;
+        Integer jobs = [SELECT COUNT() FROM DocGen_Job__c];
+        Database.rollback(beforeSubmit);
+
+        System.assertEquals(3, queries, 'The template and access checks should run once for the whole call');
+        for (Integer index = 0; index < responses.size(); index++) {
+            DocGenBulkFlowAction.Response response = responses[index];
+            if (index < queueLimit) {
+                System.assertEquals(true, response.success, 'Request ' + index + ' failed: ' + response.errorMessage);
+                System.assertNotEquals(null, response.downloadUrl, 'Request ' + index + ' needs its link');
+            } else {
+                System.assertEquals(false, response.success, 'Request ' + index + ' is over the queue limit');
+                System.assert(response.errorMessage.contains('cannot start another'), response.errorMessage);
+            }
+        }
+        System.assertEquals(queueLimit, jobs, 'A refused request must not leave a Queued job behind');
+    }
+
+    // Access is checked for all templates together; one allowed template must not let another through.
+    @IsTest
+    static void browserMergeStillRefusesTemplatesTheUserMayNotUse() {
+        DocGen_Template__c allowed = browserTemplate('Allowed');
+        DocGen_Template__c restricted = browserTemplate('Restricted');
+        restricted.Required_Permission_Sets__c = 'No_Such_Permission_Set';
+        DocGen_Template__c inactive = browserTemplate('Inactive');
+        inactive.Is_Active__c = false;
+        Database.insert(new List<DocGen_Template__c>{ allowed, restricted, inactive }, AccessLevel.SYSTEM_MODE);
+        List<DocGenBulkFlowAction.Request> requests = new List<DocGenBulkFlowAction.Request>();
+        for (DocGen_Template__c template : new List<DocGen_Template__c>{ restricted, allowed, inactive }) {
+            DocGenBulkFlowAction.Request req = requestFor(template.Id);
+            req.browserMerge = true;
+            requests.add(req);
+        }
+
+        Savepoint beforeSubmit = Database.setSavepoint();
+        List<DocGenBulkFlowAction.Response> responses = DocGenBulkFlowAction.generateBulkDocuments(requests);
+        List<DocGen_Job__c> jobs = [SELECT Template__c FROM DocGen_Job__c];
+        Database.rollback(beforeSubmit);
+
+        System.assertEquals(false, responses[0].success, 'A missing permission set must refuse the template');
+        System.assertEquals('Select an active PDF template.', responses[0].errorMessage);
+        System.assertEquals(
+            true,
+            responses[1].success,
+            'The allowed template should start: ' + responses[1].errorMessage
+        );
+        System.assertEquals(false, responses[2].success, 'An inactive template must be refused');
+        System.assertEquals('Select an active PDF template.', responses[2].errorMessage);
+        System.assertEquals(1, jobs.size(), 'Only the allowed template gets a job');
+        System.assertEquals(allowed.Id, jobs[0].Template__c, 'Only the allowed template gets a job');
+    }
 }

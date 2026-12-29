@@ -1742,124 +1742,239 @@ public with sharing class DocGenBulkController {
         Boolean fromReport
     ) {
         try {
-            // #718 — an .html file can only be downloaded from the record page.
-            DocGenService.assertTemplateNotHtmlOutput(templateId);
-            Boolean isMergeOnly = (mergeOnly == true);
-            Boolean isMergeMode = (mergePdf == true) || isMergeOnly;
-            if (isMergeMode && isFillablePdfTemplate(templateId)) {
-                throw new DocGenException(
-                    'Fillable PDF templates can be generated in bulk as Individual Files. ' +
-                    'Turn off Merged PDF and Merge Only for this template.'
-                );
+            List<DocGen_Template__c> templates = submissionTemplates(new Set<Id>{ templateId }, new Set<String>());
+            if (templates.isEmpty()) {
+                throw new DocGenException('Template not found.');
             }
-            // Fail up front rather than per-record. generateHtmlForRecord throws for
-            // these too, but only once the batch is already running — which surfaces
-            // as N failed records on a job that should never have started.
-            String unmergeable = isMergeMode ? unmergeableTemplateType(templateId) : null;
-            if (unmergeable != null) {
-                throw new DocGenException(
-                    unmergeable +
-                        ' templates cannot be combined into a single PDF. ' +
-                        'Turn off Merged PDF and Merge Only to get one file per record.'
-                );
+            BulkSubmission submission = prepareSubmission(
+                templates[0],
+                condition,
+                jobLabel,
+                mergePdf,
+                batchSize,
+                mergeOnly,
+                sortOrder,
+                duplexPadding,
+                fromReport
+            );
+            startSubmissions(new List<BulkSubmission>{ submission });
+            if (submission.error != null) {
+                throw submission.error;
             }
+            return submission.job.Id;
+        } catch (Exception e) {
+            // Catchable by design — see the note above.
+            throw submissionError(e);
+        }
+    }
 
-            // Validate the sort clause HERE, where the caller still has somewhere to
-            // put the error. DocGenBatch.start() re-validates it, but a throw there
-            // aborts the batch after the job record already exists — the author sees
-            // a job that never leaves Processing instead of "Unknown sort field".
-            String safeSortOrder = String.isBlank(sortOrder)
-                ? null
-                : normalizeSortOrder(templateBaseObject(templateId), sortOrder);
+    public static DocGenException submissionError(Exception cause) {
+        return new DocGenException('Error starting bulk generation job. (' + cause.getMessage() + ')');
+    }
 
+    /** A checked bulk job that has not been inserted or started yet. */
+    public class BulkSubmission {
+        public DocGen_Job__c job;
+        /** Why the job did not start; null when it did. */
+        public Exception error;
+        private DocGen_Template__c template;
+        private Boolean mergeMode;
+        private Boolean mergeOnly;
+        private Integer batchSize;
+        private Boolean fromReport;
+    }
+
+    // Test-only: fail the way a full Apex flex queue does.
+    @TestVisible
+    private static Boolean failBatchStartForTest = false;
+
+    /**
+     * Reads, in one query, every template field the submit checks and DocGenBatch need.
+     * #815 — each check used to run its own query per request, so a Flow transaction
+     * with 21 requests hit the 100-query limit, which Apex cannot catch.
+     */
+    public static List<DocGen_Template__c> submissionTemplates(Set<Id> templateIds, Set<String> apiNames) {
+        Set<String> fields = new Set<String>{ 'Base_Object_API__c', 'Record_Filter__c', 'Output_Format__c', 'Type__c' };
+        if (!apiNames.isEmpty()) {
+            fields.add('API_Name__c');
+        }
+        DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, fields);
+        /* code-analyzer-suppress ApexFlsViolation */
+        return [
+            SELECT
+                Id,
+                API_Name__c,
+                Base_Object_API__c,
+                Record_Filter__c,
+                Output_Format__c,
+                Type__c,
+                Query_Config__c,
+                Is_Active__c,
+                Required_Permission_Sets__c
+            FROM DocGen_Template__c
+            WHERE Id IN :templateIds OR API_Name__c IN :apiNames
+            WITH SYSTEM_MODE
+        ];
+    }
+
+    /**
+     * Runs every submit check for one job, without SOQL or DML. Throws when the job must
+     * not start. The template must come from submissionTemplates().
+     */
+    public static BulkSubmission prepareSubmission(
+        DocGen_Template__c template,
+        String condition,
+        String jobLabel,
+        Boolean mergePdf,
+        Integer batchSize,
+        Boolean mergeOnly,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean fromReport
+    ) {
+        // #718 — an .html file can only be downloaded from the record page.
+        if (template.Output_Format__c == 'HTML') {
+            throw new DocGenException(DocGenService.HTML_OUTPUT_ONLY_MESSAGE);
+        }
+        Boolean isMergeOnly = (mergeOnly == true);
+        Boolean isMergeMode = (mergePdf == true) || isMergeOnly;
+        if (isMergeMode && template.Type__c == 'PDF') {
+            throw new DocGenException(
+                'Fillable PDF templates can be generated in bulk as Individual Files. ' +
+                'Turn off Merged PDF and Merge Only for this template.'
+            );
+        }
+        // PowerPoint and Excel have no DOCX→HTML conversion, and the merge path is
+        // HTML-based. Fail up front rather than per-record: generateHtmlForRecord throws
+        // for these too, but only once the batch is already running — which surfaces
+        // as N failed records on a job that should never have started.
+        if (isMergeMode && (template.Type__c == 'PowerPoint' || template.Type__c == 'Excel')) {
+            throw new DocGenException(
+                template.Type__c +
+                    ' templates cannot be combined into a single PDF. ' +
+                    'Turn off Merged PDF and Merge Only to get one file per record.'
+            );
+        }
+
+        // Validate the sort clause HERE, where the caller still has somewhere to
+        // put the error. DocGenBatch.start() re-validates it, but a throw there
+        // aborts the batch after the job record already exists — the author sees
+        // a job that never leaves Processing instead of "Unknown sort field".
+        String safeSortOrder = String.isBlank(sortOrder)
+            ? null
+            : normalizeSortOrder(template.Base_Object_API__c, sortOrder);
+
+        // #542/#600 — check the selection DocGenBatch.start() will run (job condition and
+        // the template's Record Filter together) here, so a filter it would reject fails
+        // at submit instead of leaving a job that never leaves Processing.
+        DocGenBulkCondition.combineRouted(template.Base_Object_API__c, condition, template.Record_Filter__c);
+
+        BulkSubmission submission = new BulkSubmission();
+        submission.template = template;
+        submission.mergeMode = isMergeMode;
+        submission.mergeOnly = isMergeOnly;
+        submission.fromReport = fromReport == true;
+        // User-configurable batch size (default 1, max 200)
+        submission.batchSize = (batchSize != null && batchSize >= 1 && batchSize <= 200) ? batchSize : 1;
+        submission.job = new DocGen_Job__c(
+            Template__c = template.Id,
+            Query_Condition__c = condition,
+            Status__c = 'Queued',
+            Merge_Only__c = isMergeOnly,
+            Sort_Order__c = safeSortOrder,
             // Duplex padding (#382) only applies to a Combined PDF; it is
             // meaningless on an Individual-Files job, so it's dropped there
             // rather than errored.
-            Boolean safeDuplex = isMergeMode && duplexPadding == true;
-
-            // #542/#600 — check the selection DocGenBatch.start() will run (job condition and
-            // the template's Record Filter together) here, so a filter it would reject fails
-            // at submit instead of leaving a job that never leaves Processing.
-            assertBulkSelectionValid(templateId, condition);
-
-            // 1. Create Job Record
-            DocGen_Job__c job = new DocGen_Job__c(
-                Template__c = templateId,
-                Query_Condition__c = condition,
-                Status__c = 'Queued',
-                Merge_Only__c = isMergeOnly,
-                Sort_Order__c = safeSortOrder,
-                Duplex_Padding__c = safeDuplex
-            );
-            if (String.isNotBlank(jobLabel)) {
-                job.Label__c = jobLabel;
+            Duplex_Padding__c = isMergeMode && duplexPadding == true
+        );
+        if (String.isNotBlank(jobLabel)) {
+            submission.job.Label__c = jobLabel;
+        }
+        // v2.0.1 — per-field FLS enforcement (the "FLS Create" finding category
+        // from the v1.56 Checkmarx review). DocGenFlsGuard.assertCreateable
+        // calls Schema.SObjectField.getDescribe().isCreateable() on every
+        // field the DML writes; throws DocGenException with the offending
+        // field name before any DML is attempted. SYSTEM_MODE on the DML
+        // sidesteps the package-build @TestSetup FLS-propagation issue
+        // documented in DocGenFlsGuard.cls.
+        DocGenFlsGuard.assertCreateable(
+            submission.job,
+            new Set<String>{
+                'Template__c',
+                'Query_Condition__c',
+                'Status__c',
+                'Merge_Only__c',
+                'Label__c',
+                'Sort_Order__c',
+                'Duplex_Padding__c'
             }
-            // v2.0.1 — per-field FLS enforcement (the "FLS Create" finding category
-            // from the v1.56 Checkmarx review). DocGenFlsGuard.assertCreateable
-            // calls Schema.SObjectField.getDescribe().isCreateable() on every
-            // field the DML writes; throws DocGenException with the offending
-            // field name before any DML is attempted. SYSTEM_MODE on the DML
-            // sidesteps the package-build @TestSetup FLS-propagation issue
-            // documented in DocGenFlsGuard.cls.
-            DocGenFlsGuard.assertCreateable(
-                job,
-                new Set<String>{
-                    'Template__c',
-                    'Query_Condition__c',
-                    'Status__c',
-                    'Merge_Only__c',
-                    'Label__c',
-                    'Sort_Order__c',
-                    'Duplex_Padding__c'
-                }
-            );
+        );
+        return submission;
+    }
+
+    /**
+     * Inserts the prepared jobs with one DML statement and starts a batch for each.
+     * Never throws a catchable exception: a job that could not start has its error set,
+     * and the others still run.
+     */
+    public static void startSubmissions(List<BulkSubmission> submissions) {
+        if (submissions.isEmpty()) {
+            return;
+        }
+        List<DocGen_Job__c> jobs = new List<DocGen_Job__c>();
+        for (BulkSubmission submission : submissions) {
+            jobs.add(submission.job);
+        }
+        List<Database.SaveResult> results;
+        try {
             /* code-analyzer-suppress ApexFlsViolation */
-            Database.insert(job, AccessLevel.SYSTEM_MODE);
-
-            // 2. Run Batch — user-configurable batch size (default 1, max 200)
-            Integer size = (batchSize != null && batchSize >= 1 && batchSize <= 200) ? batchSize : 1;
-            DocGenBatch batch = new DocGenBatch(job.Id, isMergeMode, isMergeOnly);
-            if (fromReport && isMergeOnly) {
-                batch.setReportMergeBatchSize(size);
-            }
-            Database.executeBatch(batch, size);
-
-            return job.Id;
+            results = Database.insert(jobs, false, AccessLevel.SYSTEM_MODE);
         } catch (Exception e) {
-            // Catchable by design — see the note above.
-            throw new DocGenException('Error starting bulk generation job. (' + e.getMessage() + ')');
+            for (BulkSubmission submission : submissions) {
+                submission.error = e;
+            }
+            return;
+        }
+
+        List<DocGen_Job__c> notStarted = new List<DocGen_Job__c>();
+        for (Integer index = 0; index < submissions.size(); index++) {
+            BulkSubmission submission = submissions[index];
+            if (!results[index].isSuccess()) {
+                submission.error = new DocGenException(results[index].getErrors()[0].getMessage());
+                continue;
+            }
+            try {
+                if (Test.isRunningTest() && failBatchStartForTest) {
+                    throw new DocGenException('Test: batch could not start');
+                }
+                DocGenBatch batch = new DocGenBatch(
+                    submission.job,
+                    submission.template,
+                    submission.mergeMode,
+                    submission.mergeOnly
+                );
+                if (submission.fromReport && submission.mergeOnly) {
+                    batch.setReportMergeBatchSize(submission.batchSize);
+                }
+                Database.executeBatch(batch, submission.batchSize);
+            } catch (Exception e) {
+                // For example, Salesforce holds a limited number of waiting batch jobs.
+                // Without this the job would show Queued forever.
+                submission.error = e;
+                notStarted.add(
+                    new DocGen_Job__c(Id = submission.job.Id, Status__c = 'Failed', Error_Log__c = e.getMessage())
+                );
+            }
+        }
+        if (!notStarted.isEmpty()) {
+            /* code-analyzer-suppress ApexFlsViolation */
+            Database.update(notStarted, false, AccessLevel.SYSTEM_MODE);
         }
     }
 
     /**
-     * The SObject a template runs against — the schema a sort clause is validated
-     * against and Flow uses to combine a condition with explicit record IDs.
+     * The SObject a template runs against, used to check a saved report's records.
      */
-    private static void assertBulkSelectionValid(Id templateId, String condition) {
-        if (templateId == null) {
-            return;
-        }
-        DocGenFlsGuard.assertAccessible(
-            DocGen_Template__c.sObjectType,
-            new Set<String>{ 'Base_Object_API__c', 'Record_Filter__c' }
-        );
-        /* code-analyzer-suppress ApexFlsViolation */
-        List<DocGen_Template__c> templates = [
-            SELECT Base_Object_API__c, Record_Filter__c
-            FROM DocGen_Template__c
-            WHERE Id = :templateId
-            WITH SYSTEM_MODE
-            LIMIT 1
-        ];
-        if (!templates.isEmpty()) {
-            DocGenBulkCondition.combineRouted(
-                templates[0].Base_Object_API__c,
-                condition,
-                templates[0].Record_Filter__c
-            );
-        }
-    }
-
     public static String templateBaseObject(Id templateId) {
         if (templateId == null) {
             return null;
@@ -1877,52 +1992,6 @@ public with sharing class DocGenBulkController {
             throw new DocGenException('Template not found.');
         }
         return templates[0].Base_Object_API__c;
-    }
-
-    private static Boolean isFillablePdfTemplate(Id templateId) {
-        if (templateId == null) {
-            return false;
-        }
-        DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Type__c' });
-        /* code-analyzer-suppress ApexFlsViolation */
-        List<DocGen_Template__c> templates = [
-            SELECT Type__c
-            FROM DocGen_Template__c
-            WHERE Id = :templateId
-            WITH SYSTEM_MODE
-            LIMIT 1
-        ];
-        return !templates.isEmpty() && templates[0].Type__c == 'PDF';
-    }
-
-    /**
-     * Template types that cannot be combined into a single PDF, because they have no
-     * DOCX→HTML conversion and the merge path is HTML-based. Returns the type name so
-     * callers can name it in the error, or null when the template is mergeable.
-     *
-     * Without this, a PPTX/XLSX combined-PDF job produced a PDF of blank pages and
-     * reported success — the merge path never ran the output-format validation that
-     * the individual-file path does.
-     */
-    @TestVisible
-    private static String unmergeableTemplateType(Id templateId) {
-        if (templateId == null) {
-            return null;
-        }
-        DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Type__c' });
-        /* code-analyzer-suppress ApexFlsViolation */
-        List<DocGen_Template__c> templates = [
-            SELECT Type__c
-            FROM DocGen_Template__c
-            WHERE Id = :templateId
-            WITH SYSTEM_MODE
-            LIMIT 1
-        ];
-        if (templates.isEmpty()) {
-            return null;
-        }
-        String t = templates[0].Type__c;
-        return (t == 'PowerPoint' || t == 'Excel') ? t : null;
     }
 
     /**

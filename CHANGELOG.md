@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+A Flow that starts bulk documents for many records at once no longer stops the records from saving. When more than 20 records were saved together, such as in a Data Loader import, the **Generate Bulk Documents** action could fail with `Too many SOQL queries: 101`, and none of those records were saved. No Flow changes are needed.
+
+- **Generate Bulk Documents** handles more than 20 requests in one transaction, and a request that cannot start returns its own error instead of failing the others. [Issue #815](https://github.com/Portwood-Global-Solutions/Portwood/issues/815)
+
+### Fixed
+
+- **More than 20 bulk requests in one transaction (#815).** The Flow action read the same template several times for every request, so the 21st request in the default Combined PDF mode passed Salesforce's limit of 100 queries. Apex cannot catch that error, so the Flow, the record save and the requests that had already succeeded all failed. The action now reads the templates once per call and creates the jobs together: 21 requests in one call use 1 query instead of more than 100, and a Flow loop uses 1 query per call instead of 5.
+- **Merge in Browser from Flow (#815).** This option had the same failure from the 34th request. Its template and access checks now run once per call, with the same rules about who may use a template. One transaction can start up to 50 of these jobs, which is Salesforce's limit. Any further requests return `Success = false` with an error message and leave no job behind.
+- **Jobs that cannot start (#815).** If Salesforce refuses to start the batch for a request made from Flow, its job is now marked **Failed** with the reason. It used to stay **Queued**. Failure logs for one call are written together, so many failing requests can no longer stop the Flow either.
+
+### Added
+
+- Apex tests in `DocGenBulkFlowActionTest` for many requests in one call, one request per call in a loop, invalid requests mixed with valid ones, 200 failing requests, a batch that cannot start, and the Merge in Browser limit and access checks.
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage

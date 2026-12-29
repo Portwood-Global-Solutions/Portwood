@@ -70,9 +70,26 @@ public with sharing class DocGenBrowserPdf {
         Boolean duplexPadding,
         Boolean keepIndividualFiles
     ) {
-        if (templateId == null) {
-            throw new DocGenException('Select an active PDF template.');
-        }
+        List<DocGen_Template__c> templates = templateId == null
+            ? new List<DocGen_Template__c>()
+            : DocGenBulkController.submissionTemplates(new Set<Id>{ templateId }, new Set<String>());
+        return submitForTemplate(
+            selectableTemplates(templates).get(templateId),
+            condition,
+            jobLabel,
+            batchSize,
+            sortOrder,
+            duplexPadding,
+            keepIndividualFiles
+        );
+    }
+
+    /**
+     * The given templates that are active and that the running user may use. Checks them all
+     * with the same number of queries as one (#815).
+     * @param templates Rows from DocGenBulkController.submissionTemplates()
+     */
+    public static Map<Id, DocGen_Template__c> selectableTemplates(List<DocGen_Template__c> templates) {
         DocGenFlsGuard.assertAccessible(
             DocGen_Template__c.sObjectType,
             new Set<String>{
@@ -84,28 +101,33 @@ public with sharing class DocGenBrowserPdf {
                 'Required_Permission_Sets__c'
             }
         );
-        /* code-analyzer-suppress ApexFlsViolation */
-        List<DocGen_Template__c> templates = [
-            SELECT
-                Id,
-                Is_Active__c,
-                Base_Object_API__c,
-                Record_Filter__c,
-                Type__c,
-                Output_Format__c,
-                Required_Permission_Sets__c
-            FROM DocGen_Template__c
-            WHERE Id = :templateId
-            WITH SYSTEM_MODE
-        ];
-        if (
-            templates.isEmpty() ||
-            !templates[0].Is_Active__c ||
-            DocGenController.filterTemplatesForSender(templates, null).isEmpty()
-        ) {
+        List<DocGen_Template__c> active = new List<DocGen_Template__c>();
+        for (DocGen_Template__c template : templates) {
+            if (template.Is_Active__c) {
+                active.add(template);
+            }
+        }
+        return new Map<Id, DocGen_Template__c>(DocGenController.filterTemplatesForSender(active, null));
+    }
+
+    /**
+     * Starts one job without SOQL.
+     * @param template A row from selectableTemplates(), or null when the template is not in it
+     */
+    public static Id submitForTemplate(
+        DocGen_Template__c template,
+        String condition,
+        String jobLabel,
+        Integer batchSize,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean keepIndividualFiles
+    ) {
+        if (template == null) {
             throw new DocGenException('Select an active PDF template.');
         }
-        DocGen_Template__c template = templates[0];
+        // Before the insert, so a refused request leaves no job behind showing Queued.
+        DocGenBrowserPdfPlanner.assertCanEnqueue();
         Boolean isWord = isWordOutput(template);
         Boolean isPdf = template.Output_Format__c == 'PDF' && PDF_TEMPLATE_TYPES.contains(template.Type__c);
         if (!isPdf && !isWord) {
@@ -125,7 +147,7 @@ public with sharing class DocGenBrowserPdf {
         }
 
         DocGen_Job__c job = new DocGen_Job__c(
-            Template__c = templateId,
+            Template__c = template.Id,
             Query_Condition__c = condition,
             Label__c = jobLabel,
             Sort_Order__c = safeSort,

@@ -150,6 +150,26 @@ public with sharing class DocGenBatch implements Database.Batchable<SObject>, Da
     }
 
     /**
+     * Same setup from a job and template the caller already holds, without a query (#815).
+     * Submitting many jobs in one transaction would otherwise re-read each job it just inserted.
+     * @param job The inserted job, with its condition, sort order and duplex flag set
+     * @param template The job's template, with Base_Object_API__c and Query_Config__c loaded
+     * @param mergeMode Whether to merge all outputs into a single PDF
+     * @param mergeOnly Whether to only generate merged PDF without individual files
+     */
+    public DocGenBatch(DocGen_Job__c job, DocGen_Template__c template, Boolean mergeMode, Boolean mergeOnly) {
+        this.jobId = job.Id;
+        this.mergeMode = mergeMode || (mergeOnly == true);
+        this.mergeOnly = (mergeOnly == true);
+        this.templateId = template.Id;
+        this.baseObject = template.Base_Object_API__c;
+        this.condition = job.Query_Condition__c;
+        this.queryConfig = template.Query_Config__c;
+        this.sortOrder = job.Sort_Order__c;
+        this.duplexPadding = job.Duplex_Padding__c == true;
+    }
+
+    /**
      * Initializes the batch job: sets status, counts records, builds data cache, and returns query locator.
      * @param bc The batch context provided by the platform
      * @return QueryLocator for the records to process
