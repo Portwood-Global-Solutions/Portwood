@@ -857,6 +857,20 @@ export function protectTableMergeTags(html) {
 }
 
 /**
+ * Markup to write into a Designer header or footer band (#481).
+ *
+ * The bands are filled with innerHTML, like the body canvas, so a loop or
+ * condition between table rows or cells needs the same protection. Without it
+ * the browser moves the tag above the table as soon as the band is filled, and
+ * the next preview or save stores the moved tag: the rows stop repeating and
+ * the condition stops applying. An empty band gets an empty paragraph so the
+ * caret has somewhere to go.
+ */
+export function chromeBandMarkup(stored) {
+    return protectTableMergeTags(stored) || '<p><br/></p>';
+}
+
+/**
  * Prepare template HTML for INLINE rendering inside the admin UI.
  *
  * Lightning Web Security blocks iframe srcdoc/document.write, so the preview

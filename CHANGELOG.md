@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Repeating rows and conditional cells in a running header or footer survive the HTML designer (#481).**
+  A loop or condition tag between table rows or cells in a template's header or footer, such
+  as `{#Contacts}` before a `<tr>` or `{#IF …}` between two `<td>` cells, was moved above the
+  table as soon as the template opened in the designer. Preview and **Save as New Version**
+  then stored the moved tags, so the PDF printed the header table with none of its rows, or a
+  conditional cell on every document, with no error. The designer now keeps these tags in
+  place in the header and footer, as v3.66 already did for the page body (PR #566): they are
+  stored as HTML comments such as `<!--{#Contacts}-->`, which the merge still reads, and are
+  hidden in the visual view. A header or footer that was saved while broken keeps its moved
+  tags: open **Source**, move them back between the rows or cells, and save again. The slow
+  PDF preview for image-heavy documents, also reported in #481, is not part of this fix.
+  [Issue #481](https://github.com/Portwood-Global-Solutions/Portwood/issues/481)
+
 ## v3.68.0 — Large-document reliability and typed-name signing
 
 Released 2026-12-19 · `04tVx000001HlefIAC` (build 3.68.0-1) · ancestor 3.67.0-1 · 82% package coverage

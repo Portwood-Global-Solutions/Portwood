@@ -1422,6 +1422,8 @@ Use the template's **Header HTML** and **Footer HTML** fields or the designer's 
 
 Leave enough margin for the content. An oversized logo can collide with the document even when the logo itself looks fine.
 
+A header or footer table can repeat a row for each related record, such as `{#Contacts}<tr><td>{FirstName} {LastName}</td></tr>{/Contacts}`, or show a cell only when a condition is true. The HTML designer keeps these tags between the rows and cells, as it does in the page body. In **Source** they appear as comments such as `<!--{#Contacts}-->`, which the merge still reads. If a header or footer table prints without its rows, open **Source** and check for loop or condition tags above the table. Move them back between the rows or cells, then save.
+
 #### Number the pages
 
 Use the supported header/footer tags:
