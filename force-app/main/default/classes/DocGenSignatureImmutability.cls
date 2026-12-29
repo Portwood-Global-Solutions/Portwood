@@ -7,6 +7,7 @@ public without sharing class DocGenSignatureImmutability {
     private static final String SNAPSHOT_LOCK_MESSAGE = 'Snapshot Hash cannot be changed after the signature request is finalized.';
     private static final String FROZEN_DOC_LOCK_MESSAGE = 'Frozen Document CV Id cannot be changed after the signature request is finalized.';
     private static final String SIGNED_STATUS_LOCK_MESSAGE = 'Signature request status cannot be changed after it is Signed.';
+    private static final String MARKUP_DOC_LOCK_MESSAGE = 'Protected Markup Content Document Id cannot be changed after it is set.';
     private static Boolean internalHashFinalization = false;
 
     public static List<Database.SaveResult> updateFinalAuditHashes(List<DocGen_Signature_Audit__c> audits) {
@@ -86,6 +87,14 @@ public without sharing class DocGenSignatureImmutability {
                 !clearedByFinalizingUpdate
             ) {
                 req.addError(FROZEN_DOC_LOCK_MESSAGE);
+            }
+            // #780 — the declined-markup file stays protected: once set, the reference that
+            // protects it cannot be cleared or pointed at another file.
+            if (
+                String.isNotBlank(oldReq.Protected_Markup_Content_Document_Id__c) &&
+                req.Protected_Markup_Content_Document_Id__c != oldReq.Protected_Markup_Content_Document_Id__c
+            ) {
+                req.addError(MARKUP_DOC_LOCK_MESSAGE);
             }
         }
     }
@@ -204,11 +213,16 @@ public without sharing class DocGenSignatureImmutability {
         for (Id docId : docIds) {
             docIdStrings.add(String.valueOf(docId));
         }
+        // #780 — also the markup PDF saved when a signer declined with drawing marks.
         for (DocGen_Signature_Request__c req : [
-            SELECT Protected_Signed_Content_Document_Id__c, Original_Content_Document_Id__c
+            SELECT
+                Protected_Signed_Content_Document_Id__c,
+                Original_Content_Document_Id__c,
+                Protected_Markup_Content_Document_Id__c
             FROM DocGen_Signature_Request__c
             WHERE
                 Protected_Signed_Content_Document_Id__c IN :docIdStrings
+                OR Protected_Markup_Content_Document_Id__c IN :docIdStrings
                 OR (Original_Content_Document_Id__c IN :docIdStrings
                 AND Status__c != 'Draft')
             WITH SYSTEM_MODE
@@ -217,6 +231,8 @@ public without sharing class DocGenSignatureImmutability {
                 protectedDocIds.add((Id) req.Protected_Signed_Content_Document_Id__c);
             if (String.isNotBlank(req.Original_Content_Document_Id__c))
                 protectedDocIds.add((Id) req.Original_Content_Document_Id__c);
+            if (String.isNotBlank(req.Protected_Markup_Content_Document_Id__c))
+                protectedDocIds.add((Id) req.Protected_Markup_Content_Document_Id__c);
         }
         return protectedDocIds;
     }

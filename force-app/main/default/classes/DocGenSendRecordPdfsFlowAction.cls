@@ -88,6 +88,12 @@ global with sharing class DocGenSendRecordPdfsFlowAction { // NOPMD AvoidGlobalM
             description='Optional. Signing links expire this many days after sending (1-365). Leave blank to use the org default from Portwood Settings.'
         )
         global Integer expirationDays;
+
+        @InvocableVariable(
+            label='Allow Drawing Tools'
+            description='Optional. TRUE lets signers mark up the document (pen, box, circle, arrow, line, text, highlight, stamps) before signing or declining. Leave blank or FALSE for no drawing tools on this request (they still show when Allow Signer Drawing Tools is on in Signature Settings, or the template of the request turns them on).'
+        )
+        global Boolean allowDrawingTools;
     }
 
     global class Result {
@@ -236,7 +242,9 @@ global with sharing class DocGenSendRecordPdfsFlowAction { // NOPMD AvoidGlobalM
                 Signing_Order__c = 'Sequential',
                 PDF_Internal_Preview__c = false,
                 Expires_At__c = DocGenSignatureExpiry.computeExpiry(req.expirationDays),
-                Snapshot_Taken_At__c = System.now()
+                Snapshot_Taken_At__c = System.now(),
+                // #780 — signer drawing tools for this request (the org switch also turns them on).
+                Signer_Drawing_Enabled__c = req.allowDrawingTools == true
             );
             DocGenFlsGuard.assertUpdateable(
                 sent,
@@ -246,7 +254,8 @@ global with sharing class DocGenSendRecordPdfsFlowAction { // NOPMD AvoidGlobalM
                     'Signing_Order__c',
                     'PDF_Internal_Preview__c',
                     'Expires_At__c',
-                    'Snapshot_Taken_At__c'
+                    'Snapshot_Taken_At__c',
+                    'Signer_Drawing_Enabled__c'
                 }
             );
             Database.update(sent, AccessLevel.SYSTEM_MODE);

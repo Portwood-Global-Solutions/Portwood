@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Signer_Drawing_Enabled__c</fullName>
+    <defaultValue>false</defaultValue>
+    <description
+    >Turns on signer drawing tools for this request (#780). Set at send time by Prepare PDF (Allow drawing tools) or the Send Record PDFs for Signature Flow action (Allow Drawing Tools). Drawing also shows when the org-wide switch Signature_Allow_Drawing__c on DocGen_Settings__c is on, or the request's template turns it on (Signer_Drawing_Enabled__c).</description>
+    <externalId>false</externalId>
+    <label>Signer Drawing Tools</label>
+    <type>Checkbox</type>
+</CustomField>

@@ -4159,6 +4159,17 @@
                                             field-level-help="Require typed signatures and initials for this template and hide the drawing pad. The organization setting applies even when this toggle is off."
                                             class="slds-var-m-top_medium"
                                         ></lightning-input>
+                                        <!-- #780 — per-template signer drawing tools -->
+                                        <lightning-input
+                                            type="toggle"
+                                            label="Signer Drawing Tools"
+                                            checked={editTemplateDrawingEnabled}
+                                            onchange={handleDrawingEnabledChange}
+                                            message-toggle-active="Signers can mark up this document"
+                                            message-toggle-inactive="No drawing tools on this template"
+                                            field-level-help="Off by default. Turn this on to let signers mark up this template's documents before they sign or decline: pen, box, circle, arrow, line, text, highlight and stamps. Use it to turn drawing on for this template only while Allow Signer Drawing Tools is off in Signature Settings; when that is on, every template shows drawing tools. Marks are drawn into the signed PDF and listed on the certificate."
+                                            class="slds-var-m-top_medium"
+                                        ></lightning-input>
                                         <!-- #367 — hidden entirely once the org-wide switch already hides
                                              Decline everywhere, since this toggle would then be a no-op. -->
                                         <template if:false={orgHideDecline}>

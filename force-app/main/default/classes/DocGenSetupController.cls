@@ -55,7 +55,33 @@ public with sharing class DocGenSetupController {
         // needs no reliance on a custom-setting defaultValue.
         result.put('Signature_Hide_Decline__c', s != null && s.Signature_Hide_Decline__c == true);
         result.put('Signature_Type_Only__c', s != null && s.Signature_Type_Only__c == true);
+        // #780 — "Allow Signer Drawing Tools" org-wide master switch, off by default.
+        result.put('Signature_Allow_Drawing__c', s != null && s.Signature_Allow_Drawing__c == true);
         return result;
+    }
+
+    /**
+     * #780 — saves the org-wide "Allow Signer Drawing Tools" master switch. Resolved live
+     * on every signing-page load (DocGenSignatureController.validateToken), like Decline.
+     * Unchecked (the default) hides drawing tools everywhere. Checked shows them on
+     * signing pages whose template or request turns them on.
+     * @param allowDrawing true lets templates and requests turn drawing tools on; false (the default) hides them everywhere.
+     */
+    @AuraEnabled
+    public static void saveDrawingSettings(Boolean allowDrawing) {
+        if (
+            !FeatureManagement.checkPermission('DocGen_Admin_Access') &&
+            !Schema.sObjectType.DocGen_Settings__c.isUpdateable()
+        ) {
+            throw DocGenService.ahe('Insufficient privileges to modify Portwood settings.');
+        }
+        DocGen_Settings__c settings = DocGen_Settings__c.getOrgDefaults();
+        settings.Signature_Allow_Drawing__c = (allowDrawing == true);
+        Set<String> drawingFields = new Set<String>{ 'Signature_Allow_Drawing__c' };
+        DocGenFlsGuard.assertCreateable(settings, drawingFields);
+        DocGenFlsGuard.assertUpdateable(settings, drawingFields);
+        /* code-analyzer-suppress ApexFlsViolation */
+        Database.upsert(settings, AccessLevel.SYSTEM_MODE);
     }
 
     /** Saves the org-wide typed-signature restriction. Unchecked preserves Draw or Type. */

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Signer_Drawing_Enabled__c</fullName>
+    <defaultValue>false</defaultValue>
+    <description
+    >Per-template "Signer Drawing Tools" switch (#780). Unchecked (the default) - this template's signing pages show no drawing tools. Checked - signers can mark up the document (pen, box, circle, arrow, line, text, highlight, stamp) before signing or declining. Use it to turn drawing on for this template only while the org-wide switch (Signature_Allow_Drawing__c on DocGen_Settings__c) is off; when that switch is on, every template shows drawing tools. Marks are drawn into the signed PDF and listed on the certificate.</description>
+    <externalId>false</externalId>
+    <label>Signer Drawing Tools</label>
+    <type>Checkbox</type>
+</CustomField>

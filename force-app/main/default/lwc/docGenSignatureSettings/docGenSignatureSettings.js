@@ -8,6 +8,7 @@ import saveReminderSettings from '@salesforce/apex/DocGenSetupController.saveRem
 import saveVerificationSettings from '@salesforce/apex/DocGenSetupController.saveVerificationSettings';
 import saveDeclineSettings from '@salesforce/apex/DocGenSetupController.saveDeclineSettings';
 import saveSignatureInputSettings from '@salesforce/apex/DocGenSetupController.saveSignatureInputSettings';
+import saveDrawingSettings from '@salesforce/apex/DocGenSetupController.saveDrawingSettings';
 import getConsentSettings from '@salesforce/apex/DocGenSetupController.getConsentSettings';
 import saveConsentDefault from '@salesforce/apex/DocGenSetupController.saveConsentDefault';
 
@@ -40,6 +41,8 @@ export default class DocGenSignatureSettings extends LightningElement {
     // #367 — org-wide "Hide Decline Button" switch, unchecked by default (Decline shown).
     @track hideDecline = false;
     @track typeOnly = false;
+    // #780 — org-wide "Allow Signer Drawing Tools" master switch, off by default.
+    @track allowDrawing = false;
 
     // #719 — org-wide consent text (a custom metadata record; blank = built-in sentence)
     @track consentText = '';
@@ -99,6 +102,7 @@ export default class DocGenSignatureSettings extends LightningElement {
             this.prefillEmail = data.Signature_Prefill_Signer_Email__c === true;
             this.hideDecline = data.Signature_Hide_Decline__c === true;
             this.typeOnly = data.Signature_Type_Only__c === true;
+            this.allowDrawing = data.Signature_Allow_Drawing__c === true;
         } catch (_err) {
             // Settings not yet created — use defaults
         }
@@ -151,6 +155,9 @@ export default class DocGenSignatureSettings extends LightningElement {
     }
     handleHideDeclineChange(e) {
         this.hideDecline = e.target.checked;
+    }
+    handleAllowDrawingChange(e) {
+        this.allowDrawing = e.target.checked;
     }
 
     handleRefreshChecks() {
@@ -215,6 +222,7 @@ export default class DocGenSignatureSettings extends LightningElement {
             // CxSAST: CSRF protection handled by Salesforce Aura/LWC framework
             await saveDeclineSettings({ hideDecline: this.hideDecline });
             await saveSignatureInputSettings({ typeOnly: this.typeOnly });
+            await saveDrawingSettings({ allowDrawing: this.allowDrawing });
             // #719 — a Metadata API deploy, so only when the text actually changed.
             const consent = (this.consentText || '').trim();
             let consentNote = '';

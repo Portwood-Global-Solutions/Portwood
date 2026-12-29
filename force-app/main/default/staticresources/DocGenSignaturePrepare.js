@@ -15,7 +15,7 @@
         documentId: null, title: '', recipients: [{ key: 'recipient-1', name: '', email: '' }],
         fields: [], pages: [], page: 1, owner: 'recipient-1', tool: null, selected: null,
         expirationDays: 30, requireVerification: null, prefill: true, subject: '', message: '',
-        delivery: 'preview', brandId: '', dirty: false, combine: [], sources: []
+        delivery: 'preview', brandId: '', dirty: false, combine: [], sources: [], allowDrawing: false
     };
     var MAX_PDF_BYTES = 2097152, MAX_COMBINED = 10;
     var context = { files: [], drafts: [] }, pdf, pdfjs, viewport, pageModel, renderTask, renderSequence = 0;
@@ -47,7 +47,7 @@
         return { version: 1, documentId: state.documentId, title: state.title, recipients: state.recipients,
             fields: state.fields, pages: state.pages, expirationDays: Number(state.expirationDays),
             requireVerification: state.requireVerification, prefill: state.prefill, subject: state.subject,
-            message: state.message, delivery: state.delivery, brandId: state.brandId };
+            message: state.message, delivery: state.delivery, brandId: state.brandId, allowDrawing: state.allowDrawing === true };
     }
     function namespaceValue(row, name) { return row[name] == null ? row['portwoodglobal__' + name] : row[name]; }
     function missingSignatures() {
@@ -201,6 +201,9 @@
         if (context.publicSite) html += '<option value="links" ' + (state.delivery === 'links' ? 'selected' : '') + '>Create public signing links</option>';
         if (context.canEmail) html += '<option value="email" ' + (state.delivery === 'email' ? 'selected' : '') + '>Email invitations</option>';
         html += '</select>';
+        // #780 — offered only while Allow Signer Drawing Tools is on in Signature Settings.
+        if (context.drawingAllowed) html += '<p class="small">Drawing tools: on for every request (Allow Signer Drawing Tools in Signature Settings).</p>';
+        else html += '<label class="combine-option"><input id="allowDrawing" type="checkbox" ' + (state.allowDrawing ? 'checked' : '') + ' /><span>Allow drawing tools</span></label><p class="small">Signers can mark up the document (pen, box, arrow, text, stamps) before signing or declining. Marks are drawn into the signed PDF.</p>';
         if (!context.publicSite) html += '<div class="notice">A public signing site is not configured. Preview links work for signed-in Salesforce users. Configure the signing site in Signature Settings before sending to external recipients.</div>';
         if (state.delivery === 'email') html += '<label for="subject">Email subject</label><input id="subject" data-setting="subject" maxlength="255" value="' + escapeHtml(state.subject) + '" /><label for="message">Message</label><textarea id="message" data-setting="message" maxlength="2000" rows="3">' + escapeHtml(state.message) + '</textarea>';
         return html;
@@ -231,9 +234,10 @@
         state.draftId = result.draftId; state.revision = Number(result.revision); state.documentId = result.documentId;
         state.sources = result.sources || [];
         state.brandId = '';
+        state.allowDrawing = false;
         if (result.config) {
             var restored = JSON.parse(result.config);
-            ['title', 'brandId', 'recipients', 'fields', 'expirationDays', 'requireVerification', 'prefill', 'subject', 'message', 'delivery'].forEach(function (key) { if (restored[key] !== undefined) state[key] = restored[key]; });
+            ['title', 'brandId', 'recipients', 'fields', 'expirationDays', 'requireVerification', 'prefill', 'subject', 'message', 'delivery', 'allowDrawing'].forEach(function (key) { if (restored[key] !== undefined) state[key] = restored[key]; });
         } else { state.title = result.title; state.fields = []; state.brandId = ''; }
         state.pages = geometry; state.page = 1; state.selected = null; state.tool = null; state.dirty = false;
         state.owner = state.recipients[0].key;
@@ -388,6 +392,7 @@
         ['width', 'height'].forEach(function (axis) { var input = $('field-' + axis); if (input) input.oninput = function () { var field = selectedField(), rect = screenRect(field); rect[axis] = Number(input.value); assignScreenRect(field, rect); renderFields(); changed(); }; });
         document.querySelectorAll('[data-setting]').forEach(function (input) { input.oninput = function () { state[input.dataset.setting] = input.value; changed(); }; });
         if ($('verification')) $('verification').onchange = function (event) { state.requireVerification = event.target.value === 'inherit' ? null : event.target.value === 'yes'; changed(); };
+        if ($('allowDrawing')) $('allowDrawing').onchange = function (event) { state.allowDrawing = event.target.checked; changed(); };
         if ($('delivery')) $('delivery').onchange = function (event) { state.delivery = event.target.value; changed(); renderControls(); };
     }
     async function persistDraft() {

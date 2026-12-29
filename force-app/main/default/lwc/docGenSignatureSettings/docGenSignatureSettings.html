@@ -251,6 +251,25 @@
                     </div>
                 </div>
 
+                <!-- ===== SIGNER DRAWING TOOLS (#780) ===== -->
+                <div class="slds-section slds-is-open slds-m-top_medium">
+                    <h3 class="slds-section__title slds-theme_shade slds-p-around_x-small">
+                        <span class="slds-text-title_caps">Signer Drawing Tools</span>
+                    </h3>
+                    <div class="slds-section__content slds-p-top_small">
+                        <lightning-input
+                            type="toggle"
+                            label="Allow Signer Drawing Tools"
+                            checked={allowDrawing}
+                            onchange={handleAllowDrawingChange}
+                            message-toggle-active="Every signing page shows drawing tools"
+                            message-toggle-inactive="Only templates and requests that turn drawing on show it"
+                            field-level-help="Off by default. Turn this on to show drawing tools on every signing page: signers can mark up a document before they sign or decline with pen, box, circle, arrow, line, text, highlight and stamps. While it is off, a template can turn drawing on with its own Signer Drawing Tools toggle, and a Prepare PDF or Flow request with Allow drawing tools. Marks are drawn into the signed PDF and listed on the certificate."
+                        >
+                        </lightning-input>
+                    </div>
+                </div>
+
                 <div class="slds-section slds-is-open slds-m-top_medium">
                     <h3 class="slds-section__title slds-theme_shade slds-p-around_x-small">
                         <span class="slds-text-title_caps">Signature Input Method</span>

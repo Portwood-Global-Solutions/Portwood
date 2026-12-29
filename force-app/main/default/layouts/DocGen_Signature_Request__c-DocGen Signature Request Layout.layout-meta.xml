@@ -48,6 +48,10 @@
                 <behavior>Readonly</behavior>
                 <field>Source_Files_Manifest__c</field>
             </layoutItems>
+            <layoutItems>
+                <behavior>Readonly</behavior>
+                <field>Signer_Drawing_Enabled__c</field>
+            </layoutItems>
         </layoutColumns>
         <style>TwoColumnsLeftToRight</style>
     </layoutSections>

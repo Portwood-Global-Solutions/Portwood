@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Signer_Markup_Json__c</fullName>
+    <description
+    >Drawing marks the signer added on the signing page (#780), as JSON in PDF points with the page number. Validated server-side (at most 500 marks and 100 KB, known tools, colours and stamps only, coordinates inside the page) and written only while drawing tools are enabled and the signer has not signed or declined. The same marks are drawn into the signed PDF, or into the markup PDF saved on decline. Guest write is gated by the signer's Secure_Token__c, never by guest CRUD.</description>
+    <externalId>false</externalId>
+    <label>Signer Markup Json</label>
+    <length>131072</length>
+    <type>LongTextArea</type>
+    <visibleLines>3</visibleLines>
+</CustomField>

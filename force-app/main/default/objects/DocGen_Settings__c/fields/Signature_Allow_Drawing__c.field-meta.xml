@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Signature_Allow_Drawing__c</fullName>
+    <defaultValue>false</defaultValue>
+    <description
+    >Org-wide master switch for signer drawing tools (#780). Unchecked (the default) - only templates (Signer_Drawing_Enabled__c) or requests (Signer_Drawing_Enabled__c) that turned drawing on show drawing tools. Checked - every signing page shows drawing tools, whatever the template or request says. Resolved live on every signing-page load (DocGenSignatureController.validateToken), not stamped at send time.</description>
+    <externalId>false</externalId>
+    <label>Allow Signer Drawing Tools</label>
+    <type>Checkbox</type>
+</CustomField>

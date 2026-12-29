@@ -293,6 +293,10 @@ public without sharing class DocGenSignatureController {
         public Boolean showDecline;
         @AuraEnabled
         public Boolean typeOnly;
+        // #780 — drawing tools: org switch on AND the template or request turns them on.
+        // Resolved live, like showDecline.
+        @AuraEnabled
+        public Boolean allowDrawing;
         // #719 — the consent sentence to show next to the checkbox (template, else
         // org default, else the built-in label) and its SHA-256 fingerprint. The page
         // sends the fingerprint to verifyConsentText before saving, so the audit
@@ -594,6 +598,16 @@ public without sharing class DocGenSignatureController {
             DocGen_Signature_Request__c.sObjectType,
             new Set<String>{ 'Form_Fields_Snapshot__c' }
         );
+        // #780 — the drawing switches arrived in an upgrade: advisory reads, so a user
+        // without access to them still gets the signing page (drawing stays off).
+        DocGenFlsGuard.advisoryAssertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{ 'Signer_Drawing_Enabled__c' }
+        );
+        DocGenFlsGuard.advisoryAssertAccessible(
+            DocGen_Signature_Request__c.sObjectType,
+            new Set<String>{ 'Signer_Drawing_Enabled__c' }
+        );
         assertConsentTextReadable();
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signer__c> signers = [
@@ -621,7 +635,9 @@ public without sharing class DocGenSignatureController {
                 Signature_Request__r.Form_Fields_Snapshot__c,
                 Signature_Request__r.Template__r.Hide_Signer_Decline__c,
                 Signature_Request__r.Template__r.Signature_Type_Only__c,
-                Signature_Request__r.Template__r.Signer_Consent_Text__c
+                Signature_Request__r.Template__r.Signer_Consent_Text__c,
+                Signature_Request__r.Template__r.Signer_Drawing_Enabled__c,
+                Signature_Request__r.Signer_Drawing_Enabled__c
             FROM DocGen_Signer__c
             WHERE Secure_Token__c = :token
             WITH SYSTEM_MODE
@@ -1056,6 +1072,10 @@ public without sharing class DocGenSignatureController {
             parentReq.Template__r.Hide_Signer_Decline__c == true;
         res.showDecline = !orgHidesDecline && !templateHidesDecline;
         res.typeOnly = requiresTypedSignature(parentReq);
+        res.allowDrawing = DocGenSignerMarkup.isEnabled(
+            parentReq.Template__r?.Signer_Drawing_Enabled__c,
+            parentReq.Signer_Drawing_Enabled__c
+        );
         applyConsentText(res, parentReq.Template__r?.Signer_Consent_Text__c);
 
         // Count total and signed signers
@@ -2521,6 +2541,216 @@ public without sharing class DocGenSignatureController {
         result.put('success', true);
         result.put('message', 'You have declined this signature request.');
         return result;
+    }
+
+    /**
+     * #780 — saves the signer's drawing marks on the signer (DocGen_Signer__c.Signer_Markup_Json__c),
+     * checked and rebuilt by DocGenSignerMarkup, for the audit trail and the certificate. The
+     * page calls this just before it draws the marks into the PDF and saves the signature, so
+     * the certificate it builds lists them; blank markup clears marks from an earlier attempt.
+     * Refused unless drawing tools are on for this request and the signer can still sign.
+     */
+    @RemoteAction
+    public static Map<String, Object> saveSignerMarkup(String token, String markupJson) {
+        DocGen_Signer__c signer = resolveMarkupSigner(token);
+        String clean;
+        try {
+            clean = DocGenSignerMarkup.normalize(markupJson);
+        } catch (DocGenSignerMarkup.MarkupException ex) {
+            return new Map<String, Object>{ 'success' => false, 'message' => ex.getMessage() };
+        }
+        DocGen_Signer__c markupRow = new DocGen_Signer__c(Id = signer.Id, Signer_Markup_Json__c = clean);
+        DocGenFlsGuard.guestAssertUpdateable(markupRow, new Set<String>{ 'Signer_Markup_Json__c' });
+        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+        Database.update(markupRow, AccessLevel.SYSTEM_MODE);
+        return new Map<String, Object>{ 'success' => true, 'marks' => DocGenSignerMarkup.countMarks(clean) };
+    }
+
+    /**
+     * #780 — declines with drawing marks. The browser draws the marks into a copy of the
+     * document, uploads it through the same token-bound chunked staging as a signed PDF
+     * (stageSignedPdfChunk), then calls this. The markup PDF is saved to the related record
+     * as "<Title> - Markup (declined) by <Signer>", protected like a signed file, next to the
+     * decline reason; the marks are kept on the signer. Then the decline runs exactly as
+     * declineSignature does, with the same checks. Nothing is saved if any step fails.
+     */
+    @RemoteAction
+    public static Map<String, Object> declineSignatureWithMarkup(
+        String token,
+        String reason,
+        String ipAddress,
+        String userAgent,
+        String markupJson,
+        String uploadId,
+        List<String> partIds
+    ) {
+        DocGen_Signer__c signer = resolveMarkupSigner(token);
+        String clean;
+        try {
+            clean = DocGenSignerMarkup.normalize(markupJson);
+        } catch (DocGenSignerMarkup.MarkupException ex) {
+            return new Map<String, Object>{ 'success' => false, 'message' => ex.getMessage() };
+        }
+        if (clean == null) {
+            return new Map<String, Object>{
+                'success' => false,
+                'message' => 'There are no drawing marks to save. Decline again without marks.'
+            };
+        }
+        DocGen_Signer__c uploader = resolveUploadingSigner(token, uploadId, partIds == null ? null : partIds.size());
+        Blob markupPdf = EncodingUtil.base64Decode(takeStagedUpload(uploader.Id, uploadId, partIds));
+
+        Savepoint sp = Database.setSavepoint();
+        try {
+            DocGen_Signer__c marks = new DocGen_Signer__c(Id = signer.Id, Signer_Markup_Json__c = clean);
+            DocGenFlsGuard.guestAssertUpdateable(marks, new Set<String>{ 'Signer_Markup_Json__c' });
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            Database.update(marks, AccessLevel.SYSTEM_MODE);
+
+            String baseName = String.isNotBlank(signer.Signature_Request__r.Template__r?.Name)
+                ? signer.Signature_Request__r.Template__r.Name
+                : String.isNotBlank(signer.Signature_Request__r.Document_Title_Format__c)
+                      ? signer.Signature_Request__r.Document_Title_Format__c
+                      : 'Document';
+            String title = (baseName +
+                ' - Markup (declined) by ' +
+                (String.isNotBlank(signer.Signer_Name__c) ? signer.Signer_Name__c : 'signer'))
+                .left(250);
+            Id relatedRecordId = (Id) signer.Signature_Request__r.Related_Record_Id__c;
+            ContentVersion cv = new ContentVersion();
+            cv.Title = title;
+            cv.PathOnClient = title + '.pdf';
+            cv.VersionData = markupPdf;
+            // On the record, next to the decline reason; on the request when there is no record.
+            cv.FirstPublishLocationId = relatedRecordId != null ? relatedRecordId : signer.Signature_Request__c;
+            DocGenFlsGuard.guestAssertCreateable(
+                cv,
+                new Set<String>{ 'Title', 'PathOnClient', 'VersionData', 'FirstPublishLocationId' }
+            );
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            checkDml(
+                Database.insert(cv, false, AccessLevel.SYSTEM_MODE),
+                'Save declined markup PDF',
+                signer.Signature_Request__c
+            );
+            Id markupDocumentId = [
+                SELECT ContentDocumentId
+                FROM ContentVersion
+                WHERE Id = :cv.Id
+                WITH SYSTEM_MODE
+                LIMIT 1
+            ]
+            .ContentDocumentId;
+
+            Map<String, Object> declined = declineSignature(token, reason, ipAddress, userAgent);
+            if (declined.get('success') != true) {
+                Database.rollback(sp);
+                return declined;
+            }
+            DocGen_Signature_Request__c protect = new DocGen_Signature_Request__c(
+                Id = signer.Signature_Request__c,
+                Protected_Markup_Content_Document_Id__c = String.valueOf(markupDocumentId)
+            );
+            DocGenFlsGuard.guestAssertUpdateable(protect, new Set<String>{ 'Protected_Markup_Content_Document_Id__c' });
+            /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+            checkDml(
+                Database.update(protect, false, AccessLevel.SYSTEM_MODE),
+                'Protect declined markup PDF',
+                signer.Signature_Request__c
+            );
+            declined.put('markupSaved', true);
+            return declined;
+        } catch (Exception ex) {
+            Database.rollback(sp);
+            System.debug(LoggingLevel.ERROR, 'Portwood: decline with markup failed: ' + ex.getMessage());
+            throw new AuraHandledException('Your decline could not be saved. Please try again.');
+        }
+    }
+
+    /**
+     * #780 — the token's signer, still able to sign or decline, on a request whose drawing
+     * tools are on. Shared by saveSignerMarkup and declineSignatureWithMarkup.
+     */
+    private static DocGen_Signer__c resolveMarkupSigner(String token) {
+        if (!DocGenSignatureGuestSecurity.isValidTokenShape(token)) {
+            throw new AuraHandledException('Invalid security token.');
+        }
+        DocGenSignatureGuestSecurity.assertSignerWritableFields(token);
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Signer__c.sObjectType,
+            new Set<String>{
+                'Status__c',
+                'Signer_Name__c',
+                'CreatedDate',
+                'PIN_Verified_At__c',
+                'Signature_Request__c',
+                'Secure_Token__c'
+            }
+        );
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Signature_Request__c.sObjectType,
+            new Set<String>{
+                'Status__c',
+                'Expires_At__c',
+                'Related_Record_Id__c',
+                'Document_Title_Format__c',
+                'Signer_Drawing_Enabled__c'
+            }
+        );
+        DocGenFlsGuard.guestAssertAccessible(
+            DocGen_Template__c.sObjectType,
+            new Set<String>{ 'Name', 'Signer_Drawing_Enabled__c' }
+        );
+        /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
+        List<DocGen_Signer__c> signers = [
+            SELECT
+                Id,
+                Status__c,
+                Signer_Name__c,
+                CreatedDate,
+                PIN_Verified_At__c,
+                Signature_Request__c,
+                Signature_Request__r.Status__c,
+                Signature_Request__r.Expires_At__c,
+                Signature_Request__r.Related_Record_Id__c,
+                Signature_Request__r.Document_Title_Format__c,
+                Signature_Request__r.Signer_Drawing_Enabled__c,
+                Signature_Request__r.Template__r.Name,
+                Signature_Request__r.Template__r.Signer_Drawing_Enabled__c
+            FROM DocGen_Signer__c
+            WHERE Secure_Token__c = :token
+            WITH SYSTEM_MODE
+            LIMIT 1
+        ];
+        if (signers.isEmpty()) {
+            throw new AuraHandledException('Signer not found.');
+        }
+        DocGen_Signer__c signer = signers[0];
+        if (DocGenSignatureExpiry.isExpired(signer.Signature_Request__r.Expires_At__c, signer.CreatedDate)) {
+            throw new AuraHandledException('This signature link has expired.');
+        }
+        if (signer.Status__c == 'Signed') {
+            throw new AuraHandledException('You have already signed this document.');
+        }
+        if (signer.Status__c == 'Declined') {
+            throw new AuraHandledException('You have already declined this request.');
+        }
+        String requestStatus = signer.Signature_Request__r.Status__c;
+        if (requestStatus == 'Signed' || requestStatus == 'Cancelled' || requestStatus == 'Declined') {
+            throw new AuraHandledException('This signature request is no longer active.');
+        }
+        if (requestRequiresVerification(signer.Signature_Request__c) && signer.PIN_Verified_At__c == null) {
+            throw new AuraHandledException('Email verification is required before signing.');
+        }
+        if (
+            !DocGenSignerMarkup.isEnabled(
+                signer.Signature_Request__r.Template__r?.Signer_Drawing_Enabled__c,
+                signer.Signature_Request__r.Signer_Drawing_Enabled__c
+            )
+        ) {
+            throw new AuraHandledException('Drawing tools are not available for this document.');
+        }
+        return signer;
     }
 
     // =========================================================================
@@ -4325,9 +4555,22 @@ public without sharing class DocGenSignatureController {
                 'Field_Data_Json__c'
             }
         );
+        // #780 — the signer marks arrived in an upgrade: advisory read.
+        DocGenFlsGuard.advisoryAssertAccessible(
+            DocGen_Signer__c.sObjectType,
+            new Set<String>{ 'Signer_Markup_Json__c' }
+        );
         /* code-analyzer-suppress ApexFlsViolation, DatabaseOperationsMustUseWithSharing */
         List<DocGen_Signer__c> allSigners = [
-            SELECT Id, Signer_Name__c, Role_Name__c, Signer_Email__c, Status__c, PIN_Verified_At__c, Field_Data_Json__c
+            SELECT
+                Id,
+                Signer_Name__c,
+                Role_Name__c,
+                Signer_Email__c,
+                Status__c,
+                PIN_Verified_At__c,
+                Field_Data_Json__c,
+                Signer_Markup_Json__c
             FROM DocGen_Signer__c
             WHERE Signature_Request__c = :reqId
             WITH SYSTEM_MODE
@@ -4382,7 +4625,9 @@ public without sharing class DocGenSignatureController {
                     'consent' => a != null ? a.Consent_Captured__c == true : false,
                     'userAgent' => a != null ? a.User_Agent__c : null,
                     'verified' => s.PIN_Verified_At__c != null,
-                    'isMe' => s.Id == myId
+                    'isMe' => s.Id == myId,
+                    // #780 — "3 marks on pages 1, 4. Stamp: Approved"; null without marks.
+                    'markup' => DocGenSignerMarkup.summary(s.Signer_Markup_Json__c)
                 }
             );
         }

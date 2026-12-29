@@ -574,6 +574,83 @@
                     position: absolute;
                     pointer-events: none;
                 }
+                /* #780 — the signer's drawing layer: one SVG per page, above the page
+                   canvases and under the sign-spot chips, so fields are never hidden.
+                   It takes pointer input only while a drawing tool is selected. */
+                .pdf-viewer .dg-page-wrap svg.dg-markup-layer {
+                    position: absolute;
+                    left: 0;
+                    top: 0;
+                    z-index: 3;
+                    overflow: visible;
+                    pointer-events: none;
+                }
+                .pdf-viewer .dg-page-wrap svg.dg-markup-layer.drawing {
+                    pointer-events: auto;
+                    touch-action: none;
+                    cursor: crosshair;
+                }
+                .markup-toolbar {
+                    display: flex;
+                    flex-shrink: 0;
+                    align-items: center;
+                    gap: 0.35rem;
+                    padding: 0.3rem 0.5rem;
+                    background: #f3f3f3;
+                    border-top: 1px solid #e5e5e5;
+                    overflow-x: auto;
+                    white-space: nowrap;
+                    -webkit-overflow-scrolling: touch;
+                }
+                .markup-toolbar .btn,
+                .markup-toolbar select {
+                    flex-shrink: 0;
+                    min-height: 40px;
+                    padding: 0.25rem 0.6rem;
+                }
+                .markup-toolbar .btn[aria-pressed='true'],
+                #btn-markup[aria-pressed='true'] {
+                    background: var(--brand-color);
+                    border-color: var(--brand-color);
+                    color: #fff;
+                }
+                .markup-toolbar .btn:disabled {
+                    cursor: default;
+                    opacity: 0.55;
+                }
+                .markup-swatch {
+                    flex-shrink: 0;
+                    width: 28px;
+                    height: 28px;
+                    padding: 0;
+                    border: 2px solid #fff;
+                    border-radius: 50%;
+                    box-shadow: 0 0 0 1px #8e8e8e;
+                    cursor: pointer;
+                }
+                .markup-swatch[aria-pressed='true'] {
+                    box-shadow: 0 0 0 3px #181818;
+                }
+                .markup-sep {
+                    flex-shrink: 0;
+                    align-self: stretch;
+                    width: 1px;
+                    background: #c9c9c9;
+                }
+                .markup-text-dialog {
+                    max-width: 440px;
+                    padding: 1.25rem 1.5rem;
+                }
+                .markup-text-dialog h2 {
+                    margin: 0 0 0.75rem;
+                    font-size: 1.15rem;
+                    color: var(--brand-color);
+                }
+                .markup-text-hint {
+                    margin: 0.4rem 0 1rem;
+                    font-size: 0.8rem;
+                    color: #706e6b;
+                }
                 .pdf-viewer .spinner-container {
                     position: absolute;
                     inset: 0;
@@ -1019,6 +1096,98 @@
                                 +
                             </button>
                             <output id="pdf-zoom-level" aria-live="polite">100%</output>
+                            <!-- #780 — shown only when drawing tools are on for this request. -->
+                            <button
+                                id="btn-markup"
+                                class="btn"
+                                type="button"
+                                aria-pressed="false"
+                                style="display: none"
+                            >
+                                Mark up
+                            </button>
+                        </div>
+                        <!-- #780 — signer drawing tools; DocGenMarkup owns this bar. -->
+                        <div
+                            id="markup-toolbar"
+                            class="markup-toolbar"
+                            role="toolbar"
+                            aria-label="Drawing tools"
+                            style="display: none"
+                        >
+                            <button class="btn markup-tool" type="button" data-tool="pen" aria-pressed="false">
+                                Pen
+                            </button>
+                            <button class="btn markup-tool" type="button" data-tool="box" aria-pressed="false">
+                                Box
+                            </button>
+                            <button class="btn markup-tool" type="button" data-tool="circle" aria-pressed="false">
+                                Circle
+                            </button>
+                            <button class="btn markup-tool" type="button" data-tool="arrow" aria-pressed="false">
+                                Arrow
+                            </button>
+                            <button class="btn markup-tool" type="button" data-tool="line" aria-pressed="false">
+                                Line
+                            </button>
+                            <button class="btn markup-tool" type="button" data-tool="text" aria-pressed="false">
+                                Text
+                            </button>
+                            <button class="btn markup-tool" type="button" data-tool="highlight" aria-pressed="false">
+                                Highlight
+                            </button>
+                            <button class="btn markup-tool" type="button" data-tool="stamp" aria-pressed="false">
+                                Stamp
+                            </button>
+                            <select id="markup-stamp" aria-label="Stamp" style="display: none">
+                                <option value="Approved">Approved</option>
+                                <option value="Approved with changes">Approved with changes</option>
+                                <option value="Revise">Revise</option>
+                                <option value="Rejected">Rejected</option>
+                            </select>
+                            <span class="markup-sep" aria-hidden="true"></span>
+                            <button
+                                class="markup-swatch"
+                                type="button"
+                                data-color="red"
+                                aria-label="Red"
+                                aria-pressed="true"
+                                style="background: #db2626"
+                            ></button>
+                            <button
+                                class="markup-swatch"
+                                type="button"
+                                data-color="blue"
+                                aria-label="Blue"
+                                aria-pressed="false"
+                                style="background: #2663eb"
+                            ></button>
+                            <button
+                                class="markup-swatch"
+                                type="button"
+                                data-color="green"
+                                aria-label="Green"
+                                aria-pressed="false"
+                                style="background: #178c40"
+                            ></button>
+                            <button
+                                class="markup-swatch"
+                                type="button"
+                                data-color="black"
+                                aria-label="Black"
+                                aria-pressed="false"
+                                style="background: #121212"
+                            ></button>
+                            <select id="markup-width" aria-label="Thickness">
+                                <option value="0">Thin</option>
+                                <option value="1" selected="selected">Medium</option>
+                                <option value="2">Thick</option>
+                            </select>
+                            <span class="markup-sep" aria-hidden="true"></span>
+                            <button id="markup-undo" class="btn" type="button" disabled="disabled">Undo</button>
+                            <button id="markup-redo" class="btn" type="button" disabled="disabled">Redo</button>
+                            <button id="markup-clear" class="btn" type="button" disabled="disabled">Clear mine</button>
+                            <button id="markup-done" class="btn btn-brand" type="button">Done drawing</button>
                         </div>
                         <!-- DocGenPdfViewer.render() renders into this container. -->
                         <div class="pdf-viewer" id="pdf-viewer-container" tabindex="0" aria-label="Signing document">
@@ -1080,12 +1249,42 @@
                                 placeholder="Let the sender know why you're declining..."
                             ></textarea>
                         </div>
+                        <!-- #780 — filled in by DocGenMarkup when the signer has drawing marks. -->
+                        <p id="decline-markup-note" class="subtitle" style="display: none"></p>
                         <div class="btn-row">
                             <button id="btn-decline-cancel" class="btn" type="button">Go Back</button>
                             <button id="btn-decline-confirm" class="btn btn-destructive" type="button">
                                 Confirm Decline
                             </button>
                         </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- #780 — text note for the drawing Text tool. -->
+            <div
+                id="markup-text-dialog"
+                class="modal-backdrop"
+                style="display: none"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="markup-text-title"
+            >
+                <div class="modal-dialog markup-text-dialog">
+                    <h2 id="markup-text-title">Add a note</h2>
+                    <textarea
+                        id="markup-text-input"
+                        class="form-input"
+                        rows="3"
+                        maxlength="500"
+                        aria-label="Note"
+                    ></textarea>
+                    <p class="markup-text-hint">
+                        Plain text, up to 500 characters. Characters the PDF cannot show are replaced with ?.
+                    </p>
+                    <div class="btn-row">
+                        <button id="markup-text-cancel" class="btn" type="button">Cancel</button>
+                        <button id="markup-text-add" class="btn btn-brand" type="button">Add note</button>
                     </div>
                 </div>
             </div>
@@ -2267,6 +2466,902 @@
                                 };
                             }
                             return null;
+                        },
+
+                        // #780 — page geometry for the signer drawing layer. Marks live in PDF
+                        // points (user space, the coordinates placements use), so they convert
+                        // through each page's fit-scale viewport, which already applies the
+                        // page's rotation. Zoom only scales the wrap, so marks never move.
+                        //   markupPages() -> [{ pageNum, wrapEl, viewport, view, rotation }]
+                        markupPages: function () {
+                            return pages.map(function (entry) {
+                                return {
+                                    pageNum: entry.pageNum,
+                                    wrapEl: entry.wrapEl,
+                                    viewport: entry.viewport,
+                                    view: entry.pdfPage.view.slice(0, 4),
+                                    rotation: ((entry.viewport.rotation || 0) + 360) % 360
+                                };
+                            });
+                        },
+
+                        // clientToPdf(pageNum, clientX, clientY) -> [x, y] in PDF points, or null.
+                        clientToPdf: function (pageNum, clientX, clientY) {
+                            for (var i = 0; i < pages.length; i++) {
+                                var entry = pages[i];
+                                if (entry.pageNum !== pageNum) continue;
+                                var bounds = entry.wrapEl.getBoundingClientRect();
+                                if (!bounds.width || !bounds.height) return null;
+                                var vx = ((clientX - bounds.left) * entry.viewport.width) / bounds.width;
+                                var vy = ((clientY - bounds.top) * entry.viewport.height) / bounds.height;
+                                return entry.viewport.convertToPdfPoint(vx, vy);
+                            }
+                            return null;
+                        }
+                    };
+                })();
+            </script>
+            <script>
+                // #780 — signer drawing tools. One drawing layer we control (an SVG per page,
+                // above the page canvases and under the sign-spot chips) rather than PDF.js's
+                // own editors, which need its viewer UI and have no box, circle, arrow or line.
+                // Every mark is kept in PDF points with its page number, the coordinates the
+                // signature placements use, so zoom, the #779 detail canvas and page rotation
+                // never move it. On Sign the marks are drawn into the PDF before the
+                // signatures (drawMarksOnPdf), so what the signer saw is what was signed; on
+                // Decline they go into a markup PDF saved with the decline. Nothing here runs
+                // unless the server turned drawing on for this request (allowDrawing).
+                var DocGenMarkup = (function () {
+                    var STAMP_LABELS = ['Approved', 'Approved with changes', 'Revise', 'Rejected'];
+                    var MARKUP_COLORS = {
+                        red: [0.86, 0.15, 0.15],
+                        blue: [0.15, 0.39, 0.92],
+                        green: [0.09, 0.55, 0.25],
+                        black: [0.07, 0.07, 0.07]
+                    };
+                    var HIGHLIGHT_RGB = [0.98, 0.8, 0.08];
+                    var HIGHLIGHT_OPACITY = 0.35;
+                    var MARKUP_WIDTHS = [1, 2, 4]; // thin, medium, thick on an A4 page
+                    var MARKUP_A4_AREA = 500990; // 595 x 842 points
+                    var TEXT_SIZE = 12;
+                    var STAMP_SIZE = 16;
+                    var MAX_MARKS = 500; // DocGenSignerMarkup.MAX_MARKS
+                    var MAX_TEXT = 500;
+                    var MAX_PEN_POINTS = 2000;
+                    var MAX_MARKUP_CHARS = 102400; // DocGenSignerMarkup.MAX_JSON_CHARS
+                    var SVG_NS = 'http://www.w3.org/2000/svg';
+
+                    var marks = [];
+                    var history = []; // undo steps: { add: mark } or { clear: [marks] }
+                    var future = []; // redo steps
+                    var enabled = false;
+                    var drawingMode = false;
+                    var tool = null;
+                    var color = 'red';
+                    var widthLevel = 1;
+                    var stampLabel = STAMP_LABELS[0];
+                    var layers = [];
+                    var draft = null; // the shape being dragged
+                    var pointers = {};
+                    var pendingText = null;
+                    var lastPan = null;
+                    var measureContext = null;
+
+                    // ---- Pure helpers (no DOM): shared by the screen and the PDF ----
+
+                    function markupRgb(mark) {
+                        if (mark.t === 'highlight') return HIGHLIGHT_RGB;
+                        return MARKUP_COLORS[mark.c] || MARKUP_COLORS.red;
+                    }
+
+                    function markupCss(rgb) {
+                        return (
+                            'rgb(' +
+                            Math.round(rgb[0] * 255) +
+                            ',' +
+                            Math.round(rgb[1] * 255) +
+                            ',' +
+                            Math.round(rgb[2] * 255) +
+                            ')'
+                        );
+                    }
+
+                    function markupRound(value) {
+                        return Math.round(value * 100) / 100;
+                    }
+
+                    // Larger sheets get proportionally larger strokes and text, so a mark
+                    // reads the same at fit on an A1 drawing as on an A4 page.
+                    function markupPageScale(view) {
+                        var area = Math.abs((view[2] - view[0]) * (view[3] - view[1]));
+                        return Math.max(1, Math.sqrt(area / MARKUP_A4_AREA));
+                    }
+
+                    // "Right" (u) and "up" (v) as the signer saw the page, as unit vectors in
+                    // PDF user space: a page with /Rotate 90 shows user-space +y as right.
+                    function markupAxes(rotation) {
+                        var r = ((rotation % 360) + 360) % 360;
+                        var c = r === 0 ? 1 : r === 180 ? -1 : 0;
+                        var s = r === 90 ? 1 : r === 270 ? -1 : 0;
+                        return { ux: c, uy: s, vx: -s, vy: c };
+                    }
+
+                    // Plain text the PDF's standard fonts can draw (Latin-1). Anything else
+                    // becomes "?" before the note is shown, so the screen matches the PDF.
+                    function markupSafeText(text) {
+                        return String(text == null ? '' : text)
+                            .replace(/\r\n?/g, '\n')
+                            .replace(/[^\n\u0020-\u007e\u00a0-\u00ff]/g, '?')
+                            .slice(0, MAX_TEXT);
+                    }
+
+                    // Arrow head at (x2, y2): [tipX, tipY, leftX, leftY, rightX, rightY].
+                    function markupArrowHead(x1, y1, x2, y2, width) {
+                        var dx = x2 - x1;
+                        var dy = y2 - y1;
+                        var length = Math.sqrt(dx * dx + dy * dy) || 1;
+                        var head = Math.min(Math.max(6, width * 4.5), length * 0.6);
+                        var ux = dx / length;
+                        var uy = dy / length;
+                        var bx = x2 - ux * head;
+                        var by = y2 - uy * head;
+                        var half = head * 0.5;
+                        return [x2, y2, bx - uy * half, by + ux * half, bx + uy * half, by - ux * half];
+                    }
+
+                    // A stamp's frame: bottom-left corner and size before rotation, around a
+                    // label whose baseline starts at (x, y). pdf-lib rotates it about that corner.
+                    function markupStampFrame(x, y, textWidth, size, rotation) {
+                        var a = markupAxes(rotation);
+                        var pad = size * 0.4;
+                        var down = pad + size * 0.22;
+                        return {
+                            x: x - a.ux * pad - a.vx * down,
+                            y: y - a.uy * pad - a.vy * down,
+                            width: textWidth + pad * 2,
+                            height: size + pad * 2
+                        };
+                    }
+
+                    // The markup JSON DocGenSignerMarkup checks: the marks, plus the box of
+                    // every page they are on. '' when there are none.
+                    function markupDocument(list, boxes) {
+                        if (!list.length) return '';
+                        var pages = {};
+                        list.forEach(function (mark) {
+                            pages[mark.p] = boxes[mark.p];
+                        });
+                        return JSON.stringify({ v: 1, pages: pages, marks: list });
+                    }
+
+                    // Draws marks into a pdf-lib document, under anything drawn afterwards
+                    // (the signatures). font draws notes, boldFont stamps. Returns the count.
+                    function drawMarksOnPdf(doc, list, font, boldFont) {
+                        var pdfPages = doc.getPages();
+                        var drawn = 0;
+                        list.forEach(function (mark) {
+                            var page = pdfPages[mark.p - 1];
+                            if (!page) return;
+                            var rgb = markupRgb(mark);
+                            var paint = PDFLib.rgb(rgb[0], rgb[1], rgb[2]);
+                            var pts = mark.pts;
+                            var round = PDFLib.LineCapStyle.Round;
+                            if (mark.t === 'pen') {
+                                // drawSvgPath's y axis points down, so user-space y is negated.
+                                var path = '';
+                                for (var i = 0; i < pts.length; i += 2) {
+                                    path += (i ? ' L ' : 'M ') + pts[i] + ' ' + -pts[i + 1];
+                                }
+                                page.drawSvgPath(path, {
+                                    x: 0,
+                                    y: 0,
+                                    borderColor: paint,
+                                    borderWidth: mark.w,
+                                    borderLineCap: round
+                                });
+                            } else if (mark.t === 'line' || mark.t === 'arrow') {
+                                var end = { x: pts[2], y: pts[3] };
+                                if (mark.t === 'arrow') {
+                                    var head = markupArrowHead(pts[0], pts[1], pts[2], pts[3], mark.w);
+                                    end = { x: (head[2] + head[4]) / 2, y: (head[3] + head[5]) / 2 };
+                                    page.drawSvgPath(
+                                        'M ' +
+                                            head[0] +
+                                            ' ' +
+                                            -head[1] +
+                                            ' L ' +
+                                            head[2] +
+                                            ' ' +
+                                            -head[3] +
+                                            ' L ' +
+                                            head[4] +
+                                            ' ' +
+                                            -head[5] +
+                                            ' Z',
+                                        { x: 0, y: 0, color: paint }
+                                    );
+                                }
+                                page.drawLine({
+                                    start: { x: pts[0], y: pts[1] },
+                                    end: end,
+                                    thickness: mark.w,
+                                    color: paint,
+                                    lineCap: round
+                                });
+                            } else if (mark.t === 'box' || mark.t === 'highlight' || mark.t === 'circle') {
+                                var left = Math.min(pts[0], pts[2]);
+                                var bottom = Math.min(pts[1], pts[3]);
+                                var width = Math.abs(pts[2] - pts[0]);
+                                var height = Math.abs(pts[3] - pts[1]);
+                                if (mark.t === 'circle') {
+                                    if (!width || !height) return;
+                                    page.drawEllipse({
+                                        x: left + width / 2,
+                                        y: bottom + height / 2,
+                                        xScale: width / 2,
+                                        yScale: height / 2,
+                                        borderColor: paint,
+                                        borderWidth: mark.w
+                                    });
+                                } else if (mark.t === 'highlight') {
+                                    page.drawRectangle({
+                                        x: left,
+                                        y: bottom,
+                                        width: width,
+                                        height: height,
+                                        color: paint,
+                                        opacity: HIGHLIGHT_OPACITY
+                                    });
+                                } else {
+                                    page.drawRectangle({
+                                        x: left,
+                                        y: bottom,
+                                        width: width,
+                                        height: height,
+                                        borderColor: paint,
+                                        borderWidth: mark.w
+                                    });
+                                }
+                            } else if (mark.t === 'text' || mark.t === 'stamp') {
+                                var a = markupAxes(mark.r || 0);
+                                var angle = PDFLib.degrees(mark.r || 0);
+                                if (mark.t === 'stamp') {
+                                    var label = markupSafeText(mark.s);
+                                    var frame = markupStampFrame(
+                                        pts[0],
+                                        pts[1],
+                                        boldFont.widthOfTextAtSize(label, mark.fs),
+                                        mark.fs,
+                                        mark.r || 0
+                                    );
+                                    page.drawRectangle({
+                                        x: frame.x,
+                                        y: frame.y,
+                                        width: frame.width,
+                                        height: frame.height,
+                                        borderColor: paint,
+                                        borderWidth: Math.max(1, mark.fs / 10),
+                                        rotate: angle
+                                    });
+                                    page.drawText(label, {
+                                        x: pts[0],
+                                        y: pts[1],
+                                        size: mark.fs,
+                                        font: boldFont,
+                                        color: paint,
+                                        rotate: angle
+                                    });
+                                } else {
+                                    markupSafeText(mark.s)
+                                        .split('\n')
+                                        .forEach(function (line, index) {
+                                            if (!line) return;
+                                            var drop = index * mark.fs * 1.2;
+                                            page.drawText(line, {
+                                                x: pts[0] - a.vx * drop,
+                                                y: pts[1] - a.vy * drop,
+                                                size: mark.fs,
+                                                font: font,
+                                                color: paint,
+                                                rotate: angle
+                                            });
+                                        });
+                                }
+                            } else {
+                                return;
+                            }
+                            drawn++;
+                        });
+                        return drawn;
+                    }
+
+                    // ---- Screen: one SVG layer per page ----
+
+                    function byId(id) {
+                        return document.getElementById(id);
+                    }
+
+                    function layerFor(pageNum) {
+                        for (var i = 0; i < layers.length; i++) {
+                            if (layers[i].pageNum === pageNum) return layers[i];
+                        }
+                        return null;
+                    }
+
+                    function pageBoxes() {
+                        var boxes = {};
+                        layers.forEach(function (layer) {
+                            boxes[layer.pageNum] = layer.view.map(markupRound);
+                        });
+                        return boxes;
+                    }
+
+                    function toView(layer, x, y) {
+                        return layer.viewport.convertToViewportPoint(x, y);
+                    }
+
+                    function svgElement(name, attributes) {
+                        var element = document.createElementNS(SVG_NS, name);
+                        for (var key in attributes) {
+                            if (Object.prototype.hasOwnProperty.call(attributes, key)) {
+                                element.setAttribute(key, attributes[key]);
+                            }
+                        }
+                        return element;
+                    }
+
+                    function measureLabel(text, pixels, bold) {
+                        if (!measureContext) measureContext = document.createElement('canvas').getContext('2d');
+                        measureContext.font = (bold ? 'bold ' : '') + pixels + 'px Helvetica, Arial, sans-serif';
+                        return measureContext.measureText(text).width;
+                    }
+
+                    function labelSvg(layer, mark, paint, scale) {
+                        var at = toView(layer, mark.pts[0], mark.pts[1]);
+                        var size = mark.fs * scale;
+                        var group = svgElement('g', {});
+                        if (mark.t === 'stamp') {
+                            var pad = mark.fs * 0.4 * scale;
+                            group.appendChild(
+                                svgElement('rect', {
+                                    x: at[0] - pad,
+                                    y: at[1] - size * 0.78 - pad,
+                                    width: measureLabel(mark.s, size, true) + pad * 2,
+                                    height: size + pad * 2,
+                                    fill: 'none',
+                                    stroke: paint,
+                                    'stroke-width': Math.max(1, mark.fs / 10) * scale
+                                })
+                            );
+                        }
+                        var text = svgElement('text', {
+                            x: at[0],
+                            y: at[1],
+                            fill: paint,
+                            'font-size': size,
+                            'font-family': 'Helvetica, Arial, sans-serif',
+                            'font-weight': mark.t === 'stamp' ? 'bold' : 'normal',
+                            style: 'white-space: pre'
+                        });
+                        String(mark.s)
+                            .split('\n')
+                            .forEach(function (line, index) {
+                                var span = svgElement('tspan', { x: at[0], dy: index ? size * 1.2 : 0 });
+                                span.textContent = line;
+                                text.appendChild(span);
+                            });
+                        group.appendChild(text);
+                        return group;
+                    }
+
+                    function markSvg(layer, mark) {
+                        var scale = layer.viewport.scale;
+                        var paint = markupCss(markupRgb(mark));
+                        var pts = mark.pts;
+                        if (mark.t === 'pen') {
+                            var list = [];
+                            for (var i = 0; i < pts.length; i += 2) {
+                                var point = toView(layer, pts[i], pts[i + 1]);
+                                list.push(point[0] + ',' + point[1]);
+                            }
+                            return svgElement('polyline', {
+                                points: list.join(' '),
+                                fill: 'none',
+                                stroke: paint,
+                                'stroke-width': mark.w * scale,
+                                'stroke-linecap': 'round',
+                                'stroke-linejoin': 'round'
+                            });
+                        }
+                        if (mark.t === 'text' || mark.t === 'stamp') return labelSvg(layer, mark, paint, scale);
+                        var p = toView(layer, pts[0], pts[1]);
+                        var q = toView(layer, pts[2], pts[3]);
+                        if (mark.t === 'line' || mark.t === 'arrow') {
+                            var group = svgElement('g', {});
+                            var end = q;
+                            if (mark.t === 'arrow') {
+                                var head = markupArrowHead(pts[0], pts[1], pts[2], pts[3], mark.w);
+                                var tip = toView(layer, head[0], head[1]);
+                                var leftCorner = toView(layer, head[2], head[3]);
+                                var rightCorner = toView(layer, head[4], head[5]);
+                                end = toView(layer, (head[2] + head[4]) / 2, (head[3] + head[5]) / 2);
+                                group.appendChild(
+                                    svgElement('polygon', {
+                                        points: [tip, leftCorner, rightCorner]
+                                            .map(function (c) {
+                                                return c[0] + ',' + c[1];
+                                            })
+                                            .join(' '),
+                                        fill: paint
+                                    })
+                                );
+                            }
+                            group.insertBefore(
+                                svgElement('line', {
+                                    x1: p[0],
+                                    y1: p[1],
+                                    x2: end[0],
+                                    y2: end[1],
+                                    stroke: paint,
+                                    'stroke-width': mark.w * scale,
+                                    'stroke-linecap': 'round'
+                                }),
+                                group.firstChild
+                            );
+                            return group;
+                        }
+                        var x = Math.min(p[0], q[0]);
+                        var y = Math.min(p[1], q[1]);
+                        var w = Math.abs(q[0] - p[0]);
+                        var h = Math.abs(q[1] - p[1]);
+                        if (mark.t === 'circle') {
+                            return svgElement('ellipse', {
+                                cx: x + w / 2,
+                                cy: y + h / 2,
+                                rx: w / 2,
+                                ry: h / 2,
+                                fill: 'none',
+                                stroke: paint,
+                                'stroke-width': mark.w * scale
+                            });
+                        }
+                        if (mark.t === 'highlight') {
+                            return svgElement('rect', {
+                                x: x,
+                                y: y,
+                                width: w,
+                                height: h,
+                                fill: paint,
+                                'fill-opacity': HIGHLIGHT_OPACITY
+                            });
+                        }
+                        return svgElement('rect', {
+                            x: x,
+                            y: y,
+                            width: w,
+                            height: h,
+                            fill: 'none',
+                            stroke: paint,
+                            'stroke-width': mark.w * scale
+                        });
+                    }
+
+                    function renderLayer(layer) {
+                        if (!layer) return;
+                        while (layer.svg.firstChild) layer.svg.removeChild(layer.svg.firstChild);
+                        marks.forEach(function (mark) {
+                            if (mark.p === layer.pageNum) layer.svg.appendChild(markSvg(layer, mark));
+                        });
+                        if (draft && draft.layer === layer) layer.svg.appendChild(markSvg(layer, draft.mark));
+                    }
+
+                    function renderAll() {
+                        layers.forEach(renderLayer);
+                        updateControls();
+                    }
+
+                    // ---- Input ----
+
+                    function pointFor(layer, e) {
+                        var point = DocGenPdfViewer.clientToPdf(layer.pageNum, e.clientX, e.clientY);
+                        if (!point) return null;
+                        var v = layer.view;
+                        return [
+                            markupRound(Math.min(Math.max(point[0], v[0]), v[2])),
+                            markupRound(Math.min(Math.max(point[1], v[1]), v[3]))
+                        ];
+                    }
+
+                    function pointerCount() {
+                        return Object.keys(pointers).length;
+                    }
+
+                    function canAddMark() {
+                        if (marks.length < MAX_MARKS) return true;
+                        window.alert('You can add at most ' + MAX_MARKS + ' marks. Undo some marks to add more.');
+                        return false;
+                    }
+
+                    function addMark(mark) {
+                        var next = markupDocument(marks.concat([mark]), pageBoxes());
+                        if (next.length > MAX_MARKUP_CHARS) {
+                            window.alert('Your drawing is too large to save. Undo some marks to add more.');
+                            renderLayer(layerFor(mark.p));
+                            return;
+                        }
+                        marks.push(mark);
+                        history.push({ add: mark });
+                        future = [];
+                        renderLayer(layerFor(mark.p));
+                        updateControls();
+                    }
+
+                    function cancelDraft() {
+                        if (!draft) return;
+                        var layer = draft.layer;
+                        draft = null;
+                        renderLayer(layer);
+                    }
+
+                    function finishDraft() {
+                        var current = draft;
+                        draft = null;
+                        var mark = current.mark;
+                        var moved =
+                            Math.abs(current.lastX - current.startX) + Math.abs(current.lastY - current.startY) >= 4;
+                        if (mark.t === 'pen') {
+                            if (mark.pts.length === 2) mark.pts.push(mark.pts[0], mark.pts[1]);
+                        } else if (!moved) {
+                            renderLayer(current.layer); // a tap, not a shape
+                            return;
+                        }
+                        addMark(mark);
+                    }
+
+                    // A note or stamp: the tap is the top-left corner, so the baseline sits
+                    // one line lower, in the direction the signer saw as down.
+                    function labelMark(layer, kind, point, text) {
+                        var size = markupRound(
+                            (kind === 'stamp' ? STAMP_SIZE : TEXT_SIZE) * markupPageScale(layer.view)
+                        );
+                        var a = markupAxes(layer.rotation);
+                        var v = layer.view;
+                        var x = point[0] - a.vx * size * 0.8;
+                        var y = point[1] - a.vy * size * 0.8;
+                        return {
+                            t: kind,
+                            p: layer.pageNum,
+                            c: color,
+                            fs: size,
+                            r: layer.rotation,
+                            pts: [
+                                markupRound(Math.min(Math.max(x, v[0]), v[2])),
+                                markupRound(Math.min(Math.max(y, v[1]), v[3]))
+                            ],
+                            s: text
+                        };
+                    }
+
+                    function wireLayer(layer) {
+                        var svg = layer.svg;
+                        svg.addEventListener('pointerdown', function (e) {
+                            pointers[e.pointerId] = true;
+                            if (!drawingMode || !tool) return;
+                            if (pointerCount() > 1) {
+                                cancelDraft(); // a second finger: pan or pinch instead
+                                return;
+                            }
+                            if (e.button > 0) return;
+                            e.preventDefault();
+                            var point = pointFor(layer, e);
+                            if (!point || !canAddMark()) return;
+                            if (tool === 'text') {
+                                openTextDialog(layer, point);
+                                return;
+                            }
+                            if (tool === 'stamp') {
+                                addMark(labelMark(layer, 'stamp', point, stampLabel));
+                                return;
+                            }
+                            draft = {
+                                layer: layer,
+                                pointerId: e.pointerId,
+                                startX: e.clientX,
+                                startY: e.clientY,
+                                lastX: e.clientX,
+                                lastY: e.clientY,
+                                mark: {
+                                    t: tool,
+                                    p: layer.pageNum,
+                                    c: color,
+                                    w: markupRound(MARKUP_WIDTHS[widthLevel] * markupPageScale(layer.view)),
+                                    pts:
+                                        tool === 'pen' ? [point[0], point[1]] : [point[0], point[1], point[0], point[1]]
+                                }
+                            };
+                            try {
+                                svg.setPointerCapture(e.pointerId);
+                            } catch (captureError) {
+                                /* capture is best-effort */
+                            }
+                            renderLayer(layer);
+                        });
+                        svg.addEventListener('pointermove', function (e) {
+                            if (!draft || draft.pointerId !== e.pointerId || draft.layer !== layer) return;
+                            e.preventDefault();
+                            var point = pointFor(layer, e);
+                            if (!point) return;
+                            var mark = draft.mark;
+                            if (mark.t === 'pen') {
+                                if (Math.abs(e.clientX - draft.lastX) + Math.abs(e.clientY - draft.lastY) < 2) return;
+                                if (mark.pts.length >= MAX_PEN_POINTS * 2) return;
+                                mark.pts.push(point[0], point[1]);
+                            } else {
+                                mark.pts[2] = point[0];
+                                mark.pts[3] = point[1];
+                            }
+                            draft.lastX = e.clientX;
+                            draft.lastY = e.clientY;
+                            renderLayer(layer);
+                        });
+                        ['pointerup', 'pointercancel'].forEach(function (name) {
+                            svg.addEventListener(name, function (e) {
+                                delete pointers[e.pointerId];
+                                if (!draft || draft.pointerId !== e.pointerId) return;
+                                if (name === 'pointercancel') cancelDraft();
+                                else finishDraft();
+                            });
+                        });
+                    }
+
+                    function createLayers() {
+                        layers = DocGenPdfViewer.markupPages().map(function (page) {
+                            var svg = svgElement('svg', {
+                                class: 'dg-markup-layer',
+                                width: page.viewport.width,
+                                height: page.viewport.height,
+                                viewBox: '0 0 ' + page.viewport.width + ' ' + page.viewport.height,
+                                'aria-hidden': 'true'
+                            });
+                            page.wrapEl.appendChild(svg);
+                            var layer = {
+                                pageNum: page.pageNum,
+                                svg: svg,
+                                viewport: page.viewport,
+                                view: page.view,
+                                rotation: page.rotation
+                            };
+                            wireLayer(layer);
+                            return layer;
+                        });
+                    }
+
+                    // ---- Text notes ----
+
+                    function openTextDialog(layer, point) {
+                        pendingText = { layer: layer, point: point };
+                        var input = byId('markup-text-input');
+                        input.value = '';
+                        byId('markup-text-dialog').style.display = 'flex';
+                        setTimeout(function () {
+                            input.focus();
+                        }, 0);
+                    }
+
+                    function closeTextDialog() {
+                        pendingText = null;
+                        byId('markup-text-dialog').style.display = 'none';
+                    }
+
+                    function commitText() {
+                        if (!pendingText) return;
+                        var text = markupSafeText(byId('markup-text-input').value).replace(/\s+$/, '');
+                        var target = pendingText;
+                        closeTextDialog();
+                        if (!text.trim()) return;
+                        addMark(labelMark(target.layer, 'text', target.point, text));
+                    }
+
+                    // ---- Toolbar ----
+
+                    function updateControls() {
+                        Array.prototype.forEach.call(
+                            document.querySelectorAll('#markup-toolbar .markup-tool'),
+                            function (b) {
+                                b.setAttribute('aria-pressed', b.getAttribute('data-tool') === tool ? 'true' : 'false');
+                            }
+                        );
+                        Array.prototype.forEach.call(
+                            document.querySelectorAll('#markup-toolbar .markup-swatch'),
+                            function (b) {
+                                b.setAttribute(
+                                    'aria-pressed',
+                                    b.getAttribute('data-color') === color ? 'true' : 'false'
+                                );
+                            }
+                        );
+                        byId('markup-stamp').style.display = tool === 'stamp' ? '' : 'none';
+                        byId('markup-undo').disabled = !history.length;
+                        byId('markup-redo').disabled = !future.length;
+                        byId('markup-clear').disabled = !marks.length;
+                        layers.forEach(function (layer) {
+                            layer.svg.classList.toggle('drawing', drawingMode && !!tool);
+                        });
+                        var toggle = byId('btn-markup');
+                        toggle.setAttribute('aria-pressed', drawingMode ? 'true' : 'false');
+                        toggle.textContent = marks.length ? 'Mark up (' + marks.length + ')' : 'Mark up';
+                    }
+
+                    function setDrawingMode(on) {
+                        drawingMode = on;
+                        if (on && !tool) tool = 'pen';
+                        if (!on) cancelDraft();
+                        byId('markup-toolbar').style.display = on ? 'flex' : 'none';
+                        updateControls();
+                    }
+
+                    function undo() {
+                        var step = history.pop();
+                        if (!step) return;
+                        if (step.add) marks.splice(marks.lastIndexOf(step.add), 1);
+                        else marks = step.clear.slice();
+                        future.push(step);
+                        renderAll();
+                    }
+
+                    function redo() {
+                        var step = future.pop();
+                        if (!step) return;
+                        if (step.add) marks.push(step.add);
+                        else marks = [];
+                        history.push(step);
+                        renderAll();
+                    }
+
+                    function clearMine() {
+                        if (!marks.length) return;
+                        history.push({ clear: marks.slice() });
+                        future = [];
+                        marks = [];
+                        renderAll();
+                    }
+
+                    function midpoint(touches) {
+                        return [
+                            (touches[0].clientX + touches[1].clientX) / 2,
+                            (touches[0].clientY + touches[1].clientY) / 2
+                        ];
+                    }
+
+                    function wireToolbar() {
+                        byId('btn-markup').addEventListener('click', function () {
+                            setDrawingMode(!drawingMode);
+                        });
+                        byId('markup-done').addEventListener('click', function () {
+                            setDrawingMode(false);
+                        });
+                        Array.prototype.forEach.call(
+                            document.querySelectorAll('#markup-toolbar .markup-tool'),
+                            function (b) {
+                                b.addEventListener('click', function () {
+                                    tool = b.getAttribute('data-tool');
+                                    cancelDraft();
+                                    updateControls();
+                                });
+                            }
+                        );
+                        Array.prototype.forEach.call(
+                            document.querySelectorAll('#markup-toolbar .markup-swatch'),
+                            function (b) {
+                                b.addEventListener('click', function () {
+                                    color = b.getAttribute('data-color');
+                                    updateControls();
+                                });
+                            }
+                        );
+                        byId('markup-width').addEventListener('change', function (e) {
+                            widthLevel = Math.min(2, Math.max(0, Number(e.target.value) || 0));
+                        });
+                        byId('markup-stamp').addEventListener('change', function (e) {
+                            stampLabel = STAMP_LABELS.indexOf(e.target.value) >= 0 ? e.target.value : STAMP_LABELS[0];
+                        });
+                        byId('markup-undo').addEventListener('click', undo);
+                        byId('markup-redo').addEventListener('click', redo);
+                        byId('markup-clear').addEventListener('click', clearMine);
+                        byId('markup-text-cancel').addEventListener('click', closeTextDialog);
+                        byId('markup-text-add').addEventListener('click', commitText);
+                        byId('markup-text-input').addEventListener('keydown', function (e) {
+                            if (e.key === 'Escape') closeTextDialog();
+                            else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) commitText();
+                        });
+                        // While a tool is selected one finger draws, so two fingers pan here
+                        // (the viewer's own handler already pinch-zooms them).
+                        var viewer = byId('pdf-viewer-container');
+                        viewer.addEventListener(
+                            'touchstart',
+                            function (e) {
+                                if (e.touches.length >= 2) {
+                                    cancelDraft();
+                                    lastPan = midpoint(e.touches);
+                                }
+                            },
+                            { passive: true }
+                        );
+                        viewer.addEventListener(
+                            'touchmove',
+                            function (e) {
+                                if (!drawingMode || !tool || e.touches.length !== 2 || !lastPan) return;
+                                var mid = midpoint(e.touches);
+                                viewer.scrollLeft -= mid[0] - lastPan[0];
+                                viewer.scrollTop -= mid[1] - lastPan[1];
+                                lastPan = mid;
+                            },
+                            { passive: true }
+                        );
+                        ['touchend', 'touchcancel'].forEach(function (name) {
+                            viewer.addEventListener(name, function (e) {
+                                if (e.touches.length < 2) lastPan = null;
+                            });
+                        });
+                    }
+
+                    function markPagesText() {
+                        var pages = [];
+                        marks.forEach(function (mark) {
+                            if (pages.indexOf(mark.p) < 0) pages.push(mark.p);
+                        });
+                        pages.sort(function (a, b) {
+                            return a - b;
+                        });
+                        return (pages.length === 1 ? 'page ' : 'pages ') + pages.join(', ');
+                    }
+
+                    return {
+                        // Called once guided signing is set up (its in-browser composite is
+                        // what draws the marks into the signed PDF).
+                        enable: function () {
+                            if (enabled || !DocGenPdfViewer.isReady()) return;
+                            enabled = true;
+                            createLayers();
+                            wireToolbar();
+                            byId('btn-markup').style.display = '';
+                            updateControls();
+                        },
+                        isEnabled: function () {
+                            return enabled;
+                        },
+                        count: function () {
+                            return marks.length;
+                        },
+                        toJson: function () {
+                            return markupDocument(marks, pageBoxes());
+                        },
+                        // Sentence for the decline screen; '' without marks.
+                        declineNote: function () {
+                            if (!marks.length) return '';
+                            return (
+                                'Your ' +
+                                marks.length +
+                                (marks.length === 1 ? ' drawing mark' : ' drawing marks') +
+                                ' (' +
+                                markPagesText() +
+                                ') will be saved with your decline as a markup PDF for the sender.'
+                            );
+                        },
+                        drawOnPdf: function (doc, font, boldFont) {
+                            return drawMarksOnPdf(doc, marks, font, boldFont);
+                        },
+                        // A copy of the document with the marks drawn in, for a decline.
+                        buildMarkupPdf: function (sourceBytes) {
+                            return PDFLib.PDFDocument.load(sourceBytes).then(function (doc) {
+                                return Promise.all([
+                                    doc.embedFont(PDFLib.StandardFonts.Helvetica),
+                                    doc.embedFont(PDFLib.StandardFonts.HelveticaBold)
+                                ]).then(function (fonts) {
+                                    drawMarksOnPdf(doc, marks, fonts[0], fonts[1]);
+                                    return doc.save();
+                                });
+                            });
                         }
                     };
                 })();
@@ -2687,6 +3782,11 @@
                             document.getElementById('btn-decline').style.display = 'none';
                         }
                         document.getElementById('btn-decline').addEventListener('click', function () {
+                            // #780 — tell the signer their marks will be kept with the decline.
+                            var markupNote = document.getElementById('decline-markup-note');
+                            var noteText = window.DocGenMarkup ? DocGenMarkup.declineNote() : '';
+                            markupNote.textContent = noteText;
+                            markupNote.style.display = noteText ? '' : 'none';
                             showState('decline');
                         });
                         document.getElementById('btn-decline-cancel').addEventListener('click', function () {
@@ -3014,6 +4114,12 @@
                             return (a.placement.sequence || 0) - (b.placement.sequence || 0);
                         });
                         guided = { spots: spots };
+                        // #780 — drawing tools, only when the server turned them on for this
+                        // request and only on this guided path (its in-browser composite is
+                        // what draws the marks into the signed PDF).
+                        if (signerData && signerData.allowDrawing === true && window.DocGenMarkup) {
+                            DocGenMarkup.enable();
+                        }
 
                         // Wire chip clicks (pending spots only).
                         spots.forEach(function (spot) {
@@ -3525,6 +4631,17 @@
                                 if (ua.length > 95) ua = ua.substring(0, 95) + '…';
                                 page.drawText('Device: ' + ua, { x: 60, y: y, size: 7.5, font: helv, color: gray });
                             }
+                            // #780 — what this signer drew: counts, pages and stamp labels only.
+                            if (s.markup) {
+                                y -= 11;
+                                page.drawText('Markup: ' + certText(s.markup).substring(0, 110), {
+                                    x: 60,
+                                    y: y,
+                                    size: 8,
+                                    font: helv,
+                                    color: gray
+                                });
+                            }
                             y -= 22;
                         });
                         // Form Field Responses — list configured fields flagged
@@ -3730,7 +4847,10 @@
                         // certificate page) so the caption fits beside the signature without
                         // bleeding into an adjacent column.
                         var capShort = shortSigningDate(new Date(), navigator.language);
-                        return getCertificateData()
+                        // #780 — marks are saved first, so the certificate data read next
+                        // already lists them for this signer.
+                        return saveMarkupBeforeSigning()
+                            .then(getCertificateData)
                             .then(function (cert) {
                                 var bytes = b64ToBytes(sourcePdfBase64);
                                 return PDFLib.PDFDocument.load(bytes).then(function (doc) {
@@ -3966,6 +5086,11 @@
                                                 });
                                             }
                                         }
+                                        // #780 — the signer's marks go in first, so the signatures
+                                        // and field answers drawn next sit on top of them.
+                                        if (window.DocGenMarkup && DocGenMarkup.count() > 0) {
+                                            DocGenMarkup.drawOnPdf(doc, helv, helvBold);
+                                        }
                                         var chain = Promise.resolve();
                                         guided.spots.forEach(function (spot) {
                                             chain = chain.then(function () {
@@ -4146,6 +5271,17 @@
                             .then(function (outBytes) {
                                 return saveSignedPdf(bytesToB64(outBytes), consentGiven, formFieldJson, btn);
                             });
+                    }
+
+                    // #780 — stores this signer's marks on their signer record before the
+                    // signed PDF is built. Resolves at once when there are none.
+                    function saveMarkupBeforeSigning() {
+                        if (!window.DocGenMarkup || DocGenMarkup.count() === 0) return Promise.resolve();
+                        return remotingPromise([
+                            '{!$RemoteAction.DocGenSignatureController.saveSignerMarkup}',
+                            token,
+                            DocGenMarkup.toJson()
+                        ]);
                     }
 
                     // #576 — one remoting REQUEST can carry far less than a response
@@ -5087,7 +6223,7 @@
                             }
                         }
 
-                        var hasClientMarks = false;
+                        var hasClientMarks = !!(window.DocGenMarkup && DocGenMarkup.count() > 0);
                         if (guided && guided.spots) {
                             for (var i = 0; i < guided.spots.length; i++) {
                                 if (guided.spots[i].imageData || guided.spots[i].value) {
@@ -5170,6 +6306,10 @@
                         btn.textContent = 'Declining...';
 
                         var ua = navigator.userAgent || 'Unknown';
+                        if (window.DocGenMarkup && DocGenMarkup.count() > 0 && sourcePdfBase64) {
+                            declineWithMarkup(reason, ua, btn);
+                            return;
+                        }
                         Visualforce.remoting.Manager.invokeAction(
                             '{!$RemoteAction.DocGenSignatureController.declineSignature}',
                             token,
@@ -5180,17 +6320,79 @@
                                 btn.disabled = false;
                                 btn.textContent = 'Confirm Decline';
                                 if (event.status && result && result.success) {
-                                    document.getElementById('error-message').textContent =
-                                        'You have declined this signature request.';
-                                    document.querySelector('.error-card h2').textContent = 'Request Declined';
-                                    document.querySelector('.error-icon').textContent = '✖';
-                                    showState('error');
+                                    showDeclinedState();
                                 } else {
                                     alert(result ? result.message : 'Failed to decline. Please try again.');
                                 }
                             },
                             { escape: false }
                         );
+                    }
+
+                    function showDeclinedState() {
+                        document.getElementById('error-message').textContent =
+                            'You have declined this signature request.';
+                        document.querySelector('.error-card h2').textContent = 'Request Declined';
+                        document.querySelector('.error-icon').textContent = '✖';
+                        showState('error');
+                    }
+
+                    // #780 — a decline with marks: the document with the marks drawn in is
+                    // staged in chunks (as a signed PDF is), then the server saves it as
+                    // "<Title> - Markup (declined) by <Signer>" and records the decline, in
+                    // one transaction.
+                    function declineWithMarkup(reason, ua, btn) {
+                        DocGenMarkup.buildMarkupPdf(b64ToBytes(sourcePdfBase64))
+                            .then(function (outBytes) {
+                                var outB64 = bytesToB64(outBytes);
+                                var uploadId = newUploadId();
+                                var chunkCount = Math.ceil(outB64.length / UPLOAD_CHUNK_CHARS);
+                                var partIds = [];
+                                var chain = Promise.resolve();
+                                for (var c = 0; c < chunkCount; c++) {
+                                    (function (index) {
+                                        chain = chain.then(function () {
+                                            btn.textContent = 'Saving… ' + Math.round((index / chunkCount) * 100) + '%';
+                                            return remotingPromise([
+                                                '{!$RemoteAction.DocGenSignatureController.stageSignedPdfChunk}',
+                                                token,
+                                                uploadId,
+                                                index,
+                                                chunkCount,
+                                                outB64.substring(
+                                                    index * UPLOAD_CHUNK_CHARS,
+                                                    (index + 1) * UPLOAD_CHUNK_CHARS
+                                                )
+                                            ]).then(function (staged) {
+                                                partIds[index] = staged && staged.partId;
+                                            });
+                                        });
+                                    })(c);
+                                }
+                                return chain.then(function () {
+                                    btn.textContent = 'Declining...';
+                                    return remotingPromise([
+                                        '{!$RemoteAction.DocGenSignatureController.declineSignatureWithMarkup}',
+                                        token,
+                                        reason,
+                                        capturedIp,
+                                        ua,
+                                        DocGenMarkup.toJson(),
+                                        uploadId,
+                                        partIds
+                                    ]);
+                                });
+                            })
+                            .then(function () {
+                                btn.disabled = false;
+                                btn.textContent = 'Confirm Decline';
+                                showDeclinedState();
+                            })
+                            .catch(function (err) {
+                                btn.disabled = false;
+                                btn.textContent = 'Confirm Decline';
+                                alert(err && err.message ? err.message : 'Failed to decline. Please try again.');
+                            });
                     }
                 })();
             </script>

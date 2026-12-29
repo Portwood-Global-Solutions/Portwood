@@ -179,6 +179,8 @@
         <members>DocGenSigner</members>
         <members>DocGenSignerConsent</members>
         <members>DocGenSignerConsentTest</members>
+        <members>DocGenSignerMarkup</members>
+        <members>DocGenSignerMarkupTest</members>
         <members>DocGenSnippetController</members>
         <members>DocGenSnippetService</members>
         <members>DocGenSnippetTest</members>
@@ -344,6 +346,7 @@
         <members>DocGen_Settings__c.AI_Provider_Class__c</members>
         <members>DocGen_Settings__c.Company_Name__c</members>
         <members>DocGen_Settings__c.Experience_Site_Url__c</members>
+        <members>DocGen_Settings__c.Signature_Allow_Drawing__c</members>
         <members>DocGen_Settings__c.Signature_Email_Brand_Color__c</members>
         <members>DocGen_Settings__c.Signature_Email_Footer_Text__c</members>
         <members>DocGen_Settings__c.Signature_Email_Logo_Url__c</members>
@@ -406,12 +409,14 @@
         <members>DocGen_Signature_Request__c.PDF_Revision__c</members>
         <members>DocGen_Signature_Request__c.Prefill_Signer_Email__c</members>
         <members>DocGen_Signature_Request__c.Preparation_Config_CV_Id__c</members>
+        <members>DocGen_Signature_Request__c.Protected_Markup_Content_Document_Id__c</members>
         <members>DocGen_Signature_Request__c.Protected_Signed_Content_Document_Id__c</members>
         <members>DocGen_Signature_Request__c.Related_Record_Id__c</members>
         <members>DocGen_Signature_Request__c.Render_Data_Snapshot__c</members>
         <members>DocGen_Signature_Request__c.Require_Email_Verification__c</members>
         <members>DocGen_Signature_Request__c.Secure_Token__c</members>
         <members>DocGen_Signature_Request__c.Signature_Data__c</members>
+        <members>DocGen_Signature_Request__c.Signer_Drawing_Enabled__c</members>
         <members>DocGen_Signature_Request__c.Signer_Email__c</members>
         <members>DocGen_Signature_Request__c.Signer_Name__c</members>
         <members>DocGen_Signature_Request__c.Signing_Order__c</members>
@@ -441,6 +446,7 @@
         <members>DocGen_Signer__c.Signature_Data__c</members>
         <members>DocGen_Signer__c.Signature_Request__c</members>
         <members>DocGen_Signer__c.Signer_Email__c</members>
+        <members>DocGen_Signer__c.Signer_Markup_Json__c</members>
         <members>DocGen_Signer__c.Signer_Name__c</members>
         <members>DocGen_Signer__c.Sort_Order__c</members>
         <members>DocGen_Signer__c.Status__c</members>
@@ -493,6 +499,7 @@
         <members>DocGen_Template__c.Required_Permission_Sets__c</members>
         <members>DocGen_Template__c.Signature_Type_Only__c</members>
         <members>DocGen_Template__c.Signer_Consent_Text__c</members>
+        <members>DocGen_Template__c.Signer_Drawing_Enabled__c</members>
         <members>DocGen_Template__c.Signer_Verification__c</members>
         <members>DocGen_Template__c.Sort_Order__c</members>
         <members>DocGen_Template__c.Specific_Record_Ids__c</members>

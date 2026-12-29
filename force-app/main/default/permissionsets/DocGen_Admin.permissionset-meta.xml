@@ -239,6 +239,16 @@
     </customPermissions>
     <description>Full access to all Document Generation features and administration.</description>
     <fieldPermissions>
+        <editable>true</editable>
+        <field>DocGen_Signature_Request__c.Protected_Markup_Content_Document_Id__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>DocGen_Signature_Request__c.Signer_Drawing_Enabled__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
         <editable>false</editable>
         <field>DocGen_Signer_Email_Change__c.Signer__c</field>
         <readable>true</readable>
@@ -885,6 +895,11 @@
     </fieldPermissions>
     <fieldPermissions>
         <editable>true</editable>
+        <field>DocGen_Signer__c.Signer_Markup_Json__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
         <field>DocGen_Signer__c.Signer_Name__c</field>
         <readable>true</readable>
     </fieldPermissions>
@@ -1126,6 +1141,11 @@
     <fieldPermissions>
         <editable>true</editable>
         <field>DocGen_Template__c.Signer_Consent_Text__c</field>
+        <readable>true</readable>
+    </fieldPermissions>
+    <fieldPermissions>
+        <editable>true</editable>
+        <field>DocGen_Template__c.Signer_Drawing_Enabled__c</field>
         <readable>true</readable>
     </fieldPermissions>
     <fieldPermissions>

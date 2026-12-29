@@ -88,7 +88,10 @@ global with sharing class DocGenSignaturePreparationController {
             'maxBytes' => MAX_PDF_BYTES,
             'publicSite' => publicSite,
             'canEmail' => publicSite && String.isNotBlank(settings.Signature_OWA_Id__c),
-            'verificationDefault' => settings.Signature_Skip_Email_Verification__c != true
+            'verificationDefault' => settings.Signature_Skip_Email_Verification__c != true,
+            // #780 — true when the org switch already turns drawing on for every request;
+            // the review step then shows that instead of the per-request checkbox.
+            'drawingAllowed' => settings.Signature_Allow_Drawing__c == true
         };
     }
 
@@ -483,7 +486,9 @@ global with sharing class DocGenSignaturePreparationController {
             Signing_Order__c = draft.Signing_Order__c,
             PDF_Internal_Preview__c = draft.PDF_Internal_Preview__c,
             Expires_At__c = draft.Expires_At__c,
-            Snapshot_Taken_At__c = draft.Snapshot_Taken_At__c
+            Snapshot_Taken_At__c = draft.Snapshot_Taken_At__c,
+            // #780 — signer drawing tools for this request (the org switch also turns them on).
+            Signer_Drawing_Enabled__c = config.get('allowDrawing') == true
         );
         DocGenFlsGuard.assertUpdateable(
             sent,
@@ -493,7 +498,8 @@ global with sharing class DocGenSignaturePreparationController {
                 'Signing_Order__c',
                 'PDF_Internal_Preview__c',
                 'Expires_At__c',
-                'Snapshot_Taken_At__c'
+                'Snapshot_Taken_At__c',
+                'Signer_Drawing_Enabled__c'
             }
         );
         Database.update(sent, AccessLevel.SYSTEM_MODE);
