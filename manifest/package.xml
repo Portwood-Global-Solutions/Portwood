@@ -132,7 +132,10 @@
         <members>DocGenPdfMergeFlowAction</members>
         <members>DocGenPdfMergeFlowActionTest</members>
         <members>DocGenPdfMerger</members>
+        <members>DocGenPdfMergerLayersTest</members>
+        <members>DocGenPdfMergerNamedDestsTest</members>
         <members>DocGenPdfMergerTest</members>
+        <members>DocGenPdfMergerUserUnitTest</members>
         <members>DocGenPdfPreparedBodyQueueable</members>
         <members>DocGenPdfPreparedBodyQueueableTest</members>
         <members>DocGenPdfSaveQueueable</members>

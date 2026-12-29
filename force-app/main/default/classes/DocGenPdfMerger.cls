@@ -28,6 +28,20 @@ global with sharing class DocGenPdfMerger {
         Map<String, Integer> fonts = new Map<String, Integer>();
         Boolean needAppearances = false;
         Map<String, Integer> outputRefs = new Map<String, Integer>{ '@1' => 1, '@2' => 2 };
+        // Optional content (PDF layers) collected from every part (#658).
+        List<DocGenPdfDocument.Value> ocgs = new List<DocGenPdfDocument.Value>();
+        List<DocGenPdfDocument.Value> ocOff = new List<DocGenPdfDocument.Value>();
+        List<DocGenPdfDocument.Value> ocOrder = new List<DocGenPdfDocument.Value>();
+        List<DocGenPdfDocument.Value> ocLocked = new List<DocGenPdfDocument.Value>();
+        List<DocGenPdfDocument.Value> ocRbGroups = new List<DocGenPdfDocument.Value>();
+        List<DocGenPdfDocument.Value> ocAutoStates = new List<DocGenPdfDocument.Value>();
+        // Named destinations (hex of the packet name -> destination) and bookmarks (#659).
+        Map<String, DocGenPdfDocument.Value> dests = new Map<String, DocGenPdfDocument.Value>();
+        Integer outlineRoot;
+        DocGenPdfDocument.Value outlineFirst;
+        DocGenPdfDocument.Value outlineLastRef;
+        DocGenPdfDocument.Value outlineLast;
+        Integer outlineCount = 0;
     }
 
     global static Blob mergePdfs(List<Blob> pdfs, Boolean padOddDocuments) {
@@ -156,6 +170,16 @@ global with sharing class DocGenPdfMerger {
                 if (inheritedValue != null)
                     lastAttributes.put(attribute, inheritedValue);
             }
+            // #660: /UserUnit scales every box on the page (MediaBox [0 0 396 306] with
+            // UserUnit 2 is 11 x 8.5 in). Without it the blank used the same numbers at
+            // the default unit and came out half as wide and half as tall. UserUnit is
+            // not inherited, so read it from the last page itself.
+            DocGenPdfDocument.Value lastPage = doc.resolve(doc.pageList[doc.pageList.size() - 1]);
+            if (lastPage != null && lastPage.kind == 'dict') {
+                DocGenPdfDocument.Value userUnit = doc.resolve(lastPage.entries.get('UserUnit'));
+                if (userUnit != null && userUnit.kind == 'numeric')
+                    lastAttributes.put('UserUnit', userUnit);
+            }
         }
         DocGenPdfDocument.Value pageRoot = doc.resolve(doc.pages);
         pageRoot.entries.put('Parent', outputRef(1));
@@ -163,6 +187,9 @@ global with sharing class DocGenPdfMerger {
         packet.count += doc.pageList.size();
         if (form != null)
             mergeForm(packet, doc, form, partNumber);
+        mergeOptionalContent(packet, doc, remap);
+        mergeNamedDestinations(packet, doc, remap, partNumber);
+        mergeOutlines(packet, doc, remap);
 
         for (String key : keys) {
             if (!remap.containsKey(key) || dropped.contains(key))
@@ -280,6 +307,264 @@ global with sharing class DocGenPdfMerger {
         packet.objects.add(new OutputObject(groupNumber, fieldGroup, null));
     }
 
+    /**
+     * #658: the packet gets a new catalog, so each part's /OCProperties (its PDF
+     * layers and which of them are off by default) used to be dropped. Content
+     * still marked as belonging to a layer was then drawn by every reader, so a
+     * layer saved hidden became visible. Collect each part's layers and default
+     * view here; finish() writes them into the packet catalog.
+     */
+    private static void mergeOptionalContent(Packet packet, DocGenPdfDocument doc, Map<String, Integer> remap) {
+        DocGenPdfDocument.Value props = doc.resolve(doc.catalog.entries.get('OCProperties'));
+        if (props == null || props.kind != 'dict')
+            return;
+        List<DocGenPdfDocument.Value> partOcgs = remappedRefs(doc, props.entries.get('OCGs'), remap);
+        if (partOcgs.isEmpty())
+            return;
+        packet.ocgs.addAll(partOcgs);
+        DocGenPdfDocument.Value config = doc.resolve(props.entries.get('D'));
+        if (config == null || config.kind != 'dict')
+            return; // No default configuration: every layer starts on.
+        // The packet's default view starts with every layer on, so a part whose
+        // base state is OFF lists every layer it did not turn on as off.
+        List<DocGenPdfDocument.Value> partOn = remappedRefs(doc, config.entries.get('ON'), remap);
+        List<DocGenPdfDocument.Value> partOff = remappedRefs(doc, config.entries.get('OFF'), remap);
+        if (DocGenPdfDocument.name(doc.resolve(config.entries.get('BaseState'))) == 'OFF') {
+            Set<String> turnedOn = new Set<String>();
+            for (DocGenPdfDocument.Value ref : partOn)
+                turnedOn.add(ref.key);
+            for (DocGenPdfDocument.Value ref : partOcgs) {
+                if (!turnedOn.contains(ref.key))
+                    packet.ocOff.add(ref);
+            }
+        } else {
+            packet.ocOff.addAll(partOff);
+        }
+        packet.ocLocked.addAll(remappedRefs(doc, config.entries.get('Locked'), remap));
+        for (String key : new List<String>{ 'Order', 'RBGroups', 'AS' }) {
+            DocGenPdfDocument.Value arr = copyRemapped(doc.resolve(config.entries.get(key)), remap, 0);
+            if (arr == null || arr.kind != 'array')
+                continue;
+            if (key == 'Order')
+                packet.ocOrder.addAll(arr.items);
+            else if (key == 'RBGroups')
+                packet.ocRbGroups.addAll(arr.items);
+            else
+                packet.ocAutoStates.addAll(arr.items);
+        }
+    }
+
+    /**
+     * #659: the packet gets a new catalog, so each part's named destinations
+     * (/Names /Dests and the older /Dests dictionary) used to be dropped. A link or
+     * bookmark that jumps by name then went nowhere, while links that point at a
+     * page directly kept working. Collect each part's destinations into one packet
+     * name tree. A name already used by an earlier part is renamed for this part,
+     * and this part's links and bookmarks are pointed at the new name.
+     */
+    private static void mergeNamedDestinations(
+        Packet packet,
+        DocGenPdfDocument doc,
+        Map<String, Integer> remap,
+        Integer partNumber
+    ) {
+        // Keys: 'n:' + hex for names from the /Dests dictionary, 's:' + hex for the
+        // /Names tree. The two are separate namespaces in a PDF.
+        Map<String, DocGenPdfDocument.Value> partDests = new Map<String, DocGenPdfDocument.Value>();
+        DocGenPdfDocument.Value destDict = doc.destsDictionary;
+        if (destDict != null && destDict.kind == 'dict') {
+            for (String name : destDict.entries.keySet())
+                partDests.put('n:' + DocGenPdfDocument.toHex(name), destDict.entries.get(name));
+        }
+        collectNameTree(doc, doc.destsNameTree, partDests, 0);
+        if (partDests.isEmpty())
+            return;
+
+        List<String> partKeys = new List<String>(partDests.keySet());
+        partKeys.sort();
+        Map<String, String> renamed = new Map<String, String>();
+        for (String partKey : partKeys) {
+            DocGenPdfDocument.Value dest = copyRemapped(partDests.get(partKey), remap, 0);
+            if (dest == null)
+                continue;
+            String base = DocGenPdfDocument.fromHex(partKey.substring(2));
+            String candidate = base;
+            Integer suffix = 1;
+            while (packet.dests.containsKey(DocGenPdfDocument.toHex(candidate))) {
+                candidate = base + '-' + partNumber + (suffix > 1 ? '-' + suffix : '');
+                suffix++;
+            }
+            packet.dests.put(DocGenPdfDocument.toHex(candidate), dest);
+            renamed.put(partKey, candidate);
+        }
+        for (DocGenPdfDocument.PdfObject obj : doc.objects.values())
+            renameDestinationUses(obj.value, renamed, 0);
+    }
+
+    private static void collectNameTree(
+        DocGenPdfDocument doc,
+        DocGenPdfDocument.Value node,
+        Map<String, DocGenPdfDocument.Value> out,
+        Integer depth
+    ) {
+        if (node == null || node.kind != 'dict' || depth > 32)
+            return;
+        DocGenPdfDocument.Value pairs = doc.resolve(node.entries.get('Names'));
+        if (pairs != null && pairs.kind == 'array') {
+            for (Integer i = 0; i + 1 < pairs.items.size(); i += 2) {
+                DocGenPdfDocument.Value key = doc.resolve(pairs.items[i]);
+                if (key != null && key.kind == 'string')
+                    out.put('s:' + DocGenPdfDocument.toHex(DocGenPdfDocument.stringText(key)), pairs.items[i + 1]);
+            }
+        }
+        DocGenPdfDocument.Value kids = doc.resolve(node.entries.get('Kids'));
+        if (kids != null && kids.kind == 'array') {
+            for (DocGenPdfDocument.Value kid : kids.items)
+                collectNameTree(doc, doc.resolve(kid), out, depth + 1);
+        }
+    }
+
+    /**
+     * Points a part's named jumps (/Dest on links and bookmarks, /D of GoTo
+     * actions) at the destination's packet name. Every name is written as a
+     * string, because the packet keeps a single /Names tree.
+     */
+    private static void renameDestinationUses(DocGenPdfDocument.Value v, Map<String, String> renamed, Integer depth) {
+        if (v == null || depth > 32)
+            return;
+        if (v.kind == 'array') {
+            for (DocGenPdfDocument.Value child : v.items)
+                renameDestinationUses(child, renamed, depth + 1);
+            return;
+        }
+        if (v.kind != 'dict')
+            return;
+        renameDestinationEntry(v, 'Dest', renamed);
+        if (DocGenPdfDocument.name(v.entries.get('S')) == 'GoTo')
+            renameDestinationEntry(v, 'D', renamed);
+        for (DocGenPdfDocument.Value child : v.entries.values())
+            renameDestinationUses(child, renamed, depth + 1);
+    }
+
+    private static void renameDestinationEntry(DocGenPdfDocument.Value v, String entry, Map<String, String> renamed) {
+        DocGenPdfDocument.Value target = v.entries.get(entry);
+        String partKey;
+        if (target != null && target.kind == 'string')
+            partKey = 's:' + DocGenPdfDocument.toHex(DocGenPdfDocument.stringText(target));
+        else if (target != null && target.kind == 'name')
+            partKey = 'n:' + DocGenPdfDocument.toHex(DocGenPdfDocument.name(target));
+        if (partKey != null && renamed.containsKey(partKey))
+            v.entries.put(
+                entry,
+                new DocGenPdfDocument.Value('string', '<' + DocGenPdfDocument.toHex(renamed.get(partKey)) + '>')
+            );
+    }
+
+    /**
+     * #659: each part's bookmarks (/Outlines) used to be dropped with its catalog.
+     * The bookmark items themselves are copied with the other objects; this chains
+     * each part's top-level bookmarks, in part order, under one packet outline.
+     */
+    private static void mergeOutlines(Packet packet, DocGenPdfDocument doc, Map<String, Integer> remap) {
+        DocGenPdfDocument.Value outlines = doc.outlines;
+        if (outlines == null || outlines.kind != 'dict')
+            return;
+        DocGenPdfDocument.Value ref = outlines.entries.get('First');
+        Set<String> seen = new Set<String>();
+        Integer topLevel = 0;
+        while (ref != null && ref.kind == 'ref' && remap.containsKey(ref.key) && !seen.contains(ref.key)) {
+            seen.add(ref.key);
+            DocGenPdfDocument.Value item = doc.resolve(ref);
+            if (item == null || item.kind != 'dict')
+                break;
+            DocGenPdfDocument.Value next = item.entries.get('Next');
+            if (packet.outlineRoot == null) {
+                packet.outlineRoot = packet.next++;
+                packet.outputRefs.put('@' + packet.outlineRoot, packet.outlineRoot);
+            }
+            DocGenPdfDocument.Value itemRef = outputRef(remap.get(ref.key));
+            item.entries.put('Parent', outputRef(packet.outlineRoot));
+            item.entries.remove('Next');
+            item.entries.remove('Prev');
+            if (packet.outlineLast == null) {
+                packet.outlineFirst = itemRef;
+            } else {
+                packet.outlineLast.entries.put('Next', itemRef);
+                item.entries.put('Prev', packet.outlineLastRef);
+            }
+            packet.outlineLast = item;
+            packet.outlineLastRef = itemRef;
+            topLevel++;
+            ref = next;
+        }
+        if (topLevel == 0)
+            return;
+        DocGenPdfDocument.Value count = doc.resolve(outlines.entries.get('Count'));
+        Integer open = count != null &&
+            count.kind == 'numeric' &&
+            Pattern.matches('[0-9]+', count.text)
+            ? Integer.valueOf(count.text)
+            : 0;
+        packet.outlineCount += Math.max(open, topLevel);
+    }
+
+    /** References from a source array, renumbered for the packet. Unknown references are skipped. */
+    private static List<DocGenPdfDocument.Value> remappedRefs(
+        DocGenPdfDocument doc,
+        DocGenPdfDocument.Value source,
+        Map<String, Integer> remap
+    ) {
+        List<DocGenPdfDocument.Value> refs = new List<DocGenPdfDocument.Value>();
+        DocGenPdfDocument.Value arr = doc.resolve(source);
+        if (arr == null || arr.kind != 'array')
+            return refs;
+        for (DocGenPdfDocument.Value item : arr.items) {
+            DocGenPdfDocument.Value ref = copyRemapped(item, remap, 0);
+            if (ref != null && ref.kind == 'ref')
+                refs.add(ref);
+        }
+        return refs;
+    }
+
+    /**
+     * Copy of a catalog-level value with its references renumbered for the packet.
+     * The source catalog is not imported, so these values are not remapped with the
+     * other objects. A reference to an object the part does not contain is dropped
+     * rather than failing the whole merge.
+     */
+    private static DocGenPdfDocument.Value copyRemapped(
+        DocGenPdfDocument.Value v,
+        Map<String, Integer> remap,
+        Integer depth
+    ) {
+        if (v == null || depth > 32)
+            return null;
+        if (v.kind == 'ref') {
+            if (v.key.startsWith('@'))
+                return DocGenPdfDocument.reference(v.key);
+            return remap.containsKey(v.key) ? DocGenPdfDocument.reference('@' + remap.get(v.key)) : null;
+        }
+        if (v.kind == 'array') {
+            List<DocGenPdfDocument.Value> items = new List<DocGenPdfDocument.Value>();
+            for (DocGenPdfDocument.Value child : v.items) {
+                DocGenPdfDocument.Value copied = copyRemapped(child, remap, depth + 1);
+                if (copied != null)
+                    items.add(copied);
+            }
+            return DocGenPdfDocument.arrayValue(items);
+        }
+        if (v.kind == 'dict') {
+            DocGenPdfDocument.Value dict = DocGenPdfDocument.dictValue();
+            for (String key : v.entries.keySet()) {
+                DocGenPdfDocument.Value copied = copyRemapped(v.entries.get(key), remap, depth + 1);
+                if (copied != null)
+                    dict.entries.put(key, copied);
+            }
+            return dict;
+        }
+        return v;
+    }
+
     private static void remapValues(DocGenPdfDocument.Value v, Map<String, Integer> remap, Integer depth) {
         if (depth > 128)
             throw new DocGenPdfMergeException('PDF object nesting is too deep.');
@@ -315,6 +600,48 @@ global with sharing class DocGenPdfMerger {
                 new DocGenPdfDocument.Value('bool', packet.needAppearances ? 'true' : 'false')
             );
             catalog.entries.put('AcroForm', form);
+        }
+        if (!packet.ocgs.isEmpty()) {
+            // #658: keep every part's layers and their default on/off state.
+            DocGenPdfDocument.Value config = DocGenPdfDocument.dictValue();
+            config.entries.put('BaseState', DocGenPdfDocument.nameValue('ON'));
+            config.entries.put('OFF', DocGenPdfDocument.arrayValue(packet.ocOff));
+            config.entries.put('Order', DocGenPdfDocument.arrayValue(packet.ocOrder));
+            if (!packet.ocLocked.isEmpty())
+                config.entries.put('Locked', DocGenPdfDocument.arrayValue(packet.ocLocked));
+            if (!packet.ocRbGroups.isEmpty())
+                config.entries.put('RBGroups', DocGenPdfDocument.arrayValue(packet.ocRbGroups));
+            if (!packet.ocAutoStates.isEmpty())
+                config.entries.put('AS', DocGenPdfDocument.arrayValue(packet.ocAutoStates));
+            DocGenPdfDocument.Value props = DocGenPdfDocument.dictValue();
+            props.entries.put('OCGs', DocGenPdfDocument.arrayValue(packet.ocgs));
+            props.entries.put('D', config);
+            catalog.entries.put('OCProperties', props);
+        }
+        if (!packet.dests.isEmpty()) {
+            // #659: one name tree for every part's named destinations, keys in byte order.
+            List<String> hexNames = new List<String>(packet.dests.keySet());
+            hexNames.sort();
+            List<DocGenPdfDocument.Value> pairs = new List<DocGenPdfDocument.Value>();
+            for (String hexName : hexNames) {
+                pairs.add(new DocGenPdfDocument.Value('string', '<' + hexName + '>'));
+                pairs.add(packet.dests.get(hexName));
+            }
+            DocGenPdfDocument.Value tree = DocGenPdfDocument.dictValue();
+            tree.entries.put('Names', DocGenPdfDocument.arrayValue(pairs));
+            DocGenPdfDocument.Value nameDict = DocGenPdfDocument.dictValue();
+            nameDict.entries.put('Dests', tree);
+            catalog.entries.put('Names', nameDict);
+        }
+        if (packet.outlineFirst != null) {
+            // #659: every part's bookmarks, in part order.
+            DocGenPdfDocument.Value root = DocGenPdfDocument.dictValue();
+            root.entries.put('Type', DocGenPdfDocument.nameValue('Outlines'));
+            root.entries.put('First', packet.outlineFirst);
+            root.entries.put('Last', packet.outlineLastRef);
+            root.entries.put('Count', DocGenPdfDocument.numberValue(packet.outlineCount));
+            packet.objects.add(new OutputObject(packet.outlineRoot, root, null));
+            catalog.entries.put('Outlines', outputRef(packet.outlineRoot));
         }
         packet.objects.add(new OutputObject(1, pages, null));
         packet.objects.add(new OutputObject(2, catalog, null));
