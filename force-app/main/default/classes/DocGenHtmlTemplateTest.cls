@@ -1246,6 +1246,45 @@ private class DocGenHtmlTemplateTest {
         );
     }
 
+    // #481: the Designer now keeps table loops and conditions in the running header and
+    // footer as comments, as it does in the body. The header/footer merge must expand them.
+    @IsTest
+    static void designerTableCommentsRepeatRowsInHeaderAndFooter() {
+        Account acct = [SELECT Id FROM Account LIMIT 1];
+        insert new List<Contact>{
+            new Contact(AccountId = acct.Id, FirstName = 'Ava', LastName = 'Lindqvist'),
+            new Contact(AccountId = acct.Id, FirstName = 'Ben', LastName = 'Okafor')
+        };
+        Id tmplId = createHtmlTemplate(
+            '<table><tbody><tr><th>Contacts on {Name}</th></tr><!--{#Contacts}-->' +
+            '<tr><td>HDR {FirstName} {LastName}</td></tr><!--{/Contacts}--></tbody></table>',
+            '<table><tbody><tr><td>Page {PageNumber}</td>' +
+                '<!--{#IF Industry = \'Technology\'}--><td>FTR tech</td><!--{:else}--><td>FTR other</td><!--{/IF}-->' +
+                '</tr></tbody></table>',
+            '<html><body><p>Body {Name}</p></body></html>'
+        );
+        update new DocGen_Template__c(
+            Id = tmplId,
+            Query_Config__c = 'Name, Industry, (SELECT FirstName, LastName FROM Contacts ORDER BY FirstName)'
+        );
+
+        Test.startTest();
+        DocGenService.generatePdfBlob(tmplId, acct.Id);
+        Test.stopTest();
+
+        String rendered = DocGenService.lastRenderedHtml.replace('<!---->', '');
+        System.assert(
+            rendered.contains('<tr><td>HDR Ava Lindqvist</td></tr><tr><td>HDR Ben Okafor</td></tr>'),
+            'Each contact must get its own header row: ' + rendered
+        );
+        System.assert(
+            rendered.contains('<td>FTR tech</td>') && !rendered.contains('FTR other'),
+            'The footer condition must keep only the matching cell: ' + rendered
+        );
+        System.assert(!rendered.contains('{#Contacts}'), 'No loop tag may print in the header: ' + rendered);
+        System.assert(!rendered.contains('{#IF'), 'No condition tag may print in the footer: ' + rendered);
+    }
+
     // Designer live PDF preview: draft HTML replaces the saved body for the
     // merge, renders through the real pipeline, and never touches versions.
     @IsTest

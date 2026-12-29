@@ -34,6 +34,7 @@ import {
     prettyPrintHtml,
     scopeHtmlForInlinePreview,
     protectTableMergeTags,
+    chromeBandMarkup,
     buildTagPalette,
     buildBlockPalette,
     splitRegions,
@@ -9837,8 +9838,10 @@ export default class DocGenAdmin extends NavigationMixin(LightningElement) {
             }
             const stored = (which === 'header' ? this.editTemplateHeaderHtml : this.editTemplateFooterHtml) || '';
             if (this._bandMounted !== band || this._bandSource[which] !== stored) {
+                // Table loops and conditions are kept as comments so the browser does not
+                // move them above the table (#481), exactly as on the body canvas.
                 // eslint-disable-next-line @lwc/lwc/no-inner-html -- deliberate manual-DOM band write; content is re-cleaned by _extractBandHtml on the way out
-                band.innerHTML = stored || '<p><br/></p>';
+                band.innerHTML = chromeBandMarkup(stored);
                 this._bandSource[which] = stored;
                 band.setAttribute('contenteditable', 'true');
                 band.setAttribute('spellcheck', 'false');
