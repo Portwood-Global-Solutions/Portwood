@@ -34,6 +34,28 @@ The report runs as the Flow user when the action starts, so the job uses the rep
 
 If a scheduled Flow starts once per matching record, adding a bulk action that already queries all records can launch the entire run many times. Design one launch per intended batch, or pass the intended record IDs with a deliberate batching strategy.
 
+#### Start documents when many records are saved together
+
+A record-triggered Flow can call this action for every record in an import or a mass edit. Each record then gets its own job. Set **WHERE Condition** to a text formula that selects only the saved record:
+
+```text
+"Id = '" & {!$Record.Id} & "'"
+```
+
+In 3.68.0 and earlier, the action fails with `Too many SOQL queries: 101` when more than 20 records are saved together, and those records are not saved. Later releases handle these saves. A request that cannot start returns **Success** = False and an **Error Message**, and the other requests continue.
+
+Salesforce limits still apply to one transaction:
+
+| Limit                | What it means                                                                                                                |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Waiting batch jobs   | Salesforce holds up to 100 waiting batch jobs for the whole org. A request over the limit returns an error.                  |
+| **Merge in Browser** | One transaction can start up to 50 of these jobs. Further requests return an error.                                          |
+| 100 SOQL queries     | Your Flow's other elements and any triggers share this limit. Going over it stops the whole transaction, including the save. |
+
+For larger saves, make one request that covers many records: put the IDs in a **Record IDs** collection, or use a **WHERE Condition** that matches them all. One job then handles every record. In a Flow loop, add each ID to a collection inside the loop and call the action once, after the loop. Calling the action inside the loop uses queries every time.
+
+**You are done when** a test import of more than 20 records saves every record, and Portwood job history shows a completed job for each one.
+
 #### Follow the result
 
 Store **Success**, **Error Message**, and **Job ID**. Add a Decision for an unsuccessful response and a fault connector for an unexpected action failure.

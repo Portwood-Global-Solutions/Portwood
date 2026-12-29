@@ -109,8 +109,17 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
     global static List<Response> generateBulkDocuments(List<Request> requests) {
         List<Response> responses = new List<Response>();
 
+        // #815 â€” a limit exception cannot be caught, so SOQL and DML must not grow with the
+        // number of requests: read all templates once here, then insert all jobs and write
+        // all failure logs once at the end. Merge in Browser inserts per request, but
+        // Salesforce's limit on Queueable jobs stops it, with a catchable error, first.
+        TemplateLookup templates = new TemplateLookup(requests);
+        List<Pending> pendingJobs = new List<Pending>();
+        List<DocGenErrorLogger.Entry> failures = new List<DocGenErrorLogger.Entry>();
+
         for (Request req : requests) {
             Response res = new Response();
+            responses.add(res);
 
             String effectiveCondition;
             try {
@@ -118,12 +127,8 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
                 // DocGenFlowAction. Resolution happens inside the try so a bad API
                 // name surfaces on the Error Message output instead of faulting
                 // the interview.
-                if (req.templateId == null) {
-                    req.templateId = DocGenService.templateIdByApiName(req.templateApiName);
-                }
-                if (req.templateId == null) {
-                    throw new DocGenException('Provide Template ID or Template API Name.');
-                }
+                DocGen_Template__c template = templates.find(req);
+                req.templateId = template.Id;
 
                 // Fail closed when a Flow supplies an empty record collection.
                 // Without this guard, buildEffectiveCondition() returned null and
@@ -154,7 +159,7 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
                 // A saved report resolves to the same `Id IN (...)` clause the Bulk
                 // Generation screen uses, built only from typed IDs the report returned.
                 String filterObject = (req.recordIds != null || fromReport) && String.isNotBlank(req.queryCondition)
-                    ? DocGenBulkController.templateBaseObject(req.templateId)
+                    ? template.Base_Object_API__c
                     : null;
                 if (fromReport) {
                     String reportCondition = DocGenBulkController.reportConditionInternal(
@@ -167,10 +172,10 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
                     effectiveCondition = buildEffectiveCondition(filterObject, req.queryCondition, req.recordIds);
                 }
 
-                // submitJobInternal, NOT submitJob: the @AuraEnabled entry point
-                // raises AuraHandledException, which cannot be thrown outside an
-                // Aura/VF request and instead produces an UNCATCHABLE
-                // LimitException. Calling it from a Flow faulted the whole
+                // The *Internal methods, NOT the @AuraEnabled ones: those entry points
+                // raise AuraHandledException, which cannot be thrown outside an
+                // Aura/VF request and instead produce an UNCATCHABLE
+                // LimitException. Calling one from a Flow faulted the whole
                 // interview and made these Success/Error Message outputs
                 // unreachable for the commonest failure of all â€” a bad template Id.
                 if (req.browserMerge == true) {
@@ -178,8 +183,8 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
                     // single job saves each record's PDF to that record and the job's
                     // Files, and merges those PDFs in the browser. It used to be
                     // silently dropped whenever Merge PDFs in Browser was on.
-                    res.jobId = DocGenBulkController.submitBrowserMergeJobInternal(
-                        req.templateId,
+                    res.jobId = DocGenBrowserPdf.submitForTemplate(
+                        templates.browserTemplate(req.templateId),
                         effectiveCondition,
                         req.jobLabel,
                         req.batchSize,
@@ -188,44 +193,142 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
                         req.keepIndividualFiles == true
                     );
                     res.downloadUrl = DocGenBrowserPdf.pageUrl(res.jobId);
-                } else if (fromReport) {
-                    res.jobId = DocGenBulkController.submitReportJobInternal(
-                        req.templateId,
-                        effectiveCondition,
-                        req.jobLabel,
-                        mergePdf,
-                        batchSize,
-                        mergeOnly,
-                        req.sortOrder,
-                        req.duplexPadding
-                    );
+                    res.success = true;
                 } else {
-                    res.jobId = DocGenBulkController.submitJobInternal(
-                        req.templateId,
-                        effectiveCondition,
-                        req.jobLabel,
-                        mergePdf,
-                        batchSize,
-                        mergeOnly,
-                        req.sortOrder,
-                        req.duplexPadding
-                    );
+                    Pending pending = new Pending();
+                    pending.req = req;
+                    pending.res = res;
+                    try {
+                        pending.submission = DocGenBulkController.prepareSubmission(
+                            template,
+                            effectiveCondition,
+                            req.jobLabel,
+                            mergePdf,
+                            batchSize,
+                            mergeOnly,
+                            req.sortOrder,
+                            req.duplexPadding,
+                            fromReport
+                        );
+                    } catch (Exception e) {
+                        throw DocGenBulkController.submissionError(e);
+                    }
+                    pendingJobs.add(pending);
                 }
-                res.success = true;
             } catch (Exception e) {
-                DocGenErrorLogger.logBulkFlowFailure(
-                    e,
-                    req == null ? null : req.templateId,
-                    effectiveCondition,
-                    req == null ? null : req.jobLabel
+                failures.add(
+                    DocGenErrorLogger.bulkFlowFailure(
+                        e,
+                        req == null ? null : req.templateId,
+                        effectiveCondition,
+                        req == null ? null : req.jobLabel
+                    )
                 );
                 res.errorMessage = e.getMessage();
                 res.success = false;
             }
-            responses.add(res);
         }
 
+        startPending(pendingJobs, failures);
+        DocGenErrorLogger.logAll(failures);
         return responses;
+    }
+
+    /** A request that passed its checks and is waiting for its job to be created. */
+    private class Pending {
+        private Request req;
+        private Response res;
+        private DocGenBulkController.BulkSubmission submission;
+    }
+
+    private static void startPending(List<Pending> pendingJobs, List<DocGenErrorLogger.Entry> failures) {
+        List<DocGenBulkController.BulkSubmission> submissions = new List<DocGenBulkController.BulkSubmission>();
+        for (Pending pending : pendingJobs) {
+            submissions.add(pending.submission);
+        }
+        DocGenBulkController.startSubmissions(submissions);
+        for (Pending pending : pendingJobs) {
+            pending.res.success = pending.submission.error == null;
+            if (pending.res.success) {
+                pending.res.jobId = pending.submission.job.Id;
+                continue;
+            }
+            Exception error = DocGenBulkController.submissionError(pending.submission.error);
+            pending.res.errorMessage = error.getMessage();
+            failures.add(
+                DocGenErrorLogger.bulkFlowFailure(
+                    error,
+                    pending.req.templateId,
+                    pending.submission.job.Query_Condition__c,
+                    pending.req.jobLabel
+                )
+            );
+        }
+    }
+
+    /**
+     * The templates one call refers to, by ID or API Name. Not cached between calls, so a
+     * later call in the same transaction sees template changes made in between.
+     */
+    private class TemplateLookup {
+        private Map<Id, DocGen_Template__c> byId = new Map<Id, DocGen_Template__c>();
+        private Map<String, DocGen_Template__c> byApiName = new Map<String, DocGen_Template__c>();
+        private Map<Id, DocGen_Template__c> forBrowser;
+        private String loadError;
+
+        private TemplateLookup(List<Request> requests) {
+            Set<Id> ids = new Set<Id>();
+            Set<String> apiNames = new Set<String>();
+            for (Request req : requests) {
+                if (req != null && req.templateId != null) {
+                    ids.add(req.templateId);
+                } else if (req != null && String.isNotBlank(req.templateApiName)) {
+                    apiNames.add(req.templateApiName);
+                }
+            }
+            if (ids.isEmpty() && apiNames.isEmpty()) {
+                return;
+            }
+            try {
+                for (DocGen_Template__c template : DocGenBulkController.submissionTemplates(ids, apiNames)) {
+                    byId.put(template.Id, template);
+                    if (String.isNotBlank(template.API_Name__c)) {
+                        // API Name is not case-sensitive.
+                        byApiName.put(template.API_Name__c.toLowerCase(), template);
+                    }
+                }
+            } catch (Exception e) {
+                // Reported on each request's Error Message, never as a Flow fault.
+                loadError = e.getMessage();
+            }
+        }
+
+        private DocGen_Template__c find(Request req) {
+            Boolean useId = req.templateId != null;
+            if (!useId && String.isBlank(req.templateApiName)) {
+                throw new DocGenException('Provide Template ID or Template API Name.');
+            }
+            if (loadError != null) {
+                throw new DocGenException(loadError);
+            }
+            DocGen_Template__c template = useId
+                ? byId.get(req.templateId)
+                : byApiName.get(req.templateApiName.toLowerCase());
+            if (template == null) {
+                throw new DocGenException(
+                    useId ? 'Template not found.' : DocGenService.unknownApiNameMessage(req.templateApiName)
+                );
+            }
+            return template;
+        }
+
+        /** The template if this user may use it for Merge in Browser, otherwise null. */
+        private DocGen_Template__c browserTemplate(Id templateId) {
+            if (forBrowser == null) {
+                forBrowser = DocGenBrowserPdf.selectableTemplates(byId.values());
+            }
+            return forBrowser.get(templateId);
+        }
     }
 
     /**

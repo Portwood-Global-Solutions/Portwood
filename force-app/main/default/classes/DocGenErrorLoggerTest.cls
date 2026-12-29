@@ -18,7 +18,11 @@ private class DocGenErrorLoggerTest {
         }
 
         Test.startTest();
-        DocGenErrorLogger.logBulkFlowFailure(cause, template.Id, 'Name = \'Acme\'', 'Nightly Job');
+        DocGenErrorLogger.logAll(
+            new List<DocGenErrorLogger.Entry>{
+                DocGenErrorLogger.bulkFlowFailure(cause, template.Id, 'Name = \'Acme\'', 'Nightly Job')
+            }
+        );
         Test.stopTest();
 
         List<DocGen_Error_Log__c> logs = [

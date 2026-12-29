@@ -3457,28 +3457,6 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
     }
 
     /**
-     * Bulk entry points check this before a job exists, so a template set to HTML
-     * output fails once at submit instead of once per record inside the batch.
-     */
-    public static void assertTemplateNotHtmlOutput(Id templateId) {
-        if (templateId == null) {
-            return;
-        }
-        DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'Output_Format__c' });
-        /* code-analyzer-suppress ApexFlsViolation */
-        List<DocGen_Template__c> tpls = [
-            SELECT Output_Format__c
-            FROM DocGen_Template__c
-            WHERE Id = :templateId
-            WITH SYSTEM_MODE
-            LIMIT 1
-        ];
-        if (!tpls.isEmpty() && tpls[0].Output_Format__c == 'HTML') {
-            throw new DocGenException(HTML_OUTPUT_ONLY_MESSAGE);
-        }
-    }
-
-    /**
      * Merges an HTML or Canvas template set to HTML output and returns the merged
      * document as text. Same merge as the PDF (same @page CSS, running header and
      * footer, admin watermark and custom-font CSS), then stops short of Blob.toPdf.
@@ -13397,13 +13375,15 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             LIMIT 1
         ];
         if (tpls.isEmpty()) {
-            throw new DocGenException(
-                'No Portwood Template found with API Name \'' +
-                    apiName +
-                    '\'. Set the API Name field on the template, or pass Template ID instead.'
-            );
+            throw new DocGenException(unknownApiNameMessage(apiName));
         }
         return tpls[0].Id;
+    }
+
+    public static String unknownApiNameMessage(String apiName) {
+        return 'No Portwood Template found with API Name \'' +
+            apiName +
+            '\'. Set the API Name field on the template, or pass Template ID instead.';
     }
 
     public static Map<String, Object> mergeTemplateForSignature(Id templateId, String recordIdStr) {

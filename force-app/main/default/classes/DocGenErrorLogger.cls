@@ -119,7 +119,8 @@ public without sharing class DocGenErrorLogger { // NOPMD AvoidPublicWithoutShar
         log(entry);
     }
 
-    public static void logBulkFlowFailure(Exception cause, Id templateId, String effectiveCondition, String jobLabel) {
+    /** Describes one failed bulk Flow request. Collect these and write them with logAll(). */
+    public static Entry bulkFlowFailure(Exception cause, Id templateId, String effectiveCondition, String jobLabel) {
         Entry entry = new Entry();
         entry.context = 'DocGenBulkFlowAction';
         entry.operation = 'Generate Bulk Documents';
@@ -130,7 +131,24 @@ public without sharing class DocGenErrorLogger { // NOPMD AvoidPublicWithoutShar
             safeValue(jobLabel) +
             '\ncondition=' +
             truncate(safeValue(effectiveCondition), 4000);
-        log(entry);
+        return entry;
+    }
+
+    /** Writes several entries with one DML statement, however many there are. Never throws. */
+    public static void logAll(List<Entry> entries) {
+        try {
+            if (entries == null || entries.isEmpty()) {
+                return;
+            }
+            List<DocGen_Error_Log__c> rows = new List<DocGen_Error_Log__c>();
+            for (Entry entry : entries) {
+                rows.add(buildRow(entry));
+            }
+            /* code-analyzer-suppress ApexFlsViolation */
+            Database.insert(rows, false); // internal diagnostics; never require caller create-FLS on log fields
+        } catch (Exception ignored) {
+            String noop = ignored.getMessage(); // NOPMD UnusedLocalVariable
+        }
     }
 
     public static void log(Entry entry) {

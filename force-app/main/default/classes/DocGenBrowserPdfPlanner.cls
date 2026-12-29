@@ -17,13 +17,17 @@ public with sharing class DocGenBrowserPdfPlanner implements Queueable {
         this.blockSize = blockSize;
     }
 
+    public static void assertCanEnqueue() {
+        if (Limits.getQueueableJobs() >= Limits.getLimitQueueableJobs()) {
+            throw new DocGenException('This transaction cannot start another browser PDF job.');
+        }
+    }
+
     public static Id enqueue(Id jobId, String baseObject, String condition, String sortOrder, Integer blockSize) {
         if (blockSize == null || blockSize < 1 || blockSize > 40) {
             throw new DocGenException('Choose a browser PDF batch size from 1 to 40.');
         }
-        if (Limits.getQueueableJobs() >= Limits.getLimitQueueableJobs()) {
-            throw new DocGenException('This transaction cannot start another browser PDF job.');
-        }
+        assertCanEnqueue();
         // The submission service validates the object, filters and sort clauses before planning.
         String query = 'SELECT Id FROM ' + baseObject;
         if (String.isNotBlank(condition)) {
