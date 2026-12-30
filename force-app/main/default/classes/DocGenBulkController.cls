@@ -1741,12 +1741,117 @@ public with sharing class DocGenBulkController {
         Boolean duplexPadding,
         Boolean fromReport
     ) {
+        return submitJobInternal(
+            templateId,
+            condition,
+            jobLabel,
+            mergePdf,
+            batchSize,
+            mergeOnly,
+            sortOrder,
+            duplexPadding,
+            fromReport,
+            null
+        );
+    }
+
+    // Scoped to one invocation so later template edits and runAs calls see fresh data.
+    public class FlowTemplates {
+        private Map<Id, DocGen_Template__c> rows;
+        private Map<String, Id> names = new Map<String, Id>();
+
+        public FlowTemplates(Set<Id> ids, Set<String> apiNames) {
+            DocGenFlsGuard.assertAccessible(
+                DocGen_Template__c.sObjectType,
+                new Set<String>{ 'Base_Object_API__c', 'Record_Filter__c', 'Output_Format__c', 'Type__c' }
+            );
+            if (!apiNames.isEmpty()) {
+                DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'API_Name__c' });
+                /* code-analyzer-suppress ApexFlsViolation */
+                for (DocGen_Template__c row : [
+                    SELECT Id, API_Name__c
+                    FROM DocGen_Template__c
+                    WHERE API_Name__c IN :apiNames
+                    WITH SYSTEM_MODE
+                ]) {
+                    names.put(row.API_Name__c.toLowerCase(), row.Id);
+                    ids.add(row.Id);
+                }
+            }
+            /* code-analyzer-suppress ApexFlsViolation */
+            rows = new Map<Id, DocGen_Template__c>(
+                [
+                    SELECT Id, Base_Object_API__c, Record_Filter__c, Output_Format__c, Type__c
+                    FROM DocGen_Template__c
+                    WHERE Id IN :ids
+                    WITH SYSTEM_MODE
+                ]
+            );
+        }
+
+        public Id resolve(String apiName) {
+            Id resolved = names.get(apiName.toLowerCase());
+            if (resolved == null) {
+                throw new DocGenException('No Portwood Template found with API Name ' + apiName + '.');
+            }
+            return resolved;
+        }
+
+        private DocGen_Template__c lookup(Id templateId) {
+            if (!rows.containsKey(templateId)) {
+                throw new DocGenException('Template not found.');
+            }
+            return rows.get(templateId);
+        }
+
+        public String baseObject(Id templateId) {
+            return lookup(templateId).Base_Object_API__c;
+        }
+
+        public Id submit(
+            DocGenBulkFlowAction.Request req,
+            String condition,
+            Boolean mergePdf,
+            Integer batchSize,
+            Boolean mergeOnly
+        ) {
+            return DocGenBulkController.submitJobInternal(
+                req.templateId,
+                condition,
+                req.jobLabel,
+                mergePdf,
+                batchSize,
+                mergeOnly,
+                req.sortOrder,
+                req.duplexPadding,
+                false,
+                lookup(req.templateId)
+            );
+        }
+    }
+
+    private static Id submitJobInternal(
+        Id templateId,
+        String condition,
+        String jobLabel,
+        Boolean mergePdf,
+        Integer batchSize,
+        Boolean mergeOnly,
+        String sortOrder,
+        Boolean duplexPadding,
+        Boolean fromReport,
+        DocGen_Template__c loaded
+    ) {
         try {
             // #718 — an .html file can only be downloaded from the record page.
-            DocGenService.assertTemplateNotHtmlOutput(templateId);
+            if (loaded == null) {
+                DocGenService.assertTemplateNotHtmlOutput(templateId);
+            } else if (loaded.Output_Format__c == 'HTML') {
+                throw new DocGenException(DocGenService.HTML_OUTPUT_ONLY_MESSAGE);
+            }
             Boolean isMergeOnly = (mergeOnly == true);
             Boolean isMergeMode = (mergePdf == true) || isMergeOnly;
-            if (isMergeMode && isFillablePdfTemplate(templateId)) {
+            if (isMergeMode && (loaded == null ? isFillablePdfTemplate(templateId) : loaded.Type__c == 'PDF')) {
                 throw new DocGenException(
                     'Fillable PDF templates can be generated in bulk as Individual Files. ' +
                     'Turn off Merged PDF and Merge Only for this template.'
@@ -1755,7 +1860,10 @@ public with sharing class DocGenBulkController {
             // Fail up front rather than per-record. generateHtmlForRecord throws for
             // these too, but only once the batch is already running — which surfaces
             // as N failed records on a job that should never have started.
-            String unmergeable = isMergeMode ? unmergeableTemplateType(templateId) : null;
+            String unmergeable;
+            if (isMergeMode) {
+                unmergeable = loaded == null ? unmergeableTemplateType(templateId) : unmergeableType(loaded.Type__c);
+            }
             if (unmergeable != null) {
                 throw new DocGenException(
                     unmergeable +
@@ -1770,7 +1878,10 @@ public with sharing class DocGenBulkController {
             // a job that never leaves Processing instead of "Unknown sort field".
             String safeSortOrder = String.isBlank(sortOrder)
                 ? null
-                : normalizeSortOrder(templateBaseObject(templateId), sortOrder);
+                : normalizeSortOrder(
+                      loaded == null ? templateBaseObject(templateId) : loaded.Base_Object_API__c,
+                      sortOrder
+                  );
 
             // Duplex padding (#382) only applies to a Combined PDF; it is
             // meaningless on an Individual-Files job, so it's dropped there
@@ -1780,7 +1891,7 @@ public with sharing class DocGenBulkController {
             // #542/#600 — check the selection DocGenBatch.start() will run (job condition and
             // the template's Record Filter together) here, so a filter it would reject fails
             // at submit instead of leaving a job that never leaves Processing.
-            assertBulkSelectionValid(templateId, condition);
+            assertBulkSelectionValid(templateId, condition, loaded);
 
             // 1. Create Job Record
             DocGen_Job__c job = new DocGen_Job__c(
@@ -1818,7 +1929,9 @@ public with sharing class DocGenBulkController {
 
             // 2. Run Batch — user-configurable batch size (default 1, max 200)
             Integer size = (batchSize != null && batchSize >= 1 && batchSize <= 200) ? batchSize : 1;
-            DocGenBatch batch = new DocGenBatch(job.Id, isMergeMode, isMergeOnly);
+            DocGenBatch batch = loaded == null
+                ? new DocGenBatch(job.Id, isMergeMode, isMergeOnly)
+                : DocGenBatch.forFlow(job.Id, isMergeMode, isMergeOnly);
             if (fromReport && isMergeOnly) {
                 batch.setReportMergeBatchSize(size);
             }
@@ -1835,7 +1948,7 @@ public with sharing class DocGenBulkController {
      * The SObject a template runs against — the schema a sort clause is validated
      * against and Flow uses to combine a condition with explicit record IDs.
      */
-    private static void assertBulkSelectionValid(Id templateId, String condition) {
+    private static void assertBulkSelectionValid(Id templateId, String condition, DocGen_Template__c loaded) {
         if (templateId == null) {
             return;
         }
@@ -1844,13 +1957,15 @@ public with sharing class DocGenBulkController {
             new Set<String>{ 'Base_Object_API__c', 'Record_Filter__c' }
         );
         /* code-analyzer-suppress ApexFlsViolation */
-        List<DocGen_Template__c> templates = [
-            SELECT Base_Object_API__c, Record_Filter__c
-            FROM DocGen_Template__c
-            WHERE Id = :templateId
-            WITH SYSTEM_MODE
-            LIMIT 1
-        ];
+        List<DocGen_Template__c> templates = loaded == null
+            ? [
+                  SELECT Base_Object_API__c, Record_Filter__c
+                  FROM DocGen_Template__c
+                  WHERE Id = :templateId
+                  WITH SYSTEM_MODE
+                  LIMIT 1
+              ]
+            : new List<DocGen_Template__c>{ loaded };
         if (!templates.isEmpty()) {
             DocGenBulkCondition.combineRouted(
                 templates[0].Base_Object_API__c,
@@ -1921,7 +2036,10 @@ public with sharing class DocGenBulkController {
         if (templates.isEmpty()) {
             return null;
         }
-        String t = templates[0].Type__c;
+        return unmergeableType(templates[0].Type__c);
+    }
+
+    private static String unmergeableType(String t) {
         return (t == 'PowerPoint' || t == 'Excel') ? t : null;
     }
 
