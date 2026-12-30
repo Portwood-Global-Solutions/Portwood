@@ -182,7 +182,9 @@ global with sharing class DocGenBulkFlowAction { // NOPMD AvoidGlobalModifier â€
                 // A saved report resolves to the same `Id IN (...)` clause the Bulk
                 // Generation screen uses, built only from typed IDs the report returned.
                 String filterObject = (req.recordIds != null || fromReport) && String.isNotBlank(req.queryCondition)
-                    ? (pooled ? templates.baseObject(req.templateId) : DocGenBulkController.templateBaseObject(req.templateId))
+                    ? (pooled
+                          ? templates.baseObject(req.templateId)
+                          : DocGenBulkController.templateBaseObject(req.templateId))
                     : null;
                 if (fromReport) {
                     String reportCondition = DocGenBulkController.reportConditionInternal(

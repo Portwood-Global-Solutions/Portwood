@@ -1742,8 +1742,16 @@ public with sharing class DocGenBulkController {
         Boolean fromReport
     ) {
         return submitJobInternal(
-            templateId, condition, jobLabel, mergePdf, batchSize, mergeOnly,
-            sortOrder, duplexPadding, fromReport, null
+            templateId,
+            condition,
+            jobLabel,
+            mergePdf,
+            batchSize,
+            mergeOnly,
+            sortOrder,
+            duplexPadding,
+            fromReport,
+            null
         );
     }
 
@@ -1761,17 +1769,24 @@ public with sharing class DocGenBulkController {
                 DocGenFlsGuard.assertAccessible(DocGen_Template__c.sObjectType, new Set<String>{ 'API_Name__c' });
                 /* code-analyzer-suppress ApexFlsViolation */
                 for (DocGen_Template__c row : [
-                    SELECT Id, API_Name__c FROM DocGen_Template__c WHERE API_Name__c IN :apiNames WITH SYSTEM_MODE
+                    SELECT Id, API_Name__c
+                    FROM DocGen_Template__c
+                    WHERE API_Name__c IN :apiNames
+                    WITH SYSTEM_MODE
                 ]) {
                     names.put(row.API_Name__c.toLowerCase(), row.Id);
                     ids.add(row.Id);
                 }
             }
             /* code-analyzer-suppress ApexFlsViolation */
-            rows = new Map<Id, DocGen_Template__c>([
-                SELECT Id, Base_Object_API__c, Record_Filter__c, Output_Format__c, Type__c
-                FROM DocGen_Template__c WHERE Id IN :ids WITH SYSTEM_MODE
-            ]);
+            rows = new Map<Id, DocGen_Template__c>(
+                [
+                    SELECT Id, Base_Object_API__c, Record_Filter__c, Output_Format__c, Type__c
+                    FROM DocGen_Template__c
+                    WHERE Id IN :ids
+                    WITH SYSTEM_MODE
+                ]
+            );
         }
 
         public Id resolve(String apiName) {
@@ -1793,11 +1808,24 @@ public with sharing class DocGenBulkController {
             return lookup(templateId).Base_Object_API__c;
         }
 
-        public Id submit(DocGenBulkFlowAction.Request req, String condition, Boolean mergePdf,
-            Integer batchSize, Boolean mergeOnly) {
+        public Id submit(
+            DocGenBulkFlowAction.Request req,
+            String condition,
+            Boolean mergePdf,
+            Integer batchSize,
+            Boolean mergeOnly
+        ) {
             return DocGenBulkController.submitJobInternal(
-                req.templateId, condition, req.jobLabel, mergePdf, batchSize, mergeOnly,
-                req.sortOrder, req.duplexPadding, false, lookup(req.templateId)
+                req.templateId,
+                condition,
+                req.jobLabel,
+                mergePdf,
+                batchSize,
+                mergeOnly,
+                req.sortOrder,
+                req.duplexPadding,
+                false,
+                lookup(req.templateId)
             );
         }
     }
@@ -1850,7 +1878,10 @@ public with sharing class DocGenBulkController {
             // a job that never leaves Processing instead of "Unknown sort field".
             String safeSortOrder = String.isBlank(sortOrder)
                 ? null
-                : normalizeSortOrder(loaded == null ? templateBaseObject(templateId) : loaded.Base_Object_API__c, sortOrder);
+                : normalizeSortOrder(
+                      loaded == null ? templateBaseObject(templateId) : loaded.Base_Object_API__c,
+                      sortOrder
+                  );
 
             // Duplex padding (#382) only applies to a Combined PDF; it is
             // meaningless on an Individual-Files job, so it's dropped there
@@ -1926,13 +1957,15 @@ public with sharing class DocGenBulkController {
             new Set<String>{ 'Base_Object_API__c', 'Record_Filter__c' }
         );
         /* code-analyzer-suppress ApexFlsViolation */
-        List<DocGen_Template__c> templates = loaded == null ? [
-            SELECT Base_Object_API__c, Record_Filter__c
-            FROM DocGen_Template__c
-            WHERE Id = :templateId
-            WITH SYSTEM_MODE
-            LIMIT 1
-        ] : new List<DocGen_Template__c>{ loaded };
+        List<DocGen_Template__c> templates = loaded == null
+            ? [
+                  SELECT Base_Object_API__c, Record_Filter__c
+                  FROM DocGen_Template__c
+                  WHERE Id = :templateId
+                  WITH SYSTEM_MODE
+                  LIMIT 1
+              ]
+            : new List<DocGen_Template__c>{ loaded };
         if (!templates.isEmpty()) {
             DocGenBulkCondition.combineRouted(
                 templates[0].Base_Object_API__c,
