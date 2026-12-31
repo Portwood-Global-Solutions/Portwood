@@ -184,6 +184,48 @@ private class DocGenDocxTemplateLinterTest {
         );
     }
 
+    private static Blob largeTableFreeConditionalDocx() {
+        // Issue #856: 53 matched conditions with formatted runs but no rows.
+        String run = '<w:r><w:rPr><w:b/><w:sz w:val="22"/><w:color w:val="111111"/></w:rPr><w:t>x</w:t></w:r>';
+        String para =
+            '<w:p><w:r><w:t>{#IF Flag = 1}</w:t></w:r>' +
+            run.repeat(20) +
+            '<w:r><w:t>{/IF}</w:t></w:r></w:p>';
+        return buildDocx(XML_HEAD + '<w:body>' + para.repeat(53) + '</w:body></w:document>');
+    }
+
+    @isTest
+    static void largeTableFreeConditionalDocumentPreservesAllWarnings() {
+        Blob doc = largeTableFreeConditionalDocx();
+        Test.startTest();
+        List<DocGenAiHtmlValidator.Finding> findings = DocGenDocxTemplateLinter.lint(doc);
+        Test.stopTest();
+        System.assertEquals(53, findings.size(), 'every conditional must retain its paragraph-fallback warning');
+        for (DocGenAiHtmlValidator.Finding f : findings) {
+            System.assertEquals('Loop not inside a single table row', f.rule, 'no row contains these conditions');
+        }
+    }
+
+    @isTest
+    static void nestedRowsBindToTheirNearestEnclosingRow() {
+        String xml =
+            XML_HEAD +
+            '<w:body><w:tbl><w:tr><w:tc>' +
+            p('{#Lines}') +
+            tableRow('{#Children}{Name}{/Children}') +
+            p('{/Lines}') +
+            '</w:tc></w:tr></w:tbl>' +
+            p('{#Other}{Name}{/Other}') +
+            p('{#Escaped}{Name}') +
+            '<w:r><w:t>{/Escaped}</w:t></w:r>' +
+            '</w:body></w:document>';
+        List<DocGenAiHtmlValidator.Finding> findings = DocGenDocxTemplateLinter.lint(buildDocx(xml));
+        System.assertEquals(null, findRule(findings, 'Row-binding collision'), 'nested loops bind to distinct rows');
+        System.assertEquals(2, findings.size(), 'only the paragraph loop and misplaced closer should warn');
+        System.assertNotEquals(null, findRule(findings, 'Loop not inside a single table row'));
+        System.assertNotEquals(null, findRule(findings, 'Closing tag outside a container'));
+    }
+
     @isTest
     static void closingTagOutsideAnyContainerIsReported() {
         // The closer escaped to the body root, outside every paragraph.
@@ -379,6 +421,32 @@ private class DocGenDocxTemplateLinterTest {
         for (DocGenAiHtmlValidator.Finding f : warnings) {
             System.assertEquals('warning', f.action, 'lint never repairs or removes — every finding is a warning');
         }
+    }
+
+    @isTest
+    static void saveLargeTableFreeConditionalDocumentCreatesVersion() {
+        DocGen_Template__c tpl = newWordTemplate();
+        ContentVersion cv = new ContentVersion(
+            Title = 'LargeConditionalBody',
+            PathOnClient = 'LargeConditionalBody.docx',
+            VersionData = largeTableFreeConditionalDocx()
+        );
+        insert cv;
+        Map<String, Object> fields = new Map<String, Object>{
+            'Id' => tpl.Id,
+            'Name' => tpl.Name,
+            'Type__c' => 'Word',
+            'Base_Object_API__c' => 'Account',
+            'Output_Format__c' => 'PDF',
+            'Query_Config__c' => 'Name',
+            'Test_Record_Id__c' => null,
+            'Document_Title_Format__c' => null
+        };
+        Test.startTest();
+        Map<String, Object> res = DocGenController.saveTemplate(fields, true, cv.Id);
+        Test.stopTest();
+        System.assertNotEquals(null, res.get('createdVersionId'), 'the large document must save a new version');
+        System.assertEquals(53, (Integer) res.get('warningCount'), 'all 53 paragraph warnings must be returned');
     }
 
     @isTest
