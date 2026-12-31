@@ -85,10 +85,14 @@ public with sharing class DocGenDocxTemplateLinter {
         checkNestedSameRel(pr.pairs, findings);
         checkNestedIfs(pr.pairs, findings);
         checkEntityEncodedIf(xml, findings);
-        if (isWordPart) {
-            // Table-structure semantics are WordprocessingML-specific.
+        if (isWordPart && !pr.pairs.isEmpty()) {
+            // Scan row ranges once per part, not once per pair per check (#856).
+            List<Integer[]> rowRanges = collectRowRanges(xml);
+            for (Pair pair : pr.pairs) {
+                pair.enclosingRow = findEnclosingRow(rowRanges, pair.open.tag.xmlStart, pair.close.xmlEnd);
+            }
             checkStructuralPlacement(xml, pr, findings);
-            checkRowBindingCollision(xml, pr.pairs, findings);
+            checkRowBindingCollision(pr.pairs, findings);
         }
     }
 
@@ -324,8 +328,7 @@ public with sharing class DocGenDocxTemplateLinter {
         List<DocGenAiHtmlValidator.Finding> findings
     ) {
         for (Pair pair : pr.pairs) {
-            Integer[] enclosingRow = findEnclosingRow(xml, pair.open.tag.xmlStart, pair.close.xmlEnd);
-            if (enclosingRow != null) {
+            if (pair.enclosingRow != null) {
                 continue;
             }
             String closeContainer = isInsideAnyContainer(xml, pair.close.xmlStart);
@@ -354,9 +357,13 @@ public with sharing class DocGenDocxTemplateLinter {
         }
     }
 
-    /** Nearest <w:tr> that fully encloses both tags, or null. Mirrors extractLoopBody. */
-    private static Integer[] findEnclosingRow(String xml, Integer openOffset, Integer closeEnd) {
+    /** Collect the completed row ranges once for this XML part. */
+    private static List<Integer[]> collectRowRanges(String xml) {
         List<Integer[]> ranges = new List<Integer[]>();
+        // A document containing only paragraphs has no row ranges to scan.
+        if (!xml.contains('<w:tr') && !xml.contains('<a:tr')) {
+            return ranges;
+        }
         List<String> stackNames = new List<String>();
         List<Integer> stackStarts = new List<Integer>();
         Integer scan = 0;
@@ -403,6 +410,11 @@ public with sharing class DocGenDocxTemplateLinter {
             }
             scan = gt + 1;
         }
+        return ranges;
+    }
+
+    /** Nearest row that fully encloses both tags, or null. Mirrors extractLoopBody. */
+    private static Integer[] findEnclosingRow(List<Integer[]> ranges, Integer openOffset, Integer closeEnd) {
         Integer[] best = null;
         for (Integer[] r : ranges) {
             if (r[0] < openOffset && r[1] >= closeEnd) {
@@ -517,16 +529,11 @@ public with sharing class DocGenDocxTemplateLinter {
     //    fight over the same container. Word-only.
     // -----------------------------------------------------------------------
 
-    private static void checkRowBindingCollision(
-        String xml,
-        List<Pair> pairs,
-        List<DocGenAiHtmlValidator.Finding> findings
-    ) {
+    private static void checkRowBindingCollision(List<Pair> pairs, List<DocGenAiHtmlValidator.Finding> findings) {
         List<PairRow> withRows = new List<PairRow>();
         for (Pair p : pairs) {
-            Integer[] row = findEnclosingRow(xml, p.open.tag.xmlStart, p.close.xmlEnd);
-            if (row != null) {
-                withRows.add(new PairRow(p, row));
+            if (p.enclosingRow != null) {
+                withRows.add(new PairRow(p, p.enclosingRow));
             }
         }
         for (Integer i = 0; i < withRows.size(); i++) {
@@ -681,6 +688,7 @@ public with sharing class DocGenDocxTemplateLinter {
         Opener open;
         RawTag close;
         String rel;
+        Integer[] enclosingRow;
     }
 
     private class PairRow {
