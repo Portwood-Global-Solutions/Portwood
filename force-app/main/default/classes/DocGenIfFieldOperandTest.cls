@@ -115,6 +115,62 @@ private class DocGenIfFieldOperandTest {
     }
 
     @IsTest
+    static void blankFieldsOnRealRecords() {
+        // Real query results leave blank fields out of getPopulatedFieldsAsMap(), unlike the
+        // hand-built maps above.
+        Account acc = new Account(Name = 'Issue646 Blank', AnnualRevenue = 1000);
+        insert acc;
+        insert new List<Contact>{
+            new Contact(LastName = 'A', AccountId = acc.Id, Title = 'X', Department = 'X'),
+            new Contact(LastName = 'B', AccountId = acc.Id, Title = 'X')
+        };
+        List<String> configs = new List<String>{
+            'Name,AnnualRevenue,NumberOfEmployees,Site,Fax,(SELECT LastName,Title,Department FROM Contacts ORDER BY LastName)',
+            '{"v":3,"root":"Account","nodes":[{"id":"n0","object":"Account","fields":["Name","AnnualRevenue","NumberOfEmployees","Site","Fax"],"parentFields":[],"parentNode":null,"lookupField":null,"relationshipName":null},' +
+            '{"id":"n1","object":"Contact","fields":["LastName","Title","Department"],"parentFields":[],"parentNode":"n0","lookupField":"AccountId","relationshipName":"Contacts","orderBy":"LastName"}]}'
+        };
+        for (String config : configs) {
+            Map<String, Object> data = DocGenDataRetriever.getRecordData(acc.Id, 'Account', config);
+            Assert.areEqual('NO', run('AnnualRevenue < NumberOfEmployees', data), 'blank is not bigger');
+            Assert.areEqual('NO', run('AnnualRevenue <= NumberOfEmployees', data), 'blank is not bigger or equal');
+            Assert.areEqual('NO', run('NumberOfEmployees < AnnualRevenue', data), 'blank left side');
+            Assert.areEqual('YES', run('AnnualRevenue != NumberOfEmployees', data), 'value differs from blank');
+            Assert.areEqual('YES', run('Site = Fax', data), 'two blank fields are equal');
+            Assert.areEqual('NO', run('Site != Fax', data), 'two blank fields do not differ');
+            Assert.areEqual('YES', run('Name != Phone', data), 'Phone is not selected, so it stays text');
+            Assert.isFalse(DocGenService.isFieldOperand(data, 'Phone'), 'unselected field is a literal');
+            Assert.areEqual(
+                'A:same B:differ ',
+                DocGenService.processXmlForTest(
+                    '{#Contacts}{LastName}:{#IF Title = Department}same{:else}differ{/IF} {/Contacts}',
+                    data
+                ),
+                'second row has a blank Department'
+            );
+        }
+    }
+
+    @IsTest
+    static void emptyLookupOnRealRecord() {
+        Opportunity opp = new Opportunity(
+            Name = 'Issue646 No Account',
+            Amount = 500,
+            StageName = 'Prospecting',
+            CloseDate = Date.today().addDays(30)
+        );
+        insert opp;
+        Map<String, Object> data = DocGenDataRetriever.getRecordData(
+            opp.Id,
+            'Opportunity',
+            'Name,Amount,Account.Name,Account.AnnualRevenue'
+        );
+        Assert.areEqual('NO', run('Amount < Account.AnnualRevenue', data), 'no Account: nothing to compare with');
+        Assert.areEqual('NO', run('Name = Account.Name', data), 'must not fall back to the Opportunity name');
+        Assert.areEqual('NO', run('Amount < Opportunity.Account.AnnualRevenue', data), 'base object prefix');
+        Assert.areEqual('YES', run('Amount = Opportunity.Amount', data), 'base object prefix on its own field');
+    }
+
+    @IsTest
     static void literalsAreUnchanged() {
         Map<String, Object> data = new Map<String, Object>{
             'StageName' => 'Prospecting',

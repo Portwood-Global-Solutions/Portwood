@@ -6298,7 +6298,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             // Issue #646: an unquoted field name on the right ({#IF Amount > ExpectedRevenue})
             // was compared as the literal text "ExpectedRevenue", so every field-to-field
             // comparison took the wrong branch. Resolve it like the left side.
-            Object otherVal = resolveValue(data, valuePart);
+            Object otherVal = isBlankLookupPath(data, valuePart) ? null : resolveValue(data, valuePart);
             if ((fieldVal == null || otherVal == null) && op != '=' && op != '==' && op != '!=') {
                 // Nothing to order against: a blank field is neither bigger nor smaller.
                 return false;
@@ -6567,7 +6567,7 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         ) {
             return false;
         }
-        if (resolveValue(data, t) != null) {
+        if (isBlankLookupPath(data, t) || resolveValue(data, t) != null) {
             return true;
         }
         String first = t.split('\\.')[0];
@@ -6577,6 +6577,36 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             }
         }
         return false;
+    }
+
+    /**
+     * True for a path through an empty lookup (#646): Account.AnnualRevenue on a record with
+     * no Account. The data has no Account entry then, only a null AccountId (or Parent__c for
+     * Parent__r), so without this check the path would be read as text or as a base-object prefix.
+     */
+    private static Boolean isBlankLookupPath(Map<String, Object> data, String path) {
+        Integer dot = path.indexOf('.');
+        if (data == null || dot <= 0) {
+            return false;
+        }
+        String relationship = path.substring(0, dot);
+        String lookupField = relationship.endsWithIgnoreCase('__r')
+            ? relationship.left(relationship.length() - 1) + 'c'
+            : relationship + 'Id';
+        Boolean blankLookup = false;
+        for (String key : data.keySet()) {
+            if (key == null) {
+                continue;
+            }
+            if (key.equalsIgnoreCase(relationship)) {
+                return false;
+            }
+            if (key.equalsIgnoreCase(lookupField) && data.get(key) == null) {
+                blankLookup = true;
+            }
+        }
+        // Opportunity.Account.AnnualRevenue: skip the base-object prefix, as resolveValue does.
+        return blankLookup || isBlankLookupPath(data, path.substring(dot + 1));
     }
 
     private static Object resolveValue(Map<String, Object> data, String path, Boolean inferBaseObject) {
