@@ -931,8 +931,9 @@ public with sharing class DocGenDataRetriever {
         try {
             // CxSAST: SOQL injection mitigated by Schema allowlist validation on object, fields, ORDER BY + keyword blocklist + USER_MODE
             List<SObject> targetRecs = Database.query(targetQuery, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection — dynamic elements allowlist-validated; USER_MODE enforced
+            Map<String, List<String>> selectedFields = new Map<String, List<String>>();
             for (SObject targetRec : targetRecs) {
-                targetMap.put(targetRec.Id, mapSObject(targetRec));
+                targetMap.put(targetRec.Id, mapSObject(targetRec, selectedFields, ''));
             }
         } catch (Exception e) {
             // Junction target query failed — skip stitching for this junction
@@ -1495,8 +1496,9 @@ public with sharing class DocGenDataRetriever {
         Map<Id, Map<String, Object>> allData = new Map<Id, Map<String, Object>>();
         try {
             List<SObject> results = Database.query(rootQuery, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection - V3 tree node fields from query config; object name escaped; runs with USER_MODE
+            Map<String, List<String>> selectedFields = new Map<String, List<String>>();
             for (SObject rec : results) {
-                allData.put(rec.Id, mapSObject(rec));
+                allData.put(rec.Id, mapSObject(rec, selectedFields, ''));
             }
         } catch (Exception e) {
             throw new DocGenException(e.getMessage());
@@ -1652,12 +1654,13 @@ public with sharing class DocGenDataRetriever {
 
             // Group by parent lookup field
             Map<Id, List<Map<String, Object>>> grouped = new Map<Id, List<Map<String, Object>>>();
+            Map<String, List<String>> selectedFields = new Map<String, List<String>>();
             for (SObject rec : childResults) {
                 Id parentRecId = (Id) rec.get(child.lookupField);
                 if (!grouped.containsKey(parentRecId)) {
                     grouped.put(parentRecId, new List<Map<String, Object>>());
                 }
-                grouped.get(parentRecId).add(mapSObject(rec));
+                grouped.get(parentRecId).add(mapSObject(rec, selectedFields, ''));
             }
 
             // Stitch into parent (keyed by the same join key the query used)
@@ -1859,6 +1862,7 @@ public with sharing class DocGenDataRetriever {
 
             // Group by parent lookup field
             Map<Id, List<Map<String, Object>>> grouped = new Map<Id, List<Map<String, Object>>>();
+            Map<String, List<String>> selectedFields = new Map<String, List<String>>();
             for (SObject rec : childResults) {
                 Id parentRecId = (Id) rec.get(child.lookupField);
                 if (!grouped.containsKey(parentRecId)) {
@@ -1871,7 +1875,7 @@ public with sharing class DocGenDataRetriever {
                 if (perParentLimit != null && grouped.get(parentRecId).size() >= perParentLimit) {
                     continue;
                 }
-                grouped.get(parentRecId).add(mapSObject(rec));
+                grouped.get(parentRecId).add(mapSObject(rec, selectedFields, ''));
             }
 
             // Stitch into each parent's data map
@@ -1978,8 +1982,9 @@ public with sharing class DocGenDataRetriever {
         Map<Id, Map<String, Object>> targetMap = new Map<Id, Map<String, Object>>();
         try {
             List<SObject> targetRecs = Database.query(tQuery, AccessLevel.USER_MODE); // NOPMD ApexSOQLInjection — dynamic elements allowlist-validated; USER_MODE enforced
+            Map<String, List<String>> selectedFields = new Map<String, List<String>>();
             for (SObject rec : targetRecs) {
-                targetMap.put(rec.Id, mapSObject(rec));
+                targetMap.put(rec.Id, mapSObject(rec, selectedFields, ''));
             }
         } catch (Exception e) {
             // Junction target query failed — skip stitching
@@ -2482,12 +2487,13 @@ public with sharing class DocGenDataRetriever {
 
             // Group grandchild records by parent ID
             Map<Id, List<Map<String, Object>>> gcByParent = new Map<Id, List<Map<String, Object>>>();
+            Map<String, List<String>> selectedFields = new Map<String, List<String>>();
             for (SObject gc : gcResults) {
                 Id parentId = (Id) gc.get(grandchildSpec.parentIdField);
                 if (!gcByParent.containsKey(parentId)) {
                     gcByParent.put(parentId, new List<Map<String, Object>>());
                 }
-                gcByParent.get(parentId).add(mapSObject(gc));
+                gcByParent.get(parentId).add(mapSObject(gc, selectedFields, ''));
             }
 
             // Stitch into child records
@@ -2652,6 +2658,19 @@ public with sharing class DocGenDataRetriever {
      * Parent lookups become nested maps.
      */
     private static Map<String, Object> mapSObject(SObject record) {
+        return mapSObject(record, new Map<String, List<String>>(), '');
+    }
+
+    /**
+     * @param selectedFields Fields each part of the query selected, keyed by path and object
+     *     type. Share one map across all rows of a query so the fields are only looked up once.
+     * @param path Where this record sits in the row ('' for the row itself)
+     */
+    private static Map<String, Object> mapSObject(
+        SObject record,
+        Map<String, List<String>> selectedFields,
+        String path
+    ) {
         Map<String, Object> data = new Map<String, Object>();
         Map<String, Object> populatedFields = record.getPopulatedFieldsAsMap();
         Map<String, String> picklistLabels = new Map<String, String>();
@@ -2664,11 +2683,11 @@ public with sharing class DocGenDataRetriever {
                 if (value instanceof List<SObject>) {
                     List<Map<String, Object>> childList = new List<Map<String, Object>>();
                     for (SObject child : (List<SObject>) value) {
-                        childList.add(mapSObject(child));
+                        childList.add(mapSObject(child, selectedFields, path + '.' + key));
                     }
                     data.put(key, new Map<String, Object>{ 'totalSize' => childList.size(), 'records' => childList });
                 } else if (value instanceof SObject) {
-                    Map<String, Object> parentMap = mapSObject((SObject) value);
+                    Map<String, Object> parentMap = mapSObject((SObject) value, selectedFields, path + '.' + key);
                     if (!parentMap.containsKey('Id')) {
                         try {
                             parentMap.put('Id', ((SObject) value).Id);
@@ -2729,7 +2748,34 @@ public with sharing class DocGenDataRetriever {
         if (!picklistLabels.isEmpty()) {
             data.put('__docgenPicklistLabels', picklistLabels);
         }
+        // #646: getPopulatedFieldsAsMap() leaves out a selected field that is blank. Keep it
+        // as null, so {#IF Amount < ExpectedRevenue} can tell a blank field from plain text.
+        String fieldsKey = path + '|' + record.getSObjectType();
+        if (!selectedFields.containsKey(fieldsKey)) {
+            selectedFields.put(fieldsKey, selectedFieldNames(record, fieldMap));
+        }
+        for (String fieldName : selectedFields.get(fieldsKey)) {
+            if (!data.containsKey(fieldName) && !populatedFields.containsKey(fieldName)) {
+                data.put(fieldName, null);
+            }
+        }
         return data;
+    }
+
+    /** API names of the fields the record's query selected, blank ones included (#646). */
+    private static List<String> selectedFieldNames(SObject record, Map<String, Schema.SObjectField> fieldMap) {
+        List<String> names = new List<String>();
+        for (String fieldKey : fieldMap.keySet()) {
+            try {
+                if (record.isSet(fieldKey)) {
+                    names.add(fieldMap.get(fieldKey).getDescribe().getName());
+                }
+            } catch (Exception e) {
+                // Not readable on this record (e.g. a polymorphic parent) — treat as not selected
+                String noop = e.getMessage(); // NOPMD UnusedLocalVariable — satisfies EmptyCatchBlock rule
+            }
+        }
+        return names;
     }
 
     private static String resolvePicklistLabel(

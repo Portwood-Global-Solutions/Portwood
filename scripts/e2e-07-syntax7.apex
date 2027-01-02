@@ -250,6 +250,63 @@ try {
     fail++;
     System.debug('FLOW ADDITIONAL DATA (#707) FAIL: ' + e.getMessage() + ' ' + e.getStackTraceString());
 }
+// #645 — {#IF} equality with a quoted text value is exact: case and leading zeros count.
+try {
+    String rules645 = '{#IF Site = \'Depot-A\'}M{:else}D{/IF}{#IF No = \'0012\'}M{:else}D{/IF}{#IF Site != \'Depot-A\'}N{:else}E{/IF}';
+    System.assertEquals(
+        'MME',
+        DocGenService.processXmlForTest(rules645, new Map<String, Object>{ 'Site' => 'Depot-A', 'No' => '0012' })
+    );
+    System.assertEquals(
+        'DDN',
+        DocGenService.processXmlForTest(rules645, new Map<String, Object>{ 'Site' => 'depot-a', 'No' => '12' })
+    );
+    System.assertEquals(
+        'YY',
+        DocGenService.processXmlForTest(
+            '{#IF Amt = \'1000\'}Y{/IF}{#IF On = TRUE}Y{/IF}',
+            new Map<String, Object>{ 'Amt' => 1000.00, 'On' => true }
+        )
+    );
+    pass++;
+} catch (Exception e) {
+    fail++;
+    System.debug('IF QUOTED TEXT EXACT (#645) FAIL: ' + e.getMessage());
+}
+// #646: a field name on the right of an {#IF} comparison is read as that field's value.
+try {
+    String cmp646 =
+        '{#IF Amount > ExpectedRevenue}GT{:else}notGT{/IF}|{#IF Amount = ExpectedRevenue}EQ{:else}notEQ{/IF}|' +
+        '{#IF Amount >= Threshold}GE{:else}notGE{/IF}|{#IF StageName = Prospecting}LIT{:else}notLIT{/IF}';
+    System.assertEquals(
+        'GT|notEQ|GE|LIT',
+        DocGenService.processXmlForTest(
+            cmp646,
+            new Map<String, Object>{
+                'Amount' => 1032.87,
+                'ExpectedRevenue' => 774.6525,
+                'Threshold' => 11,
+                'StageName' => 'Prospecting'
+            }
+        )
+    );
+    System.assertEquals(
+        'notGT|EQ|GE|notLIT',
+        DocGenService.processXmlForTest(
+            cmp646,
+            new Map<String, Object>{
+                'Amount' => 27500,
+                'ExpectedRevenue' => 27500.00,
+                'Threshold' => 11,
+                'StageName' => 'Closed Won'
+            }
+        )
+    );
+    pass++;
+} catch (Exception e) {
+    fail++;
+    System.debug('IF FIELD OPERAND (#646) FAIL: ' + e.getMessage());
+}
 Database.rollback(sp);
 System.debug(
     'E2E-07-SYNTAX7 — PASS: ' + pass + '  FAIL: ' + fail + (fail == 0 ? '  ALL TESTS PASSED' : '  FAILURES DETECTED')

@@ -6286,11 +6286,45 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         // and double quotes. Issue #69: double-quoted form silently failed
         // because only single quotes were stripped, so `"X"` was compared
         // against the unquoted field value verbatim and never matched.
+        Boolean quotedValue = false;
         if (
-            (valuePart.startsWith('\'') && valuePart.endsWith('\'')) ||
-            (valuePart.startsWith('"') && valuePart.endsWith('"'))
+            valuePart.length() >= 2 &&
+            ((valuePart.startsWith('\'') && valuePart.endsWith('\'')) ||
+            (valuePart.startsWith('"') && valuePart.endsWith('"')))
         ) {
             valuePart = valuePart.substring(1, valuePart.length() - 1);
+            quotedValue = true;
+        } else if (isFieldOperand(data, valuePart)) {
+            // Issue #646: an unquoted field name on the right ({#IF Amount > ExpectedRevenue})
+            // was compared as the literal text "ExpectedRevenue", so every field-to-field
+            // comparison took the wrong branch. Resolve it like the left side.
+            Object otherVal = isBlankLookupPath(data, valuePart) ? null : resolveValue(data, valuePart);
+            if ((fieldVal == null || otherVal == null) && op != '=' && op != '==' && op != '!=') {
+                // Nothing to order against: a blank field is neither bigger nor smaller.
+                return false;
+            }
+            valuePart = otherVal != null ? String.valueOf(otherVal) : '';
+        }
+
+        Boolean equalityOp = op == '=' || op == '==' || op == '!=';
+
+        // #645 — a Boolean field compared with true/false matches in any case
+        // (`= TRUE`, `= true`), as it always has. Settled here because the
+        // string comparison below is now case-sensitive. (Apex `==` on Strings
+        // ignores case, which is what this check wants.)
+        if (equalityOp && fieldVal instanceof Boolean && (valuePart == 'true' || valuePart == 'false')) {
+            Boolean same = (Boolean) fieldVal == Boolean.valueOf(valuePart.toLowerCase());
+            return op == '!=' ? !same : same;
+        }
+
+        // #645 — a quoted value is text. `AccountNumber = '0012'` must not match
+        // '12', so equality against a quoted value only compares as numbers when
+        // the field itself holds a number (Amount = '1000'). Unquoted values and
+        // the ordering operators keep trying numbers first.
+        Boolean tryNumeric = !(equalityOp && quotedValue) || isNumberValue(fieldVal);
+        if (!tryNumeric) {
+            Boolean sameText = fieldStr.equals(valuePart);
+            return op == '!=' ? !sameText : sameText;
         }
 
         // Try numeric comparison first
@@ -6319,12 +6353,14 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
             // Not numeric — fall through to string comparison
         }
 
-        // String comparison
+        // String comparison. #645 — Apex `==` / `!=` ignore case on Strings, so
+        // `Site = 'Depot-A'` matched 'depot-a'. The guide documents string
+        // comparisons as case-sensitive: compare with equals().
         if (op == '=' || op == '==') {
-            return fieldStr == valuePart;
+            return fieldStr.equals(valuePart);
         }
         if (op == '!=') {
-            return fieldStr != valuePart;
+            return !fieldStr.equals(valuePart);
         }
         if (op == '>') {
             return fieldStr > valuePart;
@@ -6340,6 +6376,11 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
         }
 
         return false;
+    }
+
+    /** True when a resolved field value is a number rather than text (#645). */
+    private static Boolean isNumberValue(Object value) {
+        return value instanceof Decimal || value instanceof Integer || value instanceof Long || value instanceof Double;
     }
 
     /**
@@ -6499,6 +6540,73 @@ global with sharing class DocGenService { // NOPMD AvoidGlobalModifier — globa
 
     private static Object resolveValue(Map<String, Object> data, String path) {
         return resolveValue(data, path, true);
+    }
+
+    private static final Pattern FIELD_OPERAND_PATTERN = Pattern.compile(
+        '[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*'
+    );
+
+    /**
+     * True when the unquoted right-hand side of an {#IF} comparison names a field in the
+     * data (#646). It must look like a field path, must not be a number or true/false/null,
+     * and must either resolve to a value or have its first segment present in the data
+     * (a queried field that is blank). Anything else stays a literal, so existing rules
+     * such as {#IF StageName = Prospecting} keep comparing against the text.
+     */
+    @TestVisible
+    private static Boolean isFieldOperand(Map<String, Object> data, String token) {
+        if (data == null || String.isBlank(token)) {
+            return false;
+        }
+        String t = token.trim();
+        if (
+            t.equalsIgnoreCase('true') ||
+            t.equalsIgnoreCase('false') ||
+            t.equalsIgnoreCase('null') ||
+            !FIELD_OPERAND_PATTERN.matcher(t).matches()
+        ) {
+            return false;
+        }
+        if (isBlankLookupPath(data, t) || resolveValue(data, t) != null) {
+            return true;
+        }
+        String first = t.split('\\.')[0];
+        for (String key : data.keySet()) {
+            if (key != null && key.equalsIgnoreCase(first)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * True for a path through an empty lookup (#646): Account.AnnualRevenue on a record with
+     * no Account. The data has no Account entry then, only a null AccountId (or Parent__c for
+     * Parent__r), so without this check the path would be read as text or as a base-object prefix.
+     */
+    private static Boolean isBlankLookupPath(Map<String, Object> data, String path) {
+        Integer dot = path.indexOf('.');
+        if (data == null || dot <= 0) {
+            return false;
+        }
+        String relationship = path.substring(0, dot);
+        String lookupField = relationship.endsWithIgnoreCase('__r')
+            ? relationship.left(relationship.length() - 1) + 'c'
+            : relationship + 'Id';
+        Boolean blankLookup = false;
+        for (String key : data.keySet()) {
+            if (key == null) {
+                continue;
+            }
+            if (key.equalsIgnoreCase(relationship)) {
+                return false;
+            }
+            if (key.equalsIgnoreCase(lookupField) && data.get(key) == null) {
+                blankLookup = true;
+            }
+        }
+        // Opportunity.Account.AnnualRevenue: skip the base-object prefix, as resolveValue does.
+        return blankLookup || isBlankLookupPath(data, path.substring(dot + 1));
     }
 
     private static Object resolveValue(Map<String, Object> data, String path, Boolean inferBaseObject) {
